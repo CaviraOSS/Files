@@ -8,6 +8,6 @@ const isLan = isBrowser && window.location.origin.includes("192.168");
 
 const host = !isTauri && isLan ? "192.168.1.11" : "localhost";
 const port = isTauri && Number(window.__FILES_PORT__) > 0 ? Number(window.__FILES_PORT__) : APP_PORT;
-const PUBLIC_APP_HOST = `http://${host}:${port}`;
+const PUBLIC_APP_HOST = configuredHost || `http://${host}:${port}`;
 
 export { PUBLIC_APP_HOST, isTauri };
