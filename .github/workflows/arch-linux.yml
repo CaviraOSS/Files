@@ -19,6 +19,8 @@ jobs:
       - name: Install Arch build dependencies
         run: pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg openssl patchelf
       - uses: actions/checkout@v4
+      - name: Initialize application environment
+        run: cp .env.example .env
       - name: Install JavaScript dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --package-lock; fi
