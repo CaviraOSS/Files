@@ -1,0 +1,510 @@
+import fs from 'node:fs/promises';
+import { createReadStream, watch } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pipeline } from 'node:stream/promises';
+import { extractArchiveEntries, getArchiveEntrySizes, isArchivePath, listArchiveEntries, parseArchivePath } from '../utils/archive.js';
+import { fetchMtpFile, isMtpPath, listMtpDir, summarizeMtp } from '../utils/mtp.js';
+import { CORS, SSE, cacheDir, fail, sha256 } from '../utils/shared.js';
+
+const exec = promisify(execFile);
+const ALGOS = new Set(['md5', 'sha1', 'sha256', 'sha384', 'sha512']);
+const VIDEO_EXTS = new Set(['.3gp', '.avi', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.mpg', '.ogv', '.webm']);
+const AUDIO_EXTS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.opus', '.m4a', '.aac']);
+const MIMES = { ...app.mime.image, ...app.mime.video };
+const SAFE_HEADERS = { 'X-Content-Type-Options': 'nosniff' };
+const SANDBOX_HEADERS = { ...SAFE_HEADERS, 'Content-Security-Policy': "default-src 'none'; sandbox" };
+const RANGE = { ...CORS, ...SAFE_HEADERS, 'Accept-Ranges': 'bytes' };
+const SVG_EXTS = new Set(['.svg', '.svgz']);
+const SANDBOX_EXTS = new Set(['.svg', '.svgz', '.html', '.htm', '.xhtml', '.xml']);
+const THUMBS = cacheDir('thumbnails');
+const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'build', '.svelte-kit', '.next']);
+const inflight = new Map();
+
+app.get('/api/v1/files', async (req, res) => {
+	try {
+		const { dir, path: file, algo, watch: live, thumb } = req.query;
+		if (dir && typeof dir === 'string') return live === '1' || live === 'true' ? await monitor(req, res, dir) : await list(res, dir);
+		if (file && typeof file === 'string') {
+			if (thumb === '1' || thumb === 'true') return await thumbnail(res, file);
+			return Object.hasOwn(req.query, 'algo') ? await hash(res, file, algo) : await serve(req, res, file);
+		}
+		return fail(res, 400, 'Missing "dir" or "path" query parameter');
+	} catch (err) {
+		console.error('Files API error:', err.message);
+		return fail(res, 500, req.query.dir ? 'Failed to read directory contents' : 'Failed to handle file request', { details: err.message });
+	}
+});
+
+app.post('/api/v1/files', async (req, res) => {
+	req.setTimeout(0);
+	res.setTimeout(0);
+	try {
+		const body = req.body || {};
+		if (body.action === 'export') return await extract(res, body);
+		if (body.action === 'summary') return await summary(res, body);
+		if (body.action === 'search') return await search(res, body);
+		if (body.action === 'git') return await gitInfo(res, body);
+		return fail(res, 400, 'Invalid action');
+	} catch (err) {
+		console.error('Files POST error:', err.message);
+		const label = req.body?.action === 'export' ? 'export archive contents' : req.body?.action === 'search' ? 'search files' : req.body?.action === 'git' ? 'read git info' : 'summarize selected items';
+		return fail(res, 500, `Failed to ${label}: ${err.message}`);
+	}
+});
+
+async function serve(req, res, file) {
+	try {
+		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		const stat = await fs.stat(file);
+		if (!stat.isFile()) return res.status(404).end();
+
+		const ext = path.extname(file).toLowerCase();
+		const mime = ext === '.ts' ? await tsMime(file, stat) : MIMES[ext];
+		const base = mime ? { ...RANGE, 'Content-Type': mime } : RANGE;
+		const headers = SANDBOX_EXTS.has(ext) || mime === 'image/svg+xml' ? { ...base, ...SANDBOX_HEADERS } : base;
+		const range = req.headers.range;
+		if (!range) {
+			res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+			return send(file, res);
+		}
+
+		const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+		if (!match || (!match[1] && !match[2]) || !stat.size) return invalid(res, stat, headers);
+
+		const start = match[1] ? Number(match[1]) : Math.max(0, stat.size - Number(match[2]));
+		const end = Math.min(match[1] && match[2] ? Number(match[2]) : stat.size - 1, stat.size - 1);
+		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || start > end) {
+			return invalid(res, stat, headers);
+		}
+
+		res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
+		return send(file, res, { start, end });
+	} catch (err) {
+		if (err.code === 'ENOENT') return res.status(404).end();
+		console.error('File error:', err);
+		return fail(res, 500, 'Failed to read file');
+	}
+}
+
+async function hash(res, file, raw) {
+	try {
+		const algo = String(raw || 'sha256').toLowerCase();
+		if (!ALGOS.has(algo)) return fail(res, 400, 'Invalid path or algorithm');
+		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		const digest = crypto.createHash(algo);
+		await pipeline(createReadStream(file), digest);
+		return res.json({ hash: digest.digest('hex') });
+	} catch {
+		return fail(res, 404, 'Unreadable file');
+	}
+}
+
+async function list(res, dir) {
+	if (isMtpPath(dir)) return res.json(await listMtpDir(dir));
+	const archive = parseArchivePath(dir);
+	if (archive) {
+		const src = archive.archivePath;
+		const stat = await fs.stat(src).catch(() => null);
+		if (!isArchivePath(src) || !stat?.isFile()) return fail(res, 400, 'Provided path is not a supported archive file');
+
+		const [entries, sizes] = await Promise.all([listArchiveEntries(src), getArchiveEntrySizes(src)]);
+		const prefix = archive.entryPath ? `${archive.entryPath}/` : '';
+		const map = new Map();
+		for (const entry of entries) {
+			const norm = entry.replace(/\\/g, '/');
+			if (!norm.startsWith(prefix)) continue;
+			const rest = norm.slice(prefix.length);
+			if (!rest) continue;
+			const slash = rest.indexOf('/');
+			const name = slash < 0 ? rest : rest.slice(0, slash);
+			map.set(name, meta(name, src, null, { isDirectory: () => slash >= 0 || norm.endsWith('/') }, sizes, prefix));
+		}
+		return res.json([...map.values()]);
+	}
+
+	if (!(await fs.stat(dir)).isDirectory()) return fail(res, 400, 'Provided path is not a directory');
+
+	const entries = await fs.readdir(dir, { withFileTypes: true });
+	const files = await Promise.all(entries.map(async (entry) => {
+		const full = path.join(dir, entry.name);
+		const stat = await fs.stat(full).catch(() => fs.lstat(full).catch((err) => console.warn(`Metadata failed for ${full}:`, err.message)));
+		const mime = path.extname(entry.name).toLowerCase() === '.ts' ? await tsMime(full, stat) : null;
+		return meta(entry.name, full, stat, entry, null, null, mime);
+	}));
+	return res.json(files);
+}
+
+async function monitor(req, res, dir) {
+	if (isMtpPath(dir)) {
+		res.writeHead(200, SSE);
+		res.write(': connected\n\n');
+		const ping = setInterval(() => { if (!res.writableEnded) res.write(': keep-alive\n\n'); }, 5000);
+		ping.unref?.();
+		const stop = () => clearInterval(ping);
+		res.on('close', stop);
+		req.on('aborted', stop);
+		return;
+	}
+	let watcher;
+	try {
+		if (!(await fs.stat(dir)).isDirectory()) return fail(res, 400, 'Provided path is not a directory');
+	} catch (err) {
+		return fail(res, 400, `Unable to watch directory: ${err.message}`);
+	}
+
+	try {
+		watcher = watch(dir, { persistent: false }, (event, file) => {
+			if (!res.writableEnded) res.write(`event: change\ndata: ${JSON.stringify({ event, filename: file?.toString() ?? null })}\n\n`);
+		});
+	} catch (err) {
+		return fail(res, 500, `Unable to watch directory: ${err.message}`);
+	}
+
+	res.writeHead(200, SSE);
+	res.write(': connected\n\n');
+	const ping = setInterval(() => { if (!res.writableEnded) res.write(': keep-alive\n\n'); }, 5000);
+	ping.unref?.();
+
+	let closed = false;
+	const stop = () => {
+		if (closed) return;
+		closed = true;
+		clearInterval(ping);
+		watcher.close();
+	};
+	watcher.on('error', (err) => {
+		if (!res.writableEnded) {
+			res.write(`event: change\ndata: ${JSON.stringify({ error: err.message })}\n\n`);
+			res.end();
+		}
+		stop();
+	});
+	res.on('close', stop);
+	req.on('aborted', stop);
+}
+
+async function extract(res, body) {
+	const { archivePath: src, entries, destPath: dest } = body;
+	if (typeof src !== 'string' || !isArchivePath(src) || typeof dest !== 'string' || !dest) {
+		return fail(res, 400, 'Invalid archive export request');
+	}
+	if (entries != null && (!Array.isArray(entries) || entries.some((item) => typeof item !== 'string'))) {
+		return fail(res, 400, 'Invalid archive entries');
+	}
+
+	const home = os.homedir();
+	const target = dest === '~' ? home : dest.startsWith('~/') ? path.join(home, dest.slice(2)) : dest;
+	const [from, to] = await Promise.all([fs.stat(src), fs.stat(target)]);
+	if (!from.isFile()) return fail(res, 400, 'Archive path is not a file');
+	if (!to.isDirectory()) return fail(res, 400, 'Export destination is not a directory');
+	const list = await extractArchiveEntries(src, entries ?? null, target);
+	return res.json({ exported: list.length });
+}
+
+async function summary(res, body) {
+	const targets = body.paths;
+	if (!Array.isArray(targets) || targets.some((item) => typeof item !== 'string')) {
+		return fail(res, 400, 'Invalid paths');
+	}
+
+	const summaries = await Promise.all(targets.map(async (target) => {
+		if (isMtpPath(target)) return summarizeMtp(target);
+		if (!(await fs.stat(target)).isDirectory()) return { path: target, contents: 0, isDirectory: false };
+		let contents = 0;
+		const stack = [target];
+		while (stack.length) {
+			const rows = await fs.readdir(stack.pop(), { withFileTypes: true });
+			contents += rows.length;
+			for (const row of rows) if (row.isDirectory()) stack.push(path.join(row.parentPath, row.name));
+		}
+		return { path: target, contents, isDirectory: true };
+	}));
+	return res.json({ summaries });
+}
+
+async function send(file, res, range) {
+	const stream = createReadStream(file, range);
+	stream.on('error', (err) => {
+		console.error('Stream error:', err);
+		fail(res, 500, 'Failed to read file');
+	});
+	try {
+		await pipeline(stream, res);
+	} catch {
+		if (!res.writableEnded) res.destroy();
+	}
+}
+
+function invalid(res, stat, headers) {
+	res.writeHead(416, { ...headers, 'Content-Range': `bytes */${stat.size}`, 'Content-Length': 0 });
+	return res.end();
+}
+
+async function thumbnail(res, file) {
+	try {
+		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		const src = path.resolve(file);
+		const stat = await fs.stat(src);
+		if (!stat.isFile()) return res.status(404).end();
+
+		const ext = path.extname(src).toLowerCase();
+		if (SVG_EXTS.has(ext)) {
+			res.writeHead(200, { ...CORS, ...SANDBOX_HEADERS, 'Content-Type': 'image/svg+xml', 'Content-Length': stat.size, 'Cache-Control': 'public, max-age=86400' });
+			return send(src, res);
+		}
+
+		const isTs = ext === '.ts' && (await tsMime(src, stat)) === 'video/mp2t';
+		const isVideo = isTs || VIDEO_EXTS.has(ext);
+		const isAudio = AUDIO_EXTS.has(ext);
+		const isImage = !isVideo && !isAudio && Boolean(app.mime.image[ext]);
+		if (!isImage && !isVideo && !isAudio) return res.status(404).end();
+
+		const key = sha256(src);
+		const out = path.join(THUMBS, `${key}.tmp`);
+		await fs.mkdir(THUMBS, { recursive: true });
+
+		const cached = await fs.stat(out).catch(() => null);
+		if (!cached || cached.size === 0 || cached.mtimeMs < stat.mtimeMs) {
+			if (!inflight.has(key)) {
+				const job = buildThumb(src, out, { isVideo, isAudio }).finally(() => inflight.delete(key));
+				inflight.set(key, job);
+			}
+			const ok = await inflight.get(key);
+			if (!ok) return res.status(404).end();
+		}
+
+		const thumbStat = await fs.stat(out);
+		res.writeHead(200, { ...CORS, ...SAFE_HEADERS, 'Content-Type': 'image/jpeg', 'Content-Length': thumbStat.size, 'Cache-Control': 'public, max-age=86400' });
+		return send(out, res);
+	} catch {
+		return res.status(404).end();
+	}
+}
+
+async function buildThumb(src, out, { isVideo, isAudio }) {
+	const part = `${out}.${process.pid}.${Date.now()}.part`;
+	const run = async (args) => {
+		await exec('ffmpeg', args, { timeout: 15000, maxBuffer: 1024 * 1024 });
+		const st = await fs.stat(part).catch(() => null);
+		if (!st?.size) throw new Error('Empty thumbnail');
+	};
+	const base = (extra = []) => ['-v', 'error', '-y', ...extra, '-i', src, ...(isAudio ? ['-an'] : []), '-vf', 'scale=320:-2', '-q:v', '5', '-frames:v', '1', '-f', 'image2', part];
+	try {
+		if (isVideo) await run(base(['-ss', '1'])).catch(() => run(base()));
+		else await run(base());
+		await fs.rename(part, out);
+		return true;
+	} catch {
+		await fs.rm(part, { force: true }).catch(() => {});
+		return false;
+	}
+}
+
+async function search(res, body) {
+	const { dir, query = '', recursive = false, names = true, content = false, hidden = true } = body;
+	const needle = String(query).trim().toLowerCase();
+	if (typeof dir !== 'string' || !dir || !needle) return res.json({ files: [] });
+	if (!(await fs.stat(dir)).isDirectory()) return fail(res, 400, 'Search root is not a directory');
+
+	const found = [];
+	const stack = [{ target: path.resolve(dir), depth: 0 }];
+	const maxDepth = recursive ? 6 : 0;
+	const maxResults = 200;
+
+	while (stack.length && found.length < maxResults) {
+		const { target, depth } = stack.pop();
+		const rows = await fs.readdir(target, { withFileTypes: true }).catch(() => []);
+		for (const row of rows) {
+			if (found.length >= maxResults) break;
+			if (!hidden && row.name.startsWith('.')) continue;
+			const full = path.join(target, row.name);
+			let matched = names && row.name.toLowerCase().includes(needle);
+			const isDir = row.isDirectory();
+
+			if (!matched && content && row.isFile()) {
+				const st = await fs.stat(full).catch(() => null);
+				if (st && st.size > 0 && st.size <= 512 * 1024) {
+					const buf = await fs.readFile(full).catch(() => null);
+					if (buf && !buf.subarray(0, 512).includes(0) && buf.toString('utf8').toLowerCase().includes(needle)) {
+						matched = true;
+					}
+				}
+			}
+
+			if (matched) {
+				const stat = await fs.stat(full).catch(() => fs.lstat(full).catch(() => null));
+				const mime = path.extname(row.name).toLowerCase() === '.ts' ? await tsMime(full, stat) : null;
+				found.push(meta(row.name, full, stat, row, null, null, mime));
+			}
+
+			if (isDir && depth < maxDepth && !SKIP_DIRS.has(row.name)) {
+				stack.push({ target: full, depth: depth + 1 });
+			}
+		}
+	}
+	return res.json({ files: found });
+}
+
+async function gitInfo(res, body) {
+	const { dir, cmd, branch: targetBranch } = body;
+	if (typeof dir !== 'string' || !dir || isMtpPath(dir) || parseArchivePath(dir)) return res.json({ isRepo: false });
+	const stat = await fs.stat(dir).catch(() => null);
+	if (!stat?.isDirectory()) return res.json({ isRepo: false });
+
+	const git = (cwd, args, timeout = 3000) => exec('git', ['-C', cwd, ...args], { timeout, maxBuffer: 1024 * 1024 }).then((r) => r.stdout, () => null);
+	const root = (await git(dir, ['rev-parse', '--show-toplevel']))?.trim();
+	if (!root) return res.json({ isRepo: false });
+
+	let actionMessage = null;
+	if (cmd) {
+		const netOpts = { timeout: 30000, maxBuffer: 2 * 1024 * 1024 };
+		try {
+			if (cmd === 'fetch') {
+				await exec('git', ['-C', root, 'fetch', '--all', '--prune'], netOpts);
+				actionMessage = 'Fetched latest refs from remotes';
+			} else if (cmd === 'pull') {
+				const { stdout } = await exec('git', ['-C', root, 'pull', '--ff-only'], netOpts);
+				actionMessage = stdout.trim().split(/\r?\n/).at(-1) || 'Pulled latest changes';
+			} else if (cmd === 'push') {
+				await exec('git', ['-C', root, 'push'], netOpts);
+				actionMessage = 'Pushed commits to remote';
+			} else if (cmd === 'checkout') {
+				const refs = (await git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])) || '';
+				const valid = new Set(refs.split(/\r?\n/).map((b) => b.trim()).filter(Boolean));
+				if (typeof targetBranch !== 'string' || !valid.has(targetBranch)) {
+					return fail(res, 400, 'Invalid local branch');
+				}
+				await exec('git', ['-C', root, 'checkout', targetBranch], netOpts);
+				actionMessage = `Switched to ${targetBranch}`;
+			} else {
+				return fail(res, 400, 'Invalid git action');
+			}
+		} catch (err) {
+			return fail(res, 500, (err.stderr || err.stdout || err.message || 'Git command failed').trim().split(/\r?\n/)[0]);
+		}
+	}
+
+	const [branchRaw, branchesRaw, headRaw, logRaw, remoteRaw, statusRaw, tagRaw, countRaw, stashRaw] = await Promise.all([
+		git(root, ['branch', '--show-current']),
+		git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']),
+		git(root, ['rev-parse', '--short', 'HEAD']),
+		git(root, ['log', '-1', '--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%ar%x1f%s%x1f%b']),
+		git(root, ['remote', '-v']),
+		git(root, ['status', '--porcelain=v1', '-b']),
+		git(root, ['describe', '--tags', '--exact-match']),
+		git(root, ['rev-list', '--count', 'HEAD']),
+		git(root, ['stash', 'list']),
+	]);
+
+	const branchName = branchRaw?.trim() || '';
+	const branches = (branchesRaw || '').split(/\r?\n/).map((b) => b.trim()).filter(Boolean);
+	const shortHead = headRaw?.trim() || null;
+	const detached = !branchName && Boolean(shortHead);
+	const [hash, shortHash, author, email, date, relativeDate, subject, commitBody] = logRaw
+		? logRaw.trimEnd().split('\x1f')
+		: [null, shortHead, null, null, null, null, null, ''];
+
+	const remoteMap = new Map();
+	for (const line of (remoteRaw || '').split(/\r?\n/)) {
+		const m = /^(\S+)\s+(\S+)\s+\((fetch|push)\)$/.exec(line.trim());
+		if (!m) continue;
+		const row = remoteMap.get(m[1]) || { name: m[1], fetch: null, push: null };
+		row[m[3]] = m[2];
+		remoteMap.set(m[1], row);
+	}
+
+	let ahead = 0, behind = 0, upstream = null;
+	const dirty = { staged: 0, modified: 0, untracked: 0, conflicts: 0, total: 0 };
+	for (const line of (statusRaw || '').split(/\r?\n/)) {
+		if (!line) continue;
+		if (line.startsWith('## ')) {
+			const up = /^##\s+[^.\s]+\.\.\.([^\s]+)/.exec(line);
+			if (up) upstream = up[1];
+			const ah = /ahead (\d+)/.exec(line);
+			const bh = /behind (\d+)/.exec(line);
+			if (ah) ahead = Number(ah[1]);
+			if (bh) behind = Number(bh[1]);
+			continue;
+		}
+		const xy = line.slice(0, 2);
+		if (xy === '??') dirty.untracked++;
+		else if (xy === 'UU' || xy === 'AA' || xy === 'DD' || xy.includes('U')) dirty.conflicts++;
+		else {
+			if (xy[0] !== ' ') dirty.staged++;
+			if (xy[1] !== ' ') dirty.modified++;
+		}
+		dirty.total++;
+	}
+
+	return res.json({
+		isRepo: true,
+		actionMessage,
+		root,
+		name: path.basename(root),
+		branch: branchName || (detached ? `detached@${shortHash}` : 'HEAD'),
+		branches,
+		detached,
+		upstream,
+		tag: tagRaw?.trim() || null,
+		ahead,
+		behind,
+		hash: hash || null,
+		shortHash: shortHash || shortHead || null,
+		author: author || null,
+		email: email || null,
+		date: date || null,
+		relativeDate: relativeDate || null,
+		subject: subject || (hash ? '' : 'No commits yet'),
+		body: (commitBody || '').trim(),
+		commitCount: countRaw ? Number(countRaw.trim()) || 0 : 0,
+		stashCount: stashRaw ? stashRaw.split(/\r?\n/).filter(Boolean).length : 0,
+		dirty,
+		remotes: [...remoteMap.values()],
+	});
+}
+
+async function tsMime(file, stat) {
+	if (!stat?.isFile()) return null;
+	if (stat.size < 188) return 'text/typescript';
+	let fh;
+	try {
+		fh = await fs.open(file, 'r');
+		const buf = Buffer.alloc(Math.min(stat.size, 576));
+		const { bytesRead: len } = await fh.read(buf, 0, buf.length, 0);
+		if (len >= 377 && buf[0] === 0x47 && buf[188] === 0x47 && buf[376] === 0x47) return 'video/mp2t';
+		if (len >= 389 && buf[4] === 0x47 && buf[196] === 0x47 && buf[388] === 0x47) return 'video/mp2t';
+		if (len >= 188 && buf[0] === 0x47 && buf.subarray(0, 188).includes(0)) return 'video/mp2t';
+		return 'text/typescript';
+	} catch {
+		return 'text/typescript';
+	} finally {
+		await fh?.close();
+	}
+}
+
+function meta(name, target, stat, entry, sizes, prefix, mime = null) {
+	const dir = stat ? stat.isDirectory() : entry?.isDirectory?.() ?? false;
+	const zip = Boolean(sizes);
+	return {
+		name,
+		path: zip ? `${target}!/${prefix}${name}` : target,
+		isDirectory: dir,
+		isFile: zip ? !dir : stat ? stat.isFile() : entry?.isFile?.() ?? false,
+		isSymbolicLink: zip ? false : Boolean(entry?.isSymbolicLink?.()),
+		size: dir ? 0 : zip ? sizes.get(prefix + name) ?? 0 : stat?.size ?? 0,
+		extension: path.extname(name).toLowerCase(),
+		...(mime ? { mime } : {}),
+		isHidden: name.startsWith('.'),
+		createdAt: stat?.birthtime ?? null,
+		modifiedAt: stat?.mtime ?? null,
+		accessedAt: stat?.atime ?? null,
+		permissions: stat ? (stat.mode & 0o777).toString(8) : null,
+		uid: stat?.uid ?? null,
+		gid: stat?.gid ?? null,
+		inode: stat?.ino ?? null,
+	};
+}

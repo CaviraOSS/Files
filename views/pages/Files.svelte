@@ -1,0 +1,1523 @@
+<script>
+	import { tick } from "svelte";
+	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import ContextMenu from "#lib/includes/ClickMenu.svelte";
+	import Checkbox from "#lib/components/Checkbox.svelte";
+	import Dropdown from "#lib/components/Dropdown.svelte";
+	import Modal from "#lib/components/Modal.svelte";
+	import Button from "#lib/components/Button.svelte";
+	import DirPicker from "#lib/components/DirPicker.svelte";
+	import AppAssociationsModal from "#lib/includes/Apps.svelte";
+	import ExplorerToolbar from "./Files/Toolbar.svelte";
+	import ExplorerViewport from "./Files/Viewport.svelte";
+	import DetailsSidebar from "./Files/Details.svelte";
+	import QuickshareModal from "#lib/includes/Quickshare.svelte";
+	import Alerts from "#lib/components/Alerts.svelte";
+	import { showAlert } from "#lib/utils/alerts.svelte.js";
+	import icons from "#lib/icons";
+	import {
+		normalizeDirPath,
+		getItemFullPath,
+		getFileExtension,
+		getArchiveVirtualPath,
+		isArchiveFile,
+		isMtpPath,
+		formatSize,
+		formatDate,
+		compareItems,
+		apiFetchFiles,
+		apiSearchFiles,
+		apiGetGitInfo,
+		apiFsAction,
+		apiArchiveExport,
+		apiGetFsSummary,
+		apiOpenWithApp,
+		apiOpenMtpFile,
+		apiOpenWithTerminal,
+		apiUploadFiles,
+		getUniqueFilename,
+		apiSaveFileContent,
+		apiCopyToOsClipboard,
+		apiGetDefaults,
+		apiSuggestConflictName,
+	} from "#lib/utils/files.js";
+	import { activeOperationCount } from "#lib/utils/operations.js";
+	import { hoverScroll } from "#lib/utils/scroll.js";
+	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
+
+	let { directory = $bindable("/"), filePath = $bindable(null), mtpDevices = [], onOpenInTab = () => {} } = $props();
+
+	let files = $state([]);
+	let isLoading = $state(false);
+	const reportError = (msg) => showAlert(msg || "Something went wrong", 5000, "error");
+	const inTrash = $derived(/(?:^|\/)Trash\/files(?:\/|$)/.test(normalizeDirPath(directory)));
+	let viewMode = $state("grid");
+	let showHidden = $state(true);
+	let showDotFiles = $state(true);
+	let showFolders = $state(true);
+	let showExtensions = $state(true);
+	let showThumbnails = $state(true);
+	let showHoverPreviews = $state(true);
+	let showHiddenBadges = $state(true);
+	let sortKey = $state("name");
+	let sortDir = $state(1);
+	let foldersFirst = $state(true);
+	let naturalSort = $state(true);
+	let hiddenLast = $state(false);
+	let doubleClickOpen = $state(true);
+	let groupBy = $state("none");
+	let searchQuery = $state("");
+	let findWhere = $state("here");
+	let searchInNames = $state(true);
+	let searchInContent = $state(false);
+	let searchResults = $state(null);
+	let searchLoading = $state(false);
+	let viewPrefsLoaded = $state(false);
+	let showAsPills = $state(true);
+
+	let history = $state(["/"]);
+	let historyIndex = $state(0);
+	let isHistoryNav = false;
+
+	let selectedKeys = $state(new Set());
+	let focusedKey = $state(null);
+	let anchorKey = $state(null);
+	let showDetails = $state(false);
+
+	let clipboard = $state(null);
+	let contextMenu = $state(null);
+	let defaultAppsMap = $state({});
+	let showAppModal = $state(false);
+	let pasteDialog = $state(null);
+	let transferConflict = $state(null);
+	let conflictName = $state("");
+	let conflictSuggestionError = $state("");
+	let applyConflictToAll = $state(false);
+	let pendingPermanentDelete = $state(null);
+	let archiveExport = $state(null);
+	let showExportPicker = $state(false);
+	let archiveDestination = $state("");
+	let archiveExportStatus = $state("");
+	let archiveExportError = $state("");
+	let archiveExporting = $state(false);
+	let selectedSummary = $state(null);
+	let pendingWatchRefresh = $state(false);
+	let refreshGateVersion = $state(0);
+
+	let toolbarRef = $state(null);
+	let detailsRef = $state(null);
+	let searchInputEl = $state(null);
+	let pathInputEl = $state(null);
+	let showSearch = $state(false);
+	let explorerEl = $state(null);
+	let pasteInputEl = $state(null);
+	let gridCols = $state(4);
+	let lastClick = null;
+	let focusRefreshTimer = null;
+	let typeaheadQuery = "";
+	let typeaheadAt = 0;
+	let sharePaths = $state([]);
+	let showShareModal = $state(false);
+	let gitInfo = $state(null);
+	let showGitPopup = $state(false);
+	let gitPopupEl = $state(null);
+	let gitBtnEl = $state(null);
+	let copiedGit = $state(null);
+	let gitBusy = $state(null);
+
+	function handleShare(paths) {
+		sharePaths = paths;
+		showShareModal = true;
+	}
+
+	async function runGitAction(cmd, extra = {}) {
+		if (!gitInfo || gitBusy) return;
+		gitBusy = cmd || "refresh";
+		try {
+			const updated = await apiGetGitInfo(directory, undefined, cmd ? { cmd, ...extra } : {});
+			gitInfo = updated?.isRepo ? updated : null;
+			if (updated?.actionMessage) showAlert(updated.actionMessage, 3000);
+			if (cmd === "pull" || cmd === "checkout") await loadDirectory(directory);
+		} catch (err) {
+			reportError(err.message);
+		} finally {
+			gitBusy = null;
+		}
+	}
+
+	async function copyGitText(key, value) {
+		if (!value) return;
+		try {
+			await navigator.clipboard.writeText(value);
+			copiedGit = key;
+			setTimeout(() => {
+				if (copiedGit === key) copiedGit = null;
+			}, 1500);
+		} catch (err) {
+			reportError(err.message);
+		}
+	}
+
+	$effect(() => {
+		const dir = normalizeDirPath(directory);
+		if (getArchiveVirtualPath(dir) || isMtpPath(dir)) {
+			gitInfo = null;
+			showGitPopup = false;
+			return;
+		}
+		const controller = new AbortController();
+		apiGetGitInfo(dir, controller.signal)
+			.then((info) => {
+				if (controller.signal.aborted) return;
+				gitInfo = info?.isRepo ? info : null;
+				if (!gitInfo) showGitPopup = false;
+			})
+			.catch(() => {
+				if (!controller.signal.aborted) {
+					gitInfo = null;
+					showGitPopup = false;
+				}
+			});
+		return () => controller.abort();
+	});
+
+	$effect(() => {
+		if (!showGitPopup) return;
+		const onDown = (e) => {
+			if (!gitPopupEl?.contains(e.target) && !gitBtnEl?.contains(e.target)) showGitPopup = false;
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") showGitPopup = false;
+		};
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+		};
+	});
+
+	const BACK_NAV_KEYS = new Set(["BrowserBack", "XF86Back", "GoBack"]);
+	const FORWARD_NAV_KEYS = new Set(["BrowserForward", "XF86Forward", "GoForward"]);
+
+	const useRemoteSearch = $derived(Boolean(searchQuery.trim()) && !archiveDirectory && (findWhere === "all" || searchInContent));
+
+	$effect(() => {
+		appConfig.hydrateLocal();
+		appConfig.version;
+		const saved = appConfig.values.files;
+		if (saved && typeof saved === "object") {
+			if (["list", "grid", "columns"].includes(saved.viewMode)) viewMode = saved.viewMode;
+			if (typeof saved.showHidden === "boolean") showHidden = saved.showHidden;
+			if (typeof saved.showDotFiles === "boolean") showDotFiles = saved.showDotFiles;
+			if (typeof saved.showFolders === "boolean") showFolders = saved.showFolders;
+			if (typeof saved.showExtensions === "boolean") showExtensions = saved.showExtensions;
+			if (typeof saved.showThumbnails === "boolean") showThumbnails = saved.showThumbnails;
+			if (typeof saved.showHoverPreviews === "boolean") showHoverPreviews = saved.showHoverPreviews;
+			if (typeof saved.showHiddenBadges === "boolean") showHiddenBadges = saved.showHiddenBadges;
+			if (["name", "modified", "created", "accessed", "size", "type", "extension", "permissions", "owner"].includes(saved.sortKey)) sortKey = saved.sortKey;
+			if (saved.sortDir === 1 || saved.sortDir === -1) sortDir = saved.sortDir;
+			if (typeof saved.foldersFirst === "boolean") foldersFirst = saved.foldersFirst;
+			if (typeof saved.naturalSort === "boolean") naturalSort = saved.naturalSort;
+			if (typeof saved.hiddenLast === "boolean") hiddenLast = saved.hiddenLast;
+			if (typeof saved.doubleClickOpen === "boolean") doubleClickOpen = saved.doubleClickOpen;
+			if (["none", "name", "type", "extension", "date", "created", "accessed", "size", "permissions", "owner"].includes(saved.groupBy)) groupBy = saved.groupBy;
+			if (typeof saved.showSearch === "boolean") showSearch = saved.showSearch;
+			if (["here", "all"].includes(saved.searchScope)) findWhere = saved.searchScope;
+			if (Number.isFinite(saved.gridDisplaySize)) gridDisplaySize = Math.min(500, Math.max(120, saved.gridDisplaySize));
+		}
+		viewPrefsLoaded = true;
+	});
+
+	$effect(() => {
+		if (!viewPrefsLoaded) return;
+		appConfig.set("files", {
+			viewMode,
+			showHidden,
+			showDotFiles,
+			showFolders,
+			showExtensions,
+			showThumbnails,
+			showHoverPreviews,
+			showHiddenBadges,
+			sortKey,
+			sortDir,
+			foldersFirst,
+			naturalSort,
+			hiddenLast,
+			doubleClickOpen,
+			groupBy,
+			showSearch,
+			searchScope: findWhere,
+			gridDisplaySize,
+		}, { debounce: 250 });
+	});
+
+	$effect(() => {
+		const q = searchQuery.trim();
+		if (!useRemoteSearch || !q) {
+			searchResults = null;
+			searchLoading = false;
+			return;
+		}
+		if (!searchInNames && !searchInContent) {
+			searchResults = [];
+			searchLoading = false;
+			return;
+		}
+		const controller = new AbortController();
+		searchLoading = true;
+		const timer = setTimeout(async () => {
+			try {
+				searchResults = await apiSearchFiles({ dir: directory, query: q, recursive: findWhere === "all", names: searchInNames, content: searchInContent, hidden: showHidden && showDotFiles }, controller.signal);
+			} catch (err) {
+				if (err.name !== "AbortError") {
+					reportError(err.message);
+					searchResults = [];
+				}
+			} finally {
+				if (!controller.signal.aborted) searchLoading = false;
+			}
+		}, 220);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	});
+
+	const visibleFiles = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const source = useRemoteSearch ? (searchResults ?? []) : files;
+		return source.filter((f) => {
+			const isDot = f.name?.startsWith(".");
+			if (!showDotFiles && isDot) return false;
+			if (!showHidden && (f.isHidden || isDot)) return false;
+			if (!showFolders && f.isDirectory) return false;
+			if (!useRemoteSearch && q) {
+				if (!searchInNames) return false;
+				if (!f.name.toLowerCase().includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
+	const sortOpts = $derived({ naturalSort, hiddenLast });
+	const folders = $derived(visibleFiles.filter((f) => f.isDirectory).sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
+	const regularFiles = $derived(visibleFiles.filter((f) => !f.isDirectory).sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
+	const allItems = $derived(foldersFirst ? [...folders, ...regularFiles] : [...visibleFiles].sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
+	const selectedItems = $derived(allItems.filter((i) => selectedKeys.has(i.path || i.name)));
+	const focusedItem = $derived(focusedKey ? (allItems.find((f) => (f.path || f.name) === focusedKey) ?? null) : null);
+	const focusedExt = $derived(focusedItem && !focusedItem.isDirectory ? getFileExtension(focusedItem) : "");
+	const archiveDirectory = $derived(getArchiveVirtualPath(directory));
+
+	const stats = $derived.by(() => {
+		let totalSize = 0;
+		for (const f of regularFiles) totalSize += f.size || 0;
+		return { folders: folders.length, fileCount: regularFiles.length, totalSize: formatSize(totalSize) };
+	});
+
+	$effect(() => {
+		apiGetDefaults()
+			.then((d) => (defaultAppsMap = d))
+			.catch((err) => reportError(err.message));
+	});
+
+	$effect(() => {
+		const dir = normalizeDirPath(directory);
+		if (!isHistoryNav && history[historyIndex] !== dir) {
+			history = [...history.slice(0, historyIndex + 1), dir];
+			historyIndex = history.length - 1;
+		}
+		isHistoryNav = false;
+		const controller = new AbortController();
+		searchQuery = "";
+		loadDirectory(dir, controller.signal);
+		return () => controller.abort();
+	});
+
+	$effect(() => {
+		if (allItems.length > 0 && (!focusedKey || !allItems.some((i) => (i.path || i.name) === focusedKey))) {
+			selectSingle(allItems[0].path || allItems[0].name);
+		} else if (allItems.length === 0) {
+			focusedKey = null;
+			anchorKey = null;
+			selectedKeys = new Set();
+		}
+	});
+
+	$effect(() => {
+		const selectedFiles = selectedItems.filter((item) => !item.isDirectory);
+		const selectedDirectories = selectedItems.filter((item) => item.isDirectory);
+		const browsingArchive = Boolean(getArchiveVirtualPath(directory));
+		if (!selectedFiles.length && !selectedDirectories.length) {
+			selectedSummary = null;
+			return;
+		}
+		selectedSummary = {
+			loading: selectedDirectories.length > 0 && !browsingArchive,
+			hasFiles: selectedFiles.length > 0,
+			hasDirectories: selectedDirectories.length > 0 && !browsingArchive,
+			size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
+			contents: 0,
+		};
+		if (!selectedDirectories.length || browsingArchive) return;
+
+		const controller = new AbortController();
+		apiGetFsSummary(
+			selectedDirectories.map((item) => getItemFullPath(item, directory)),
+			controller.signal,
+		)
+			.then((summaries) => {
+				if (controller.signal.aborted) return;
+				selectedSummary = {
+					loading: false,
+					hasFiles: selectedFiles.length > 0,
+					hasDirectories: true,
+					size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
+					contents: summaries.reduce((total, item) => total + item.contents, 0),
+				};
+			})
+			.catch((err) => {
+				if (!controller.signal.aborted) {
+					selectedSummary = {
+						loading: false,
+						hasFiles: selectedFiles.length > 0,
+						hasDirectories: true,
+						size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
+						error: err.message,
+					};
+				}
+			});
+		return () => controller.abort();
+	});
+
+	$effect(() => {
+		if (filePath && normalizeDirPath(directory) !== normalizeDirPath(filePath.slice(0, filePath.lastIndexOf("/")) || "/")) {
+			filePath = null;
+		}
+		if (!filePath) {
+			showDetails = false;
+			return;
+		}
+		const item = allItems.find((entry) => getItemFullPath(entry, directory) === filePath);
+		if (!item) {
+			showDetails = false;
+			return;
+		}
+		selectSingle(item.path || item.name);
+		showDetails = true;
+	});
+
+	$effect(() => {
+		window.addEventListener("keydown", handleGlobalKeydown);
+		
+		window.addEventListener("mousedown", handleNavMouseDown, { capture: true });
+		window.addEventListener("paste", handleGlobalPaste);
+		return () => {
+			window.removeEventListener("keydown", handleGlobalKeydown);
+			
+			window.removeEventListener("mousedown", handleNavMouseDown, { capture: true });
+			window.removeEventListener("paste", handleGlobalPaste);
+		};
+	});
+
+	$effect(() => {
+		const watchedDirectory = normalizeDirPath(directory);
+		if (getArchiveVirtualPath(watchedDirectory) || /^\/mtp(?:\/|$)/.test(watchedDirectory)) return;
+		const source = new EventSource(`${PUBLIC_APP_HOST}/api/v1/files?dir=${encodeURIComponent(watchedDirectory)}&watch=1`);
+		let debounce;
+		const onChange = () => {
+			clearTimeout(debounce);
+			debounce = setTimeout(() => (pendingWatchRefresh = true), 120);
+		};
+		source.addEventListener("change", onChange);
+		return () => {
+			clearTimeout(debounce);
+			source.close();
+		};
+	});
+
+	$effect(() => {
+		window.addEventListener("focusin", handleRefreshFocusChange);
+		window.addEventListener("focusout", handleRefreshFocusChange);
+		return () => {
+			window.removeEventListener("focusin", handleRefreshFocusChange);
+			window.removeEventListener("focusout", handleRefreshFocusChange);
+			clearTimeout(focusRefreshTimer);
+		};
+	});
+
+	$effect(() => {
+		refreshGateVersion;
+		if (!pendingWatchRefresh || shouldDeferWatchRefresh()) return;
+		const watchedDirectory = normalizeDirPath(directory);
+		const timeout = setTimeout(async () => {
+			if (shouldDeferWatchRefresh()) return;
+			pendingWatchRefresh = false;
+			try {
+				const updatedFiles = await apiFetchFiles(watchedDirectory);
+				if (watchedDirectory !== normalizeDirPath(directory)) return;
+				if (shouldDeferWatchRefresh()) {
+					pendingWatchRefresh = true;
+					return;
+				}
+				files = updatedFiles;
+			} catch (err) {
+				if (shouldDeferWatchRefresh()) {
+					pendingWatchRefresh = true;
+					return;
+				}
+				reportError(err.message);
+			}
+		}, 180);
+		return () => clearTimeout(timeout);
+	});
+
+	async function loadDirectory(dir, signal) {
+		isLoading = true;
+		try {
+			files = await apiFetchFiles(dir, signal);
+		} catch (err) {
+			if (err.name !== "AbortError") {
+				reportError(err.message);
+				files = [];
+			}
+		} finally {
+			if (!signal?.aborted) isLoading = false;
+		}
+	}
+
+	function handleRefreshFocusChange() {
+		clearTimeout(focusRefreshTimer);
+		focusRefreshTimer = setTimeout(() => {
+			focusRefreshTimer = null;
+			refreshGateVersion++;
+		}, 0);
+	}
+
+	function shouldDeferWatchRefresh() {
+		const active = document.activeElement;
+		return (
+			isLoading || $activeOperationCount > 0 || contextMenu || pasteDialog || transferConflict || pendingPermanentDelete || showAppModal || Boolean(document.querySelector('[aria-modal="true"], dialog[open]')) || Boolean(active?.matches?.("input, textarea, select, [contenteditable='true']"))
+		);
+	}
+
+	function requestPermanentDelete(paths) {
+		if (!paths?.length) return;
+		pendingPermanentDelete = [...paths];
+		if (!appConfig.values.general.confirmPermanentDelete) {
+			confirmPermanentDelete();
+		}
+	}
+
+	async function confirmPermanentDelete() {
+		const paths = pendingPermanentDelete;
+		if (!paths?.length) return;
+		pendingPermanentDelete = null;
+		try {
+			await apiFsAction({ action: "delete-permanent", paths });
+			await loadDirectory(directory);
+		} catch (err) {
+			reportError(err.message);
+		}
+	}
+
+	async function handleDropItems({ action, paths, destPath, conflictResolution, conflictChoices }) {
+		try {
+			const result = await apiFsAction({ action, paths, destPath, conflictResolution, conflictChoices });
+			await loadDirectory(directory);
+			return { skipped: result.skipped ?? [] };
+		} catch (err) {
+			if (err.status === 409 && Array.isArray(err.data?.conflicts)) {
+				transferConflict = { action, paths, destPath, conflicts: err.data.conflicts, conflictChoices: conflictChoices ?? {} };
+				conflictName = err.data.conflicts[0]?.suggestedName ?? err.data.conflicts[0]?.name ?? "";
+				conflictSuggestionError = "";
+				applyConflictToAll = false;
+				return false;
+			}
+			reportError(err.message);
+			return false;
+		}
+	}
+
+	async function suggestConflictName() {
+		const conflict = transferConflict?.conflicts[0];
+		if (!conflict) return;
+		try {
+			conflictName = await apiSuggestConflictName(transferConflict.destPath, conflictName || conflict.name, conflict.sourceIsDirectory);
+			conflictSuggestionError = "";
+		} catch (error) {
+			conflictSuggestionError = error.message;
+		}
+	}
+
+	async function resolveTransferConflict(conflictResolution) {
+		if (!transferConflict) return;
+		const { action, paths, destPath, conflicts, conflictChoices } = transferConflict;
+		if (conflictResolution === "rename" && !conflictName.trim()) return;
+		const choices = { ...conflictChoices };
+		for (const conflict of applyConflictToAll ? conflicts : conflicts.slice(0, 1)) {
+			choices[conflict.sourcePath] = {
+				resolution: conflictResolution,
+				...(conflictResolution === "rename" ? { name: conflictName.trim() } : {}),
+			};
+		}
+		transferConflict = null;
+		await handleDropItems({ action, paths, destPath, conflictChoices: choices });
+	}
+
+	function selectSingle(key) {
+		selectedKeys = new Set([key]);
+		focusedKey = key;
+		anchorKey = key;
+	}
+
+	function openItem(item) {
+		if (!item) return;
+		const fullPath = getItemFullPath(item, directory);
+		if (!archiveDirectory && !isMtpPath(fullPath) && isArchiveFile(item)) {
+			directory = `${fullPath}!`;
+			filePath = null;
+		} else if (item.isDirectory) {
+			directory = fullPath;
+			filePath = null;
+		} else if (isMtpPath(fullPath)) {
+			apiOpenMtpFile(fullPath, null).catch((e) => reportError(e.message));
+		} else apiOpenWithApp(fullPath, null).catch((e) => reportError(e.message));
+	}
+
+	function requestArchiveExport(paths = null) {
+		const archive = paths?.length ? getArchiveVirtualPath(paths[0]) : archiveDirectory;
+		if (!archive) return;
+		const selections = paths?.map((entryPath) => getArchiveVirtualPath(entryPath));
+		if (selections?.some((selection) => !selection || selection.archivePath !== archive.archivePath)) {
+			reportError("Selected items must come from the same archive");
+			return;
+		}
+		archiveExport = {
+			archivePath: archive.archivePath,
+			entries: selections ? selections.map((selection) => selection.entryPath) : null,
+		};
+		const separator = Math.max(archive.archivePath.lastIndexOf("/"), archive.archivePath.lastIndexOf("\\"));
+		archiveDestination = separator === 2 && /^[a-z]:[\\/]/i.test(archive.archivePath) ? archive.archivePath.slice(0, 3) : separator >= 0 ? archive.archivePath.slice(0, separator) || "/" : ".";
+		archiveExportStatus = "";
+		archiveExportError = "";
+	}
+
+	async function submitArchiveExport() {
+		if (!archiveExport || !archiveDestination.trim()) return;
+		archiveExporting = true;
+		archiveExportError = "";
+		try {
+			const result = await apiArchiveExport(archiveExport.archivePath, archiveExport.entries, archiveDestination.trim());
+			archiveExportStatus = `Exported ${result.exported} ${result.exported === 1 ? "entry" : "entries"}.`;
+		} catch (error) {
+			archiveExportError = error.message;
+		} finally {
+			archiveExporting = false;
+		}
+	}
+
+	function handleItemClick(e, item, itemKey) {
+		e.stopPropagation();
+		if (e.altKey) {
+			e.preventDefault();
+			lastClick = null;
+			selectSingle(itemKey);
+			showDetails = !showDetails;
+			return;
+		}
+		const now = Date.now();
+		if (!doubleClickOpen && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+			lastClick = null;
+			selectSingle(itemKey);
+			openItem(item);
+			return;
+		}
+		if (lastClick?.key === itemKey && now - lastClick.time <= 300 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+			lastClick = null;
+			openItem(item);
+			return;
+		}
+		lastClick = { key: itemKey, time: now };
+
+		if (e.shiftKey && anchorKey) {
+			const idxA = allItems.findIndex((i) => (i.path || i.name) === anchorKey);
+			const idxB = allItems.findIndex((i) => (i.path || i.name) === itemKey);
+			if (idxA !== -1 && idxB !== -1) {
+				const [s, en] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+				const next = e.ctrlKey || e.metaKey ? new Set(selectedKeys) : new Set();
+				for (let i = s; i <= en; i++) next.add(allItems[i].path || allItems[i].name);
+				selectedKeys = next;
+				focusedKey = itemKey;
+				return;
+			}
+		}
+		if (e.ctrlKey || e.metaKey) {
+			const next = new Set(selectedKeys);
+			if (next.has(itemKey)) next.delete(itemKey);
+			else next.add(itemKey);
+			selectedKeys = next;
+			focusedKey = itemKey;
+			anchorKey = itemKey;
+			return;
+		}
+		selectSingle(itemKey);
+	}
+
+	function handleItemDoubleClick(e, item) {
+		if ((e.ctrlKey || e.metaKey) && item.isDirectory) {
+			e.preventDefault();
+			e.stopPropagation();
+			onOpenInTab(item, directory);
+		}
+	}
+
+	function openContextMenu(e, targetType, item = null) {
+		e.preventDefault();
+		e.stopPropagation();
+		if (item) {
+			const key = item.path || item.name;
+			if (!selectedKeys.has(key)) selectSingle(key);
+			else focusedKey = key;
+		}
+		contextMenu = { x: e.clientX, y: e.clientY, targetType, item };
+	}
+
+	async function copySelected(mode = "copy") {
+		const paths = selectedItems.map((i) => getItemFullPath(i, directory));
+		if (!paths.length) return;
+		clipboard = { mode, paths };
+		if (mode === "copy") {
+			try {
+				await apiCopyToOsClipboard(paths);
+			} catch (err) {
+				reportError(err.message);
+			}
+		}
+	}
+
+	async function openPasteDialog(type, content, ext = "txt") {
+		const filename = getUniqueFilename(files, "pasted", type === "image" ? ext : "txt");
+		pasteDialog = { type, filename, content, previewUrl: type === "image" ? URL.createObjectURL(content) : null };
+		await tick();
+		pasteInputEl?.focus();
+		pasteInputEl?.select();
+	}
+
+	function closePasteDialog() {
+		if (pasteDialog?.previewUrl) URL.revokeObjectURL(pasteDialog.previewUrl);
+		pasteDialog = null;
+	}
+
+	async function submitPasteDialog() {
+		if (!pasteDialog?.filename.trim()) return;
+		const { filename, content } = pasteDialog;
+		closePasteDialog();
+		try {
+			await apiSaveFileContent(directory, filename.trim(), content);
+			loadDirectory(directory);
+		} catch (err) {
+			reportError(err.message);
+		}
+	}
+
+	async function handleGlobalPaste(e) {
+		const el = e.target;
+		if (transferConflict || pendingPermanentDelete || showAppModal || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable))) return;
+		e.preventDefault();
+
+		const items = Array.from(e.clipboardData?.items ?? []);
+		const imageItem = items.find((i) => i.type.startsWith("image/"));
+		if (imageItem) {
+			const blob = imageItem.getAsFile();
+			if (blob) return openPasteDialog("image", blob, imageItem.type.split("/")[1]?.replace("jpeg", "jpg") || "png");
+		}
+		if (clipboard?.paths?.length) {
+			const transferred = await handleDropItems({
+				action: clipboard.mode === "cut" ? "move" : "copy",
+				paths: clipboard.paths,
+				destPath: directory,
+			});
+			if (transferred && clipboard.mode === "cut") {
+				clipboard = transferred.skipped.length ? { ...clipboard, paths: clipboard.paths.filter((path) => transferred.skipped.includes(path)) } : null;
+			}
+			return;
+		}
+		const text = e.clipboardData?.getData("text/plain");
+		if (text) await openPasteDialog("text", text, "txt");
+	}
+
+	function handleGlobalKeydown(e) {
+		const el = e.target;
+		if (pendingPermanentDelete && e.key === "Escape") {
+			e.preventDefault();
+			pendingPermanentDelete = null;
+			return;
+		}
+		if (pasteDialog || transferConflict || pendingPermanentDelete || showAppModal || contextMenu || !showAsPills || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable))) return;
+		const mod = e.ctrlKey || e.metaKey;
+		if (!mod && !e.altKey && e.key.length === 1 && e.key.trim()) {
+			const char = e.key.toLocaleLowerCase();
+			const now = Date.now();
+			typeaheadQuery = now - typeaheadAt > 700 || (typeaheadQuery.length === 1 && typeaheadQuery === char) ? char : typeaheadQuery + char;
+			typeaheadAt = now;
+			const start = allItems.findIndex((item) => (item.path || item.name) === focusedKey);
+			for (let offset = 1; offset <= allItems.length; offset++) {
+				const index = (Math.max(start, -1) + offset) % allItems.length;
+				if (allItems[index].name.toLocaleLowerCase().startsWith(typeaheadQuery)) {
+					const key = allItems[index].path || allItems[index].name;
+					selectSingle(key);
+					explorerEl?.querySelector(`[data-item-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+					e.preventDefault();
+					return;
+				}
+			}
+			typeaheadQuery = char;
+			typeaheadAt = now;
+			const match = allItems.find((item) => item.name.toLocaleLowerCase().startsWith(char));
+			if (match) {
+				const key = match.path || match.name;
+				selectSingle(key);
+				explorerEl?.querySelector(`[data-item-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+				e.preventDefault();
+				return;
+			}
+		}
+
+		const binds = appConfig.values.keybinds || DEFAULT_KEYBINDS;
+		const hit = (id) => matchesKeybind(e, binds[id] ?? DEFAULT_KEYBINDS[id]);
+
+		if (hit("focusPath") || hit("editPath")) {
+			e.preventDefault();
+			if (showAsPills) toolbarRef?.openPathEditor();
+			return;
+		}
+		if (hit("refresh")) {
+			e.preventDefault();
+			loadDirectory(directory);
+			return;
+		}
+		if (hit("toggleDetails")) {
+			e.preventDefault();
+			showDetails = !showDetails;
+			return;
+		}
+		if ((hit("navBack") || BACK_NAV_KEYS.has(e.key) || BACK_NAV_KEYS.has(e.code)) && historyIndex > 0) {
+			e.preventDefault();
+			navigateHistory(-1);
+			return;
+		}
+		if ((hit("navForward") || FORWARD_NAV_KEYS.has(e.key) || FORWARD_NAV_KEYS.has(e.code)) && historyIndex < history.length - 1) {
+			e.preventDefault();
+			navigateHistory(1);
+			return;
+		}
+		if (hit("selectAll")) {
+			e.preventDefault();
+			selectedKeys = new Set(allItems.map((i) => i.path || i.name));
+			return;
+		}
+		if (hit("copy")) {
+			e.preventDefault();
+			copySelected("copy");
+			return;
+		}
+		if (hit("cut")) {
+			e.preventDefault();
+			copySelected("cut");
+			return;
+		}
+		if (hit("toggleHidden")) {
+			e.preventDefault();
+			showHidden = !showHidden;
+			return;
+		}
+		if (hit("toggleSearch")) {
+			e.preventDefault();
+			searchInputEl?.focus();
+			showSearch = !showSearch;
+			return;
+		}
+		if (hit("viewList")) {
+			e.preventDefault();
+			viewMode = "list";
+			return;
+		}
+		if (hit("viewGrid")) {
+			e.preventDefault();
+			viewMode = "grid";
+			return;
+		}
+		if (hit("viewColumns")) {
+			e.preventDefault();
+			viewMode = "columns";
+			return;
+		}
+		if (hit("openTerminal")) {
+			e.preventDefault();
+			apiOpenWithTerminal(directory).catch((err) => reportError(err.message));
+			return;
+		}
+		if (hit("navUp") && directory !== "/") {
+			e.preventDefault();
+			const parts = directory.split("/").filter(Boolean);
+			parts.pop();
+			directory = parts.length ? "/" + parts.join("/") : "/";
+			return;
+		}
+		if (hit("openItem") && focusedItem) {
+			e.preventDefault();
+			openItem(focusedItem);
+			return;
+		}
+		if (hit("deletePermanent") && selectedItems.length) {
+			e.preventDefault();
+			requestPermanentDelete(selectedItems.map((i) => getItemFullPath(i, directory)));
+			return;
+		}
+		if (hit("trash") && selectedItems.length) {
+			e.preventDefault();
+			const paths = selectedItems.map((i) => getItemFullPath(i, directory));
+			if (inTrash) requestPermanentDelete(paths);
+			else {
+				apiFsAction({ action: "trash", paths })
+					.then(() => loadDirectory(directory))
+					.catch((err) => reportError(err.message));
+			}
+			return;
+		}
+		if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key) && allItems.length) {
+			e.preventDefault();
+			const idx = Math.max(
+				0,
+				allItems.findIndex((i) => (i.path || i.name) === focusedKey),
+			);
+			const step = viewMode === "grid" ? gridCols : 1;
+			let nextIdx = idx;
+			if (e.key === "ArrowRight") nextIdx = Math.min(allItems.length - 1, idx + 1);
+			if (e.key === "ArrowLeft") nextIdx = Math.max(0, idx - 1);
+			if (e.key === "ArrowDown") nextIdx = Math.min(allItems.length - 1, idx + step);
+			if (e.key === "ArrowUp") nextIdx = Math.max(0, idx - step);
+
+			const targetKey = allItems[nextIdx].path || allItems[nextIdx].name;
+			if (e.shiftKey && anchorKey) {
+				const aIdx = allItems.findIndex((i) => (i.path || i.name) === anchorKey);
+				const [s, en] = aIdx < nextIdx ? [aIdx, nextIdx] : [nextIdx, aIdx];
+				selectedKeys = new Set(allItems.slice(s, en + 1).map((i) => i.path || i.name));
+				focusedKey = targetKey;
+			} else {
+				selectSingle(targetKey);
+			}
+			explorerEl?.querySelector(`[data-item-key="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "nearest" });
+		}
+	}
+
+	function navigateHistory(direction) {
+		const nextIndex = historyIndex + direction;
+		if (nextIndex < 0 || nextIndex >= history.length) return;
+		isHistoryNav = true;
+		historyIndex = nextIndex;
+		directory = history[nextIndex];
+	}
+
+	function handleNavMouseDown(e) {
+		if (e.button !== 3 && e.button !== 4) return;
+
+		const direction = e.button === 3 ? -1 : 1;
+		const el = e.target instanceof Element ? e.target : null;
+		const blockedByUi = pasteDialog || transferConflict || pendingPermanentDelete || showAppModal || !showAsPills || Boolean(el?.closest('input, textarea, select, [contenteditable="true"]'));
+
+		if (blockedByUi) return;
+
+		e.preventDefault();
+		e.stopPropagation();
+
+		const canGoBack = direction < 0 && historyIndex > 0;
+		const canGoForward = direction > 0 && historyIndex < history.length - 1;
+
+		if (canGoBack || canGoForward) {
+			navigateHistory(direction);
+		}
+	}
+
+	let gridDisplaySize = $state(150);
+</script>
+
+<Alerts />
+<ContextMenu
+	bind:menu={contextMenu}
+	bind:directory
+	bind:clipboard
+	bind:showHidden
+	{defaultAppsMap}
+	{selectedItems}
+	onRefresh={() => loadDirectory(directory)}
+	onDropAction={handleDropItems}
+	onConfirmPermanentDelete={requestPermanentDelete}
+	onOpenDetails={(item) => {
+		selectSingle(item.path || item.name);
+		showDetails = true;
+	}}
+	onTriggerChecksum={(item) => {
+		selectSingle(item.path || item.name);
+		showDetails = true;
+		tick().then(() => detailsRef?.computeAllChecksums());
+	}}
+	onOpenAppAssociations={(item) => {
+		selectSingle(item.path || item.name);
+		showAppModal = true;
+	}}
+	onExportArchiveEntries={requestArchiveExport}
+	onSelectAll={() => (selectedKeys = new Set(allItems.map((i) => i.path || i.name)))}
+	onDefaultsChanged={(updated) => (defaultAppsMap = updated)}
+	onShare={handleShare}
+	onError={reportError} />
+
+<main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none">
+	{#if showShareModal}
+		<QuickshareModal
+			fileContext={sharePaths}
+			onClose={() => {
+				showShareModal = false;
+				sharePaths = [];
+			}} />
+	{/if}
+
+	<ExplorerToolbar
+		bind:this={toolbarRef}
+		bind:directory
+		bind:viewMode
+		bind:showDetails
+		bind:searchQuery
+		bind:showAsPills
+		bind:showHidden
+		bind:showDotFiles
+		bind:showFolders
+		bind:showExtensions
+		bind:showThumbnails
+		bind:showHoverPreviews
+		bind:showHiddenBadges
+		bind:sortKey
+		bind:sortDir
+		bind:foldersFirst
+		bind:naturalSort
+		bind:hiddenLast
+		bind:groupBy
+		bind:findWhere
+		bind:searchInNames
+		bind:searchInContent
+		bind:searchInputEl
+		bind:pathInputEl
+		bind:showSearch
+		bind:gridDisplaySize
+		{mtpDevices}
+		{files}
+		canGoBack={historyIndex > 0}
+		canGoForward={historyIndex < history.length - 1}
+		onBack={() => {
+			isHistoryNav = true;
+			directory = history[--historyIndex];
+		}}
+		onForward={() => {
+			isHistoryNav = true;
+			directory = history[++historyIndex];
+		}}
+		onUp={() => {
+			const p = directory.split("/").filter(Boolean);
+			p.pop();
+			directory = p.length ? "/" + p.join("/") : "/";
+		}} />
+
+	{#if archiveDirectory}
+		<div class="shrink-0 flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-amber-400/10 text-xs">
+			<div class="flex items-center gap-2 min-w-0">
+				<span class="text-amber-300 shrink-0">{@html icons.get("archive", "size-4")}</span>
+				<span class="text-amber-100 font-medium shrink-0">Archived file</span>
+				<span class="text-amber-100/60 truncate">{archiveDirectory.archivePath.split(/[\\/]/).at(-1)}</span>
+			</div>
+			<Button variant="raw" size="none" onclick={() => requestArchiveExport()} class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-300/10 hover:bg-amber-300/20 text-amber-100 transition-colors cursor-pointer">Export all...</Button>
+		</div>
+	{/if}
+
+	<div class="grow flex gap-2 min-h-0 overflow-hidden">
+		<ExplorerViewport
+			{directory}
+			{viewMode}
+			{allItems}
+			isLoading={isLoading || searchLoading}
+			{searchQuery}
+			{sortKey}
+			{sortDir}
+			{groupBy}
+			{showExtensions}
+			{showThumbnails}
+			{showHoverPreviews}
+			{showHiddenBadges}
+			{gridDisplaySize}
+			bind:selectedKeys
+			bind:focusedKey
+			bind:gridCols
+			bind:explorerEl
+			onItemClick={handleItemClick}
+			onItemDoubleClick={handleItemDoubleClick}
+			onContextMenu={openContextMenu}
+			onToggleSort={(k) => {
+				if (sortKey === k) sortDir *= -1;
+				else {
+					sortKey = k;
+					sortDir = 1;
+				}
+			}}
+			onFileDrop={async (dropped) => {
+				if (dropped?.length) {
+					try {
+						await apiUploadFiles(directory, dropped);
+						loadDirectory(directory);
+					} catch (err) {
+						reportError(err.message);
+					}
+				}
+			}}
+			onDropItems={handleDropItems}
+			onDropMenu={(drop) => (contextMenu = drop)} />
+
+		{#if showDetails && focusedItem}
+			<DetailsSidebar bind:this={detailsRef} item={focusedItem} {directory} bind:defaultAppsMap onClose={() => (showDetails = false)} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
+		{/if}
+	</div>
+
+	{#if pasteDialog}
+		<Modal
+			size="md"
+			z="z-110"
+			title={pasteDialog.type === "image" ? "Save pasted image" : "Create text file from clipboard"}
+			onClose={closePasteDialog}>
+			<form
+				onsubmit={(e) => {
+					e.preventDefault();
+					submitPasteDialog();
+				}}
+				class="px-6 pb-5 flex flex-col gap-3 text-sm">
+				{#if pasteDialog.type === "image" && pasteDialog.previewUrl}
+					<img src={pasteDialog.previewUrl} alt="Pasted preview" class="max-h-48 w-full object-contain rounded-xl bg-white/5" />
+				{:else if pasteDialog.type === "text"}
+					<pre class="max-h-32 overflow-auto p-2.5 rounded-xl bg-white/5 text-xs text-zinc-400 font-sans whitespace-pre-wrap">{pasteDialog.content.slice(0, 400)}</pre>
+				{/if}
+				<input bind:this={pasteInputEl} type="text" bind:value={pasteDialog.filename} class="w-full px-3 py-2 rounded-xl bg-white/5 text-zinc-100 focus:outline-none focus:bg-white/10 text-xs transition-colors" />
+				<div class="flex justify-end gap-2 text-xs">
+					<Button variant="default" size="sm" onclick={closePasteDialog}>Cancel</Button>
+					<Button variant="primary" size="sm" type="submit">Save file</Button>
+				</div>
+			</form>
+		</Modal>
+	{/if}
+
+	{#if transferConflict}
+		{@const current = transferConflict.conflicts[0]}
+		{@const remaining = transferConflict.conflicts.length - 1}
+		{@const isDir = Boolean(current?.sourceIsDirectory)}
+		{@const trimmedName = conflictName.trim()}
+		{@const renameDisabledForBatch = applyConflictToAll && remaining > 0}
+		{@const canRename = Boolean(trimmedName) && trimmedName !== current?.name && !renameDisabledForBatch}
+
+		<Modal
+			size="md"
+			z="z-120"
+			icon="caution"
+			iconClass="text-amber-400"
+			iconWrapClass="bg-amber-500/10 border-amber-500/20"
+			title={isDir ? "Folder already exists" : "File already exists"}
+			subtitle="Choose how to resolve the conflict for the selected {isDir ? 'folder' : 'file'}."
+			badge={remaining > 0 ? `+${remaining} more` : ""}
+			class="text-xs"
+			onClose={() => (transferConflict = null)}>
+			<p class="mb-4 px-6 text-zinc-400 leading-relaxed">
+				<span class="text-zinc-200 break-all">{current?.name}</span>
+				already exists in
+				<span class="text-zinc-300 break-all">{transferConflict.destPath}</span>.
+			</p>
+
+			<div class="pb-3 px-4">
+				<div class="p-3 rounded-xl bg-white/3 flex flex-col gap-2">
+					<div class="flex items-center justify-between gap-2">
+						<span class="font-medium text-zinc-200">Keep both (rename)</span>
+						{#if renameDisabledForBatch}
+							<span class="text-xs text-zinc-500">Single item only</span>
+						{:else if trimmedName === current?.name}
+							<span class="text-xs text-zinc-500">Edit name or click Suggest</span>
+						{/if}
+					</div>
+
+					<div class="flex items-center gap-1.5">
+						<input
+							bind:value={conflictName}
+							aria-label="New name"
+							disabled={renameDisabledForBatch}
+							onkeydown={(e) => {
+								if (e.key === "Enter" && canRename) {
+									e.preventDefault();
+									resolveTransferConflict("rename");
+								}
+							}}
+							class="min-w-0 grow px-2.5 py-1.5 rounded-lg bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 disabled:opacity-40 text-xs transition-colors" />
+						<Button
+							variant="default"
+							size="xs"
+							disabled={renameDisabledForBatch}
+							onclick={suggestConflictName}
+							title="Auto-increment name"
+							class="shrink-0 py-1.5 disabled:pointer-events-none">
+							Suggest
+						</Button>
+						<Button variant="primary" size="sm" disabled={!canRename} onclick={() => resolveTransferConflict("rename")} class="shrink-0 disabled:opacity-35 disabled:pointer-events-none">
+							Rename
+						</Button>
+					</div>
+					{#if conflictSuggestionError}
+						<div class="text-xs text-zinc-400">{conflictSuggestionError}</div>
+					{/if}
+				</div>
+			</div>
+
+			<div class="px-3 pb-3 flex flex-col gap-0.5">
+				{#if transferConflict.action !== urlLink}
+					<Button variant="raw" size="none" onclick={() => resolveTransferConflict("write")} class="w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer group">
+						<div class="flex items-center gap-2.5 min-w-0">
+							{@html icons.get("backwardItem", "size-4")}
+							<div class="min-w-0">
+								<div class="text-zinc-200 group-hover:text-white">{isDir ? "Merge folders" : "Write into destination"}</div>
+								<div class="text-xs text-zinc-500">{isDir ? "Combine contents into the existing folder" : "Write into existing target"}</div>
+							</div>
+						</div>
+						<span class="text-xs text-zinc-500 shrink-0">Merge</span>
+					</Button>
+				{/if}
+
+				<Button variant="raw" size="none" onclick={() => resolveTransferConflict("replace")} class="w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left text-red-400/90 hover:bg-red-500/15 hover:text-red-400 transition-colors cursor-pointer group">
+					<div class="flex items-center gap-2.5 min-w-0">
+						{@html icons.get("rotate", "size-4")}
+						<div class="min-w-0">
+							<div>Replace existing</div>
+							<div class="text-xs text-zinc-500 group-hover:text-red-300/70">Overwrite the destination {isDir ? "folder" : "file"}</div>
+						</div>
+					</div>
+					<span class="text-xs text-zinc-500 group-hover:text-red-300/80 shrink-0">Overwrite</span>
+				</Button>
+
+				<Button variant="raw" size="none" onclick={() => resolveTransferConflict("skip")} class="w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer group">
+					<div class="flex items-center gap-2.5 min-w-0">
+						{@html icons.get("boxArrowTop", "size-4 rotate-90")}
+						<div class="min-w-0">
+							<div class="text-zinc-200 group-hover:text-white">
+								{applyConflictToAll && remaining > 0 ? "Skip all conflicting items" : "Skip this item"}
+							</div>
+							<div class="text-xs text-zinc-500">Leave existing {isDir ? "folder" : "file"} untouched</div>
+						</div>
+					</div>
+					<span class="text-xs text-zinc-500 shrink-0">Skip</span>
+				</Button>
+			</div>
+
+			{#snippet footer()}
+				{#if remaining > 0}
+					<Checkbox bind:checked={applyConflictToAll} size="sm" class="text-xs text-zinc-300">
+						Apply to all ({remaining} remaining)
+					</Checkbox>
+				{:else}
+					<span></span>
+				{/if}
+
+				<Button variant="default" size="sm" onclick={() => (transferConflict = null)}>Cancel</Button>
+			{/snippet}
+		</Modal>
+	{/if}
+
+	{#if pendingPermanentDelete}
+		<Modal
+			size="sm"
+			z="z-130"
+			title="Delete permanently?"
+			subtitle="This cannot be undone. {pendingPermanentDelete.length} {pendingPermanentDelete.length === 1 ? 'item' : 'items'} will be permanently deleted."
+			onClose={() => (pendingPermanentDelete = null)}
+			footerClass="justify-end gap-2 text-xs">
+			<ul use:hoverScroll class="px-6 pb-4 max-h-28 overflow-auto text-xs text-zinc-300">
+				{#each pendingPermanentDelete as itemPath (itemPath)}
+					<li class="truncate py-0.5">{itemPath.split(/[\\/]/).filter(Boolean).at(-1) || itemPath}</li>
+				{/each}
+			</ul>
+			{#snippet footer()}
+				<Button variant="default" size="sm" onclick={() => (pendingPermanentDelete = null)}>Cancel</Button>
+				<Button variant="danger" size="sm" onclick={confirmPermanentDelete} class="font-medium">Delete permanently</Button>
+			{/snippet}
+		</Modal>
+	{/if}
+
+	<AppAssociationsModal bind:open={showAppModal} ext={focusedExt} associatedApps={Array.isArray(defaultAppsMap[focusedExt]) ? defaultAppsMap[focusedExt] : defaultAppsMap[focusedExt] ? [defaultAppsMap[focusedExt]] : []} onSaved={(updated) => (defaultAppsMap = updated)} />
+
+	{#if archiveExport}
+		<Modal
+			size="md"
+			z="z-[120]"
+			closeOnEsc={!showExportPicker}
+			ariaLabel="Export archive contents"
+			title={archiveExport.entries ? "Export selected archive items" : "Export archive contents"}
+			subtitle={archiveExport.archivePath.split(/[\\/]/).at(-1)}
+			onClose={() => (archiveExport = null)}>
+			<form
+				onsubmit={(event) => {
+					event.preventDefault();
+					submitArchiveExport();
+				}}
+				class="px-6 pb-5 flex flex-col gap-3 text-sm">
+				<label class="flex flex-col gap-1.5 text-xs text-zinc-400">
+					Destination folder path
+					<div class="flex items-center gap-2">
+						<input type="text" bind:value={archiveDestination} placeholder="/path/to/folder" class="min-w-0 grow px-3 py-2 rounded-xl bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 transition-colors" />
+						<Button variant="default" size="md" onclick={() => (showExportPicker = true)} class="rounded-xl shrink-0">Browse</Button>
+					</div>
+				</label>
+				{#if archiveExportError}
+					<p class="text-xs text-red-300">{archiveExportError}</p>
+				{:else if archiveExportStatus}
+					<p class="text-xs text-emerald-300">{archiveExportStatus}</p>
+				{/if}
+				<div class="flex justify-end gap-2 text-xs">
+					<Button variant="default" size="sm" onclick={() => (archiveExport = null)}>Close</Button>
+					<Button variant="primary" size="sm" type="submit" disabled={archiveExporting || !archiveDestination.trim()}>
+						{archiveExporting ? "Exporting…" : "Export"}
+					</Button>
+				</div>
+			</form>
+		</Modal>
+	{/if}
+
+	{#if archiveExport && showExportPicker}
+		<DirPicker
+			title="Select export destination"
+			subtitle={archiveExport.archivePath.split(/[\\/]/).at(-1)}
+			value={archiveDestination}
+			confirmLabel="Use folder"
+			onSelect={(chosen) => (archiveDestination = chosen)}
+			onClose={() => (showExportPicker = false)} />
+	{/if}
+
+	<div class="relative w-full h-fit text-xs p-2 px-4 bg-zinc-950/50 rounded-b-2xl rounded-t-sm flex items-center justify-between gap-3 text-zinc-400">
+		<span class="truncate min-w-0">
+			{#if selectedKeys.size === 0}
+				{directory}
+			{:else if selectedKeys.size > 0}
+				{selectedKeys.size} selected
+				{#if selectedSummary}
+					{#if selectedSummary.hasFiles}
+						• {formatSize(selectedSummary.size)}
+					{/if}
+					{#if selectedSummary.loading}
+						• Calculating folder contents…
+					{:else if selectedSummary.error}
+						• Folder contents unavailable
+					{:else if selectedSummary.hasDirectories}
+						• Contents: {selectedSummary.contents} items
+					{/if}
+					{#if selectedSummary.hasFiles && selectedKeys.size === 1}
+						• {selectedItems[0]?.name}
+					{/if}
+				{/if}
+			{/if}
+		</span>
+
+		<div class="flex items-center gap-3 shrink-0">
+			{#if gitInfo}
+				<Button
+					variant="pill"
+					size="none"
+					bind:ref={gitBtnEl}
+					active={showGitPopup}
+					aria-expanded={showGitPopup}
+					title="Git repository details"
+					onclick={() => (showGitPopup = !showGitPopup)}
+					class="px-2 py-0.5">
+					<span class="shrink-0">{@html icons.get("git", "size-3.5")}</span>
+					<span class="font-medium max-w-32 truncate">{gitInfo.branch}</span>
+					{#if gitInfo.shortHash}
+						<span class="text-zinc-500">#{gitInfo.shortHash}</span>
+					{/if}
+					{#if gitInfo.dirty?.total > 0}
+						<span class="text-amber-300 tabular-nums" title={`${gitInfo.dirty.total} uncommitted changes`}>*{gitInfo.dirty.total}</span>
+					{/if}
+					{#if gitInfo.ahead > 0}
+						<span class="text-zinc-400 tabular-nums">↑{gitInfo.ahead}</span>
+					{/if}
+					{#if gitInfo.behind > 0}
+						<span class="text-zinc-400 tabular-nums">↓{gitInfo.behind}</span>
+					{/if}
+				</Button>
+			{/if}
+			<span class="shrink-0">{stats.folders} {stats.folders === 1 ? "folder" : "folders"} {stats.fileCount && stats.fileCount !== 0 ? `, ${stats.fileCount} ${stats.fileCount === 1 ? "file" : "files"} (${stats.totalSize})` : ""}</span>
+		</div>
+
+		{#if showGitPopup && gitInfo}
+			<Modal
+				mode="popup"
+				bind:panelEl={gitPopupEl}
+				ariaLabel="Git repository details"
+				icon="git"
+				title={gitInfo.branch}
+				badge={gitInfo.tag || ""}
+				badgeClass="bg-white/10 text-zinc-300"
+				subtitle={`${gitInfo.name}${gitInfo.upstream ? ` • ${gitInfo.upstream}` : ""}`}
+				class="absolute bottom-full right-2 mb-2 w-88 max-w-[calc(100vw-1rem)] z-40 select-text"
+				bodyClass="px-4 pb-4 gap-3.5"
+				onClose={() => (showGitPopup = false)}>
+				{#snippet headerActions()}
+					<Button
+						variant="icon"
+						size="icon-sm"
+						disabled={Boolean(gitBusy)}
+						onclick={() => runGitAction(null)}
+						title="Refresh status">
+						{@html icons.get("rotateLeft", "size-3.5")}
+					</Button>
+				{/snippet}
+
+				<div class="grid grid-cols-3 gap-1">
+					<Button
+						variant="default"
+						size="none"
+						disabled={Boolean(gitBusy) || !gitInfo.remotes?.length}
+						onclick={() => runGitAction("fetch")}
+						class="py-1.5 px-2 rounded-l-xl rounded-r-sm text-zinc-200 flex items-center justify-center gap-1.5">
+						{@html icons.get("rotate", "size-3.5 text-zinc-400")}
+						<span>{gitBusy === "fetch" ? "Fetching…" : "Fetch"}</span>
+					</Button>
+					<Button
+						variant="default"
+						size="none"
+						disabled={Boolean(gitBusy) || !gitInfo.remotes?.length || gitInfo.detached}
+						onclick={() => runGitAction("pull")}
+						class="py-1.5 px-2 rounded-sm text-zinc-200 flex items-center justify-center gap-1.5">
+						{@html icons.get("download", "size-3.5 text-zinc-400")}
+						<span>{gitBusy === "pull" ? "Pulling…" : "Pull"}</span>
+					</Button>
+					<Button
+						variant="default"
+						size="none"
+						disabled={Boolean(gitBusy) || !gitInfo.remotes?.length || gitInfo.detached}
+						onclick={() => runGitAction("push")}
+						class="py-1.5 px-2 rounded-r-xl rounded-l-sm text-zinc-200 flex items-center justify-center gap-1.5">
+						{@html icons.get("upload", "size-3.5 text-zinc-400")}
+						<span>{gitBusy === "push" ? "Pushing…" : "Push"}</span>
+					</Button>
+				</div>
+
+				{#if !gitInfo.detached && gitInfo.branches?.length > 1}
+					<div class="flex items-center gap-2">
+						<span class="text-zinc-500 shrink-0">Branch</span>
+						<Dropdown options={gitInfo.branches} selected={gitInfo.branch} searchable={gitInfo.branches.length > 6} searchPlaceholder="Search branches…" onSelect={(branch) => branch !== gitInfo.branch && runGitAction("checkout", { branch })} />
+					</div>
+				{/if}
+
+				<div class="flex flex-col gap-0.5">
+					<div class="px-3.5 py-2.5 pr-2.5 rounded-t-xl rounded-b-sm bg-white/5 flex flex-col min-w-0">
+						<div class="flex items-start justify-between gap-2">
+							<span class="text-xs text-zinc-500">Latest commit</span>
+							{#if gitInfo.hash}
+								<Button variant="default" size="none" onclick={() => copyGitText("hash", gitInfo.hash)} class="text-xs px-2 py-0.5 tabular-nums shrink-0" title="Copy full commit hash">
+									{copiedGit === "hash" ? "Copied" : `#${gitInfo.shortHash}`}
+								</Button>
+							{/if}
+						</div>
+						<div class="text-zinc-100 font-medium leading-snug -mt-px truncate" title={gitInfo.subject}>
+							{gitInfo.subject}
+						</div>
+						{#if gitInfo.body}
+							<div class="text-xs text-zinc-400 whitespace-pre-wrap line-clamp-3">{gitInfo.body}</div>
+						{/if}
+					</div>
+					{#if gitInfo.author}
+						<div class="px-3.5 py-2 rounded-b-xl rounded-t-sm bg-white/5 flex flex-col gap-0.5 min-w-0">
+							<div class="flex flex-col min-w-0 gap-0.5">
+								<span class="text-zinc-200 truncate"><span class="text-zinc-400">Author:</span> {gitInfo.author}</span>
+								{#if gitInfo.email}
+									<span class="text-xs text-zinc-500 break-all" title={gitInfo.email}>{gitInfo.email}</span>
+								{/if}
+							</div>
+						</div>
+					{/if}
+				</div>
+
+				<div class="flex flex-col gap-0.5">
+					<div class="px-3.5 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3">
+						<span class="text-zinc-500 shrink-0">Working tree</span>
+						<span class="tabular-nums text-right truncate {gitInfo.dirty?.total > 0 ? 'text-amber-300' : 'text-emerald-300'}">
+							{#if gitInfo.dirty?.total > 0}
+								{[
+									gitInfo.dirty.staged ? `${gitInfo.dirty.staged} staged` : "",
+									gitInfo.dirty.modified ? `${gitInfo.dirty.modified} modified` : "",
+									gitInfo.dirty.untracked ? `${gitInfo.dirty.untracked} untracked` : "",
+									gitInfo.dirty.conflicts ? `${gitInfo.dirty.conflicts} conflicts` : "",
+								]
+									.filter(Boolean)
+									.join(" • ")}
+							{:else}
+								Clean
+							{/if}
+						</span>
+					</div>
+					<div class="px-3.5 py-2 pr-2.5 rounded-sm bg-white/5 flex flex-col min-w-0">
+						<div class="flex items-center justify-between w-full">
+							<span class="text-zinc-500 shrink-0">Committed at</span>
+							{#if gitInfo.date}
+								<span class="text-xs text-zinc-300 tabular-nums">{gitInfo.relativeDate} • {formatDate(gitInfo.date)}</span>
+							{/if}
+						</div>
+					</div>
+					<div class="px-3.5 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3">
+						<span class="text-zinc-500 shrink-0">History</span>
+						<span class="text-zinc-300 tabular-nums">
+							{gitInfo.commitCount}
+							{gitInfo.commitCount === 1 ? "commit" : "commits "}{#if gitInfo.stashCount > 0} • {gitInfo.stashCount} {gitInfo.stashCount === 1 ? "stash" : "stashes"}{/if}
+						</span>
+					</div>
+					{#if gitInfo.ahead > 0 || gitInfo.behind > 0}
+						<div class="px-3.5 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3">
+							<span class="text-zinc-500 shrink-0">Sync</span>
+							<span class="text-zinc-300 tabular-nums">↑{gitInfo.ahead} ahead • ↓{gitInfo.behind} behind</span>
+						</div>
+					{/if}
+					{#each gitInfo.remotes ?? [] as remote (remote.name)}
+						{@const url = remote.fetch || remote.push}
+						<div class="px-3.5 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3 min-w-0">
+							<span class="text-zinc-500 shrink-0 capitalize">{remote.name}</span>
+							<Button variant="raw" size="none" onclick={() => copyGitText(`remote:${remote.name}`, url)} class="text-xs text-zinc-300 hover:text-white truncate min-w-0 text-right transition-colors cursor-pointer" title={`Copy ${url}`}>
+								{copiedGit === `remote:${remote.name}` ? "Copied" : url.replace(/^(?:https?:\/\/|git@)/, "").replace(/\.git$/, "")}
+							</Button>
+						</div>
+					{/each}
+					<div class="px-3.5 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3 min-w-0">
+						<span class="text-zinc-500 shrink-0">Root</span>
+						<Button variant="raw" size="none" onclick={() => copyGitText("root", gitInfo.root)} class="text-xs text-zinc-400 hover:text-zinc-200 truncate min-w-0 text-right transition-colors cursor-pointer" title={gitInfo.root}>
+							{copiedGit === "root" ? "Copied" : gitInfo.root}
+						</Button>
+					</div>
+				</div>
+
+				<div class="flex items-center gap-1.5">
+					<Button
+						variant="default"
+						size="sm"
+						onclick={() => apiOpenWithTerminal(gitInfo.root).catch((err) => reportError(err.message))}
+						class="grow flex items-center justify-center gap-1.5">
+						{@html icons.get("terminal", "size-3.5")}
+						<span>Open in terminal</span>
+					</Button>
+					<Button variant="default" size="sm" onclick={() => copyGitText("root-btn", gitInfo.root)} class="flex items-center justify-center gap-1.5">
+						{@html icons.get("copy", "size-3.5")}
+						<span>{copiedGit === "root-btn" ? "Copied" : "Copy path"}</span>
+					</Button>
+				</div>
+			</Modal>
+		{/if}
+	</div>
+</main>

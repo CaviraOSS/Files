@@ -1,0 +1,471 @@
+<script>
+	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import icons from "#lib/icons";
+	import { isVideoFile } from "#lib/utils/media.js";
+	import Dropdown from "#lib/components/Dropdown.svelte";
+	import Modal from "#lib/components/Modal.svelte";
+	import Button from "#lib/components/Button.svelte";
+	import { hoverScroll } from "#lib/utils/scroll.js";
+	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isMtpPath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp } from "#lib/utils/files.js";
+	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
+
+	let { item = null, directory = "/", defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
+	const inMtp = $derived(isMtpPath(directory));
+
+	const HASH_ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+
+	let isStuck = $state(false);
+	let imgLoadError = $state(false);
+	let imageMetadata = $state(null);
+	let audioCoverError = $state(false);
+	let showExpandedPreview = $state(false);
+	let imageZoom = $state(1);
+
+	let videoMetadata = $state(null);
+	let videoDetailsElement = $state(null);
+	let trackedVideoElement = null;
+	let videoFrameCallbackId = null;
+	let videoFrameSamples = [];
+	let lastVideoMetricsUpdate = 0;
+
+	let checksums = $state({});
+	let loadingHash = $state({});
+	let copiedHash = $state(null);
+
+	let availableApps = $state([]);
+
+	const ext = $derived(item && !item.isDirectory ? getFileExtension(item) : "");
+	const preferredApps = $derived.by(() => {
+		if (!ext) return [];
+		const saved = defaultAppsMap[ext];
+		const list = Array.isArray(saved) ? saved : saved ? [saved] : [];
+		const seen = new Set(list.map((a) => a.id));
+		return [...list, ...availableApps.filter((a) => !seen.has(a.id))];
+	});
+	const dropdownOptions = $derived([{ id: "", name: "System Default" }, ...preferredApps]);
+
+	$effect(() => {
+		item?.path || item?.name;
+		resetVideoMetadata();
+		imgLoadError = false;
+		imageMetadata = null;
+		audioCoverError = false;
+		showExpandedPreview = false;
+		imageZoom = 1;
+		checksums = {};
+		loadingHash = {};
+		copiedHash = null;
+	});
+
+	$effect(() => {
+		if (!item || item.isDirectory) {
+			availableApps = [];
+			return;
+		}
+		const controller = new AbortController();
+		apiFetchOpenWithApps(getItemFullPath(item, directory), controller.signal).then((apps) => (availableApps = apps));
+		return () => controller.abort();
+	});
+
+	function updateImageMetadata(image) {
+		if (!item || image.currentSrc !== new URL(getRawFileUrl(item, directory), image.ownerDocument.baseURI).href) return;
+		imageMetadata = {
+			width: image.naturalWidth || null,
+			height: image.naturalHeight || null,
+			format: (item.mime || item.mimeType || ext).split("/").at(-1).replace(/^\./, "").toUpperCase(),
+		};
+	}
+
+	function formatImageRatio(width, height) {
+		return formatRatio(width, height);
+	}
+
+	function resetVideoMetadata() {
+		if (trackedVideoElement && videoFrameCallbackId !== null) {
+			trackedVideoElement.cancelVideoFrameCallback?.(videoFrameCallbackId);
+		}
+		trackedVideoElement = null;
+		videoFrameCallbackId = null;
+		videoFrameSamples = [];
+		lastVideoMetricsUpdate = 0;
+		videoMetadata = null;
+	}
+
+	function updateVideoMetadata(video, observedFps = null) {
+		if (videoDetailsElement !== video) return;
+		const quality = video.getVideoPlaybackQuality?.();
+		const frames = quality?.totalVideoFrames ?? video.webkitDecodedFrameCount ?? null;
+		const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+		const duration = Number.isFinite(video.duration) ? video.duration : null;
+
+		videoMetadata = {
+			duration,
+			width: video.videoWidth || null,
+			height: video.videoHeight || null,
+			fps: observedFps ?? (frames && currentTime > 0 ? frames / currentTime : null),
+			frames,
+			droppedFrames: quality?.droppedVideoFrames ?? video.webkitDroppedFrameCount ?? null,
+			audioTracks: video.audioTracks?.length ?? null,
+		};
+	}
+
+	function startVideoFrameTracking(video) {
+		if (videoDetailsElement !== video || typeof video.requestVideoFrameCallback !== "function") return;
+		if (trackedVideoElement === video && videoFrameCallbackId !== null) return;
+		trackedVideoElement = video;
+		videoFrameSamples = [];
+		lastVideoMetricsUpdate = 0;
+
+		const trackFrame = (now, metadata) => {
+			if (trackedVideoElement !== video) return;
+			const prev = videoFrameSamples[videoFrameSamples.length - 1];
+			if (prev && metadata.mediaTime <= prev.mediaTime) videoFrameSamples = [];
+			videoFrameSamples.push({ now, mediaTime: metadata.mediaTime });
+			videoFrameSamples = videoFrameSamples.slice(-90).filter((s) => now - s.now <= 2000);
+
+			const first = videoFrameSamples[0];
+			const last = videoFrameSamples[videoFrameSamples.length - 1];
+			const dur = last.mediaTime - first.mediaTime;
+			const fps = videoFrameSamples.length > 1 && dur > 0 ? (videoFrameSamples.length - 1) / dur : null;
+
+			if (now - lastVideoMetricsUpdate >= 500) {
+				updateVideoMetadata(video, fps);
+				lastVideoMetricsUpdate = now;
+			}
+			videoFrameCallbackId = video.requestVideoFrameCallback(trackFrame);
+		};
+		videoFrameCallbackId = video.requestVideoFrameCallback(trackFrame);
+	}
+
+	function handleVideoPause(event) {
+		const video = event.currentTarget;
+		updateVideoMetadata(video, videoMetadata?.fps ?? null);
+		if (trackedVideoElement === video) {
+			video.cancelVideoFrameCallback?.(videoFrameCallbackId);
+			trackedVideoElement = null;
+			videoFrameCallbackId = null;
+		}
+	}
+
+	function formatVideoDuration(seconds) {
+		return formatDuration(seconds, true);
+	}
+
+	function formatBitrate(bps) {
+		return formatRate(bps);
+	}
+
+	export async function computeAllChecksums() {
+		await Promise.all(HASH_ALGORITHMS.map((algo) => computeChecksum(algo)));
+	}
+
+	async function computeChecksum(algo) {
+		if (!item || item.isDirectory || loadingHash[algo]) return;
+		const targetPath = getItemFullPath(item, directory);
+		loadingHash = { ...loadingHash, [algo]: true };
+		try {
+			const apiAlgo = algo.toLowerCase().replace("-", "");
+			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/files?path=${encodeURIComponent(targetPath)}&algo=${encodeURIComponent(apiAlgo)}`);
+			if (res.ok) {
+				const data = await res.json();
+				if (data.hash) {
+					checksums = { ...checksums, [algo]: data.hash };
+					return;
+				}
+			}
+			const fileRes = await fetch(getRawFileUrl(item, directory));
+			const buffer = await fileRes.arrayBuffer();
+			const hashBuf = await crypto.subtle.digest(algo, buffer);
+			checksums = {
+				...checksums,
+				[algo]: Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, "0")).join(""),
+			};
+		} catch {
+			checksums = { ...checksums, [algo]: "Error computing hash" };
+		} finally {
+			loadingHash = { ...loadingHash, [algo]: false };
+		}
+	}
+
+	async function copyHash(algo, val) {
+		if (!val || val === "Error computing hash") return;
+		await copyText(val);
+		copiedHash = algo;
+		setTimeout(() => {
+			if (copiedHash === algo) copiedHash = null;
+		}, 1500);
+	}
+
+	function changeImageZoom(amount) {
+		imageZoom = Math.min(4, Math.max(0.25, Math.round((imageZoom + amount) * 100) / 100));
+	}
+
+	$effect(() => {
+		if (!showExpandedPreview) return;
+		function handlePreviewKeydown(event) {
+			if (event.key === "Escape") showExpandedPreview = false;
+		}
+		window.addEventListener("keydown", handlePreviewKeydown);
+		return () => window.removeEventListener("keydown", handlePreviewKeydown);
+	});
+</script>
+
+{#if item}
+	<div class="pt-0 p-4 pr-1 bg-zinc-950/50 rounded-sm relative">
+		<aside use:hoverScroll pr="3" class="relative isolate w-80 h-full shrink-0 overflow-x-hidden overflow-y-auto flex flex-col gap-5 text-sm">
+			<div
+				class="h-px -mb-px"
+				{@attach (el) => {
+					const obs = new IntersectionObserver(([e]) => (isStuck = !e.isIntersecting), { rootMargin: "-9px 0px 0px 0px" });
+					obs.observe(el);
+					return () => obs.disconnect();
+				}}>
+			</div>
+
+			<div class="sticky top-2 z-30 flex items-start justify-between gap-2 border transition-all duration-300 rounded-xl {isStuck ? 'border-white/10 bg-black/20 backdrop-blur-xl px-2 py-1 scale-x-105' : 'border-transparent'}">
+				<div class="flex items-center gap-2.5 min-w-0">
+					<span class="shrink-0 text-zinc-300">
+						{@html icons.material(item.name, "size-5", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : item.isSymbolicLink ? "urlLink" : "textFile"), "size-5")}
+					</span>
+					<h3 class="font-medium text-white truncate" title={item.name}>{item.name}</h3>
+				</div>
+				<Button variant="ghost" size="none" onclick={onClose} class="p-1 rounded-md shrink-0">
+					{@html icons.get("x", "size-4")}
+				</Button>
+			</div>
+
+			{#if !item.isDirectory && isSupportedImage(item) && !imgLoadError}
+				<!-- svelte-ignore a11y_click_events_have_key_events -->
+				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+				<img
+					onclick={() => {
+						imageZoom = 1;
+						showExpandedPreview = true;
+					}}
+					src={getRawFileUrl(item, directory)}
+					alt={item.name}
+					loading="lazy"
+					onload={(e) => updateImageMetadata(e.currentTarget)}
+					onerror={() => (imgLoadError = true)}
+					class="w-full max-h-96 object-contain relative select-none cursor-zoom-in rounded-xl" />
+			{:else if !item.isDirectory && isVideoFile(item) && inMtp}
+				<div class="w-full py-6 px-4 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2.5 text-zinc-400">
+					{@html icons.get("videoPlay", "size-10")}
+					<span class="text-xs text-center text-zinc-400">MTP videos copy to temp before opening</span>
+					<Button variant="default" size="sm" onclick={() => onOpenFile(item)} class="bg-white/10 hover:bg-white/15 text-zinc-100">Copy to temp & open</Button>
+				</div>
+			{:else if !item.isDirectory && isVideoFile(item) && !showExpandedPreview}
+				<video
+					bind:this={videoDetailsElement}
+					src={getRawFileUrl(item, directory)}
+					controls
+					preload="metadata"
+					playsinline
+					autoplay
+					onloadedmetadata={(e) => {
+						updateVideoMetadata(e.currentTarget);
+						if (!e.currentTarget.paused) startVideoFrameTracking(e.currentTarget);
+					}}
+					onplay={(e) => startVideoFrameTracking(e.currentTarget)}
+					ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
+					onpause={handleVideoPause}
+					onended={handleVideoPause}
+					class="max-h-56 w-full object-cover rounded-lg">
+					<track kind="captions" />
+				</video>
+				<Button variant="raw" size="none" onclick={() => (showExpandedPreview = true)} class="-mt-2 rounded-lg bg-zinc-900/80 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer">Expand</Button>
+			{:else if !item.isDirectory && isAudioFile(item)}
+				{#if !audioCoverError}
+					<img src={getAudioCoverUrl(item, directory)} alt={item.name} onerror={() => (audioCoverError = true)} class="w-full max-h-52 object-cover rounded-lg" />
+				{:else}
+					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
+				{/if}
+				<video src={getRawFileUrl(item, directory)} controls controlslist="nodownload noplaybackrate" preload="metadata" class="w-full h-9 -mt-3 rounded-xl bg-zinc-950/80 border border-white/10 scheme-dark opacity-90 hover:opacity-100 transition-opacity">
+					<track kind="captions" />
+				</video>
+			{:else}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{@html icons.material(item.name, "size-12", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : item.isSymbolicLink ? "urlLink" : "textFile"), "size-12")}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{/if}
+
+			<div class="flex flex-col gap-3.5 text-xs">
+				<span class="font-medium uppercase tracking-wider text-zinc-400">{item.isDirectory ? "Directory Details" : "File Details"}</span>
+				<div class="flex flex-col gap-1">
+					<span class="text-zinc-500">Type</span>
+					<span class="text-zinc-200">{getFileType(item)}</span>
+				</div>
+				{#if !item.isDirectory}
+					<div class="flex flex-col gap-1">
+						<span class="text-zinc-500">Size</span>
+						<span class="text-zinc-200 tabular-nums">
+							{formatSize(item.size)}
+							{#if item.size}<span class="text-zinc-500">({item.size.toLocaleString("en-IN")} bytes)</span>{/if}
+						</span>
+					</div>
+				{/if}
+				<div class="flex flex-col gap-1">
+					<span class="text-zinc-500">Modified</span>
+					<span class="text-zinc-200">{formatDate(item.mtime || item.modifiedAt || item.updatedAt)}</span>
+				</div>
+				{#if item.birthtime || item.createdAt || item.ctime}
+					<div class="flex flex-col gap-1">
+						<span class="text-zinc-500">Created</span>
+						<span class="text-zinc-200">{formatDate(item.birthtime || item.createdAt || item.ctime)}</span>
+					</div>
+				{/if}
+				{#if item.atime || item.accessedAt}
+					<div class="flex flex-col gap-1">
+						<span class="text-zinc-500">Accessed</span>
+						<span class="text-zinc-200">{formatDate(item.atime || item.accessedAt)}</span>
+					</div>
+				{/if}
+				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+					<span class="text-zinc-500">Permissions</span>
+					<span class="text-zinc-200 font-mono text-right">{item.permissions || item.mode || "—"}</span>
+					{#if item.owner || item.uid !== undefined || item.group || item.gid !== undefined}
+						<span class="text-zinc-500">Owner / Group</span>
+						<span class="text-zinc-200 font-mono text-right">{item.owner ?? item.uid ?? "—"}:{item.group ?? item.gid ?? "—"}</span>
+					{/if}
+					{#if item.isSymbolicLink && item.target}
+						<span class="text-zinc-500">Target</span>
+						<span class="text-zinc-200 font-mono break-all text-right">{item.target}</span>
+					{/if}
+					<span class="text-zinc-500">Hidden</span>
+					<span class="text-zinc-200 text-right">{item.isHidden || item.name?.startsWith(".") ? "Yes" : "No"}</span>
+				</div>
+			</div>
+
+			{#if !item.isDirectory && isSupportedImage(item)}
+				<div class="flex flex-col gap-3.5 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Image Details</span>
+					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+						<span class="text-zinc-500">Dimensions</span>
+						<span class="text-right text-zinc-200 tabular-nums">{imageMetadata?.width && imageMetadata?.height ? `${imageMetadata.width.toLocaleString("en-IN")} × ${imageMetadata.height.toLocaleString("en-IN")} px` : "—"}</span>
+						<span class="text-zinc-500">Megapixels</span>
+						<span class="text-right text-zinc-200 tabular-nums">{imageMetadata?.width && imageMetadata?.height ? `${((imageMetadata.width * imageMetadata.height) / 1_000_000).toFixed(2)} MP` : "—"}</span>
+						<span class="text-zinc-500">Aspect ratio</span>
+						<span class="text-right text-zinc-200 tabular-nums">{imageMetadata?.width && imageMetadata?.height ? formatImageRatio(imageMetadata.width, imageMetadata.height) : "—"}</span>
+						<span class="text-zinc-500">Orientation</span>
+						<span class="text-right text-zinc-200">{imageMetadata?.width && imageMetadata?.height ? (imageMetadata.width === imageMetadata.height ? "Square" : imageMetadata.width > imageMetadata.height ? "Landscape" : "Portrait") : "—"}</span>
+						<span class="text-zinc-500">Format</span>
+						<span class="text-right text-zinc-200">{imageMetadata?.format || "—"}</span>
+					</div>
+				</div>
+			{/if}
+
+			{#if !item.isDirectory && ext}
+				<div class="flex flex-col gap-2 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Default App (.{ext})</span>
+					<Dropdown
+						searchable
+						placeholder="System Default"
+						options={dropdownOptions}
+						selected={Array.isArray(defaultAppsMap[ext]) ? defaultAppsMap[ext][0]?.id || "" : defaultAppsMap[ext]?.id || ""}
+						footerLabel="Add other app..."
+						onSelect={async (val) => {
+							const appObj = preferredApps.find((a) => a.id === val) ?? null;
+							defaultAppsMap = await apiSetDefaultApp(ext, appObj);
+						}}
+						onFooterClick={onOpenAppModal} />
+				</div>
+			{/if}
+
+			{#if !item.isDirectory && isVideoFile(item)}
+				<div class="flex flex-col gap-3.5 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Video Details</span>
+					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+						<span class="text-zinc-500">Duration</span>
+						<span class="text-right text-zinc-200 tabular-nums">{formatVideoDuration(videoMetadata?.duration)}</span>
+						<span class="text-zinc-500">Resolution</span>
+						<span class="text-right text-zinc-200 tabular-nums">{videoMetadata?.width && videoMetadata?.height ? `${videoMetadata.width} × ${videoMetadata.height}` : "—"}</span>
+						<span class="text-zinc-500">Observed FPS</span>
+						<span class="text-right text-zinc-200 tabular-nums">{videoMetadata?.fps ? `${videoMetadata.fps.toFixed(2)} fps` : "—"}</span>
+						<span class="text-zinc-500">Frames presented</span>
+						<span class="text-right text-zinc-200 tabular-nums">{videoMetadata?.frames == null ? "—" : videoMetadata.frames.toLocaleString("en-IN")}</span>
+						<span class="text-zinc-500">Dropped frames</span>
+						<span class="text-right text-zinc-200 tabular-nums">{videoMetadata?.droppedFrames == null ? "—" : videoMetadata.droppedFrames.toLocaleString("en-IN")}</span>
+						<span class="text-zinc-500">Avg. bitrate (est.)</span>
+						<span class="text-right text-zinc-200 tabular-nums">{formatBitrate(item.size && videoMetadata?.duration ? (item.size * 8) / videoMetadata.duration : null)}</span>
+					</div>
+				</div>
+			{/if}
+
+			{#if !item.isDirectory}
+				<div class="flex flex-col text-xs pt-3 border-t border-white/10">
+					<div class="flex items-center justify-between mb-3">
+						<span class="font-medium uppercase tracking-wider text-zinc-400">Checksums</span>
+						<Button variant="default" size="none" onclick={computeAllChecksums} class="px-2 py-0.5 rounded text-xs">Calculate All</Button>
+					</div>
+					<div class="flex flex-col gap-1">
+						{#each HASH_ALGORITHMS as algo}
+							<div class="flex flex-col gap-1 bg-white/5 p-2 rounded-sm first:rounded-t-xl last:rounded-b-xl">
+								<div class="flex items-center justify-between">
+									<span class="text-zinc-400 font-medium">{algo}</span>
+									{#if checksums[algo]}
+										<Button variant="raw" size="none" onclick={() => copyHash(algo, checksums[algo])} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedHash === algo ? "Copied" : "Copy"}</Button>
+									{:else}
+										<Button variant="raw" size="none" disabled={loadingHash[algo]} onclick={() => computeChecksum(algo)} class="text-xs text-zinc-300 hover:text-white disabled:text-zinc-600 cursor-pointer">{loadingHash[algo] ? "Hashing..." : "Calculate"}</Button>
+									{/if}
+								</div>
+								{#if checksums[algo]}
+									<span class="font-mono text-xs text-zinc-200 break-all select-all">{checksums[algo]}</span>
+								{/if}
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</aside>
+	</div>
+{/if}
+
+{#if showExpandedPreview && item && !item.isDirectory && (isSupportedImage(item) || (isVideoFile(item) && !inMtp))}
+	<Modal
+		size="full"
+		z="z-[100]"
+		title={item.name}
+		ariaLabel={`Preview: ${item.name}`}
+		closeOnBackdrop={false}
+		headerClass="px-4 sm:px-6 py-3 border-b border-white/5"
+		bodyClass="items-center justify-center overflow-auto p-4 sm:p-8"
+		footerClass="justify-center gap-2 py-3"
+		onClose={() => (showExpandedPreview = false)}>
+		{#if isVideoFile(item)}
+			<video
+				bind:this={videoDetailsElement}
+				src={getRawFileUrl(item, directory)}
+				controls
+				preload="metadata"
+				playsinline
+				aria-label={item.name}
+				onloadedmetadata={(e) => {
+					updateVideoMetadata(e.currentTarget);
+					if (!e.currentTarget.paused) startVideoFrameTracking(e.currentTarget);
+				}}
+				onplay={(e) => startVideoFrameTracking(e.currentTarget)}
+				ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
+				onpause={handleVideoPause}
+				onended={handleVideoPause}
+				class="h-[78vh] w-[90vw] rounded-lg bg-black object-contain shadow-2xl">
+				<track kind="captions" />
+			</video>
+		{:else}
+			<img src={getRawFileUrl(item, directory)} alt={item.name} draggable="false" style={`transform: scale(${imageZoom})`} class="max-h-[78vh] max-w-[90vw] rounded-lg object-contain shadow-2xl transition-transform duration-150 ease-out" />
+		{/if}
+
+		{#snippet footer()}
+			{#if isSupportedImage(item)}
+				<Button variant="default" size="none" aria-label="Zoom out" title="Zoom out" disabled={imageZoom <= 0.25} onclick={() => changeImageZoom(-0.25)} class="px-3 py-1.5 text-lg text-zinc-200">
+					−
+				</Button>
+				<span class="min-w-14 text-center text-xs tabular-nums text-zinc-400">{Math.round(imageZoom * 100)}%</span>
+				<Button variant="default" size="none" aria-label="Zoom in" title="Zoom in" disabled={imageZoom >= 4} onclick={() => changeImageZoom(0.25)} class="px-3 py-1.5 text-lg text-zinc-200">
+					+
+				</Button>
+				<Button variant="default" size="sm" onclick={() => (imageZoom = 1)} class="ml-2">Reset</Button>
+			{/if}
+		{/snippet}
+	</Modal>
+{/if}

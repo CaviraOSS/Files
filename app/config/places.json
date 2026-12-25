@@ -1,0 +1,44 @@
+{
+	"trash": {
+		"icon": "trash",
+		"path": {
+			"linux": "/home/$USER/.local/share/Trash/files/"
+		}
+	},
+	"desktop": {
+		"icon": "monitor",
+		"path": {
+			"linux": "/home/$USER/[Dd]esktop"
+		}
+	},
+	"downloads": {
+		"icon": "download",
+		"path": {
+			"linux": "/home/$USER/[Dd]ownloads"
+		}
+	},
+	"documents": {
+		"icon": "textFileWrite",
+		"path": {
+			"linux": "/home/$USER/[Dd]ocuments"
+		}
+	},
+	"music": {
+		"icon": "music",
+		"path": {
+			"linux": "/home/$USER/[Mm]usic"
+		}
+	},
+	"pictures": {
+		"icon": "picture",
+		"path": {
+			"linux": "/home/$USER/[Pp]ictures"
+		}
+	},
+	"videos": {
+		"icon": "videoPlay",
+		"path": {
+			"linux": "/home/$USER/[Vv]ideos"
+		}
+	}
+}

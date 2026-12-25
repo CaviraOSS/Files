@@ -1,0 +1,16 @@
+{
+    "quiet": true,
+    "ignore": [
+        "node_modules",
+        "app/*",
+        "build/**",
+        "tauri/**",
+        "test.js",
+        "temp.*",
+        "test/*",
+        "*.html",
+        "*.json",
+        "views/*",
+        "*.dev.js"
+    ]
+}

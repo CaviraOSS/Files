@@ -1,0 +1,22 @@
+[package]
+name = "files"
+version = "0.18.0"
+description = "Files desktop application"
+authors = ["recabasic"]
+edition = "2024"
+rust-version = "1.92"
+
+[lib]
+name = "files_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+
+[profile.dev]
+debug = 0
+incremental = true

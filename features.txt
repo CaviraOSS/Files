@@ -1,0 +1,9 @@
+Quickshare (LAN only)
+Disk analytics
+Easy space manager
+Tabs
+
+
+Long:
+	Quickly find a file starting with the letter you press.
+	File and application based group management.

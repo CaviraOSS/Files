@@ -1,0 +1,37 @@
+{
+    "name": "files",
+    "version": "0.1.0",
+    "author": "recabasic",
+    "type": "module",
+    "scripts": {
+        "setup": "npm install --omit=dev",
+        "start": "node ./src/app.js",
+        "lines": "node ./scripts/lines.js",
+        "serve": "nodemon ./src/app.js",
+        "clean": "rm -rf ./public/assets/tailwind.css && rm -rf ./.svelte-kit && && rm -rf ./tauri/target",
+        "dev": "nodemon ./src/app.js & vite dev",
+        "views:dev": "vite dev",
+        "views:build": "vite build",
+        "tauri:dev": "node scripts/tauri.js dev",
+        "tauri:build": "node scripts/tauri.js build",
+        "views:watch": "vite build --watch",
+        "tw:watch": "npx @tailwindcss/cli -i ./views/app.css -o ./public/assets/tailwind.css --watch",
+        "tw:build": "npx @tailwindcss/cli -i ./views/app.css -o ./public/assets/tailwind.css --minify"
+    },
+    "devDependencies": {
+        "@sveltejs/adapter-static": "^4.0.1",
+        "@sveltejs/kit": "^3.4.1",
+        "@tailwindcss/cli": "^4.3.5",
+        "@tauri-apps/cli": "^2.13.0",
+        "svelte": "^5.56.4",
+        "tailwindcss": "^4.3.2",
+        "vite": "^8.1.3"
+    },
+    "imports": {
+        "#lib/*": "./views/*"
+    },
+    "dependencies": {
+        "multicast-dns": "^7.2.5",
+        "protobufjs": "^8.8.1"
+    }
+}

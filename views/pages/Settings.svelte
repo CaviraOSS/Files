@@ -1,0 +1,1287 @@
+<script>
+	import { PUBLIC_APP_NAME } from "$app/env/public";
+	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { onMount } from "svelte";
+	import { hoverScroll } from "#lib/utils/scroll.js";
+	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
+	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
+	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
+	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, normalizeDirPath } from "#lib/utils/files.js";
+	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
+	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
+	import { showAlert } from "#lib/utils/alerts.svelte.js";
+	import PageHeader from "#lib/components/PageHeader.svelte";
+	import Switch from "#lib/components/Switch.svelte";
+	import Slider from "#lib/components/Slider.svelte";
+	import Dropdown from "#lib/components/Dropdown.svelte";
+	import Tabs from "#lib/components/Tabs.svelte";
+	import Input from "#lib/components/Input.svelte";
+	import Alerts from "#lib/components/Alerts.svelte";
+	import AppAssociationsModal from "#lib/includes/Apps.svelte";
+	import Button from "#lib/components/Button.svelte";
+	import ColorPicker from "#lib/components/ColorPicker.svelte";
+	import DirPicker from "#lib/components/DirPicker.svelte";
+	import icons from "#lib/icons";
+
+	const API_BASE = PUBLIC_APP_HOST || "";
+
+	let activeSection = $state("appearance");
+	let settingsQuery = $state("");
+	let errorMsg = $state(null);
+	let confirmResetAll = $state(false);
+	let busyCache = $state(null);
+	let copiedKey = $state(null);
+
+	
+	let capturingId = $state(null);
+
+	
+	let defaultsMap = $state({});
+	let defaultsLoaded = $state(false);
+	let newExtDraft = $state("");
+	let modalOpen = $state(false);
+	let modalExt = $state("");
+
+	
+	let homeDraft = $state("");
+	let homeFocused = $state(false);
+	let homeSuggestions = $state([]);
+	let homeSuggestionIdx = $state(0);
+	let showHomePicker = $state(false);
+
+	const navGroups = [
+		{
+			label: "Preferences",
+			items: [
+				{ id: "appearance", label: "Appearance", icon: "sun" },
+				{ id: "colors", label: "Colors", icon: "starWand" },
+				{ id: "effects", label: "Blur & motion", icon: "adjustments" },
+				{ id: "files", label: "Files & view", icon: "folder" },
+				{ id: "keybinds", label: "Keybinds", icon: "terminal" },
+				{ id: "general", label: "General", icon: "preference" },
+			],
+		},
+		{
+			label: "System",
+			items: [
+				{ id: "associations", label: "Default apps", icon: "puzzle" },
+				{ id: "storage", label: "Storage & cache", icon: "sdcard" },
+				{ id: "about", label: "About", icon: "info" },
+			],
+		},
+	];
+
+	const sectionMeta = {
+		appearance: { title: "Appearance", desc: "Interface scale, sidebar width, and window opacity." },
+		colors: { title: "Colors", desc: "Customize background, text, and status colors with opacity and transparency." },
+		effects: { title: "Blur & motion", desc: "Control window blur, glass blur strengths, and transition speeds." },
+		files: { title: "Files & view", desc: "Layout, sorting, grouping, visibility, and click behavior." },
+		keybinds: { title: "Keybinds", desc: "Customize keyboard shortcuts. Click a shortcut to record a new combination." },
+		general: { title: "General", desc: "Startup folder and confirmation prompts." },
+		associations: { title: "Default apps", desc: "Manage default applications for file extensions." },
+		storage: { title: "Storage & cache", desc: "Inspect and clear cached thumbnails, diagnostics, and temporary files." },
+		about: { title: "About", desc: "Runtime environment, locations, and reset options." },
+	};
+
+	const viewOptions = VIEW_OPTIONS;
+	const sortByOptions = SORT_OPTIONS;
+	const sortOrderItems = SORT_ORDER;
+	const groupByOptions = GROUP_OPTIONS;
+	const searchScopeOptions = SEARCH_SCOPES;
+
+	const cacheItems = [
+		{ id: "thumbnails", label: "Media thumbnails", desc: "Cached previews for images, videos, and audio covers", icon: "image", keywords: "preview cache images videos" },
+		{ id: "smart", label: "Drive SMART cache", desc: "Stored disk health readings to avoid repeated prompts", icon: "drive", keywords: "disk health smartctl" },
+		{ id: "mtp", label: "MTP temporary cache", desc: "Phone and tablet files reused across operations", icon: "android", keywords: "phone android tmp usb" },
+		{ id: "archives", label: "Archive temp files", desc: "Files extracted temporarily when opened inside archives", icon: "archive", keywords: "zip tar rar extracted temp" },
+	];
+
+	const totalCacheBytes = $derived(Object.values(appConfig.cache || {}).reduce((sum, entry) => sum + (entry?.bytes || 0), 0));
+	const totalCacheFiles = $derived(Object.values(appConfig.cache || {}).reduce((sum, entry) => sum + (entry?.files || 0), 0));
+
+	const keybindConflicts = $derived(findKeybindConflicts(appConfig.values.keybinds));
+	const customKeybindCount = $derived(KEYBIND_DEFS.filter((d) => (appConfig.values.keybinds?.[d.id] ?? d.fallback) !== d.fallback).length);
+	const customColorCount = $derived(THEME_FIELDS.filter((f) => (appConfig.values.theme?.[f.key] ?? THEME_DEFAULTS[f.key]).toLowerCase() !== THEME_DEFAULTS[f.key]).length);
+
+	const qNorm = $derived(settingsQuery.trim().toLowerCase());
+	const isSearching = $derived(Boolean(qNorm));
+
+	const hit = (section, ...parts) => {
+		if (!qNorm) return activeSection === section;
+		return parts.some((p) => String(p || "").toLowerCase().includes(qNorm));
+	};
+
+	const groupedColors = $derived.by(() => {
+		const map = new Map();
+		for (const field of THEME_FIELDS) {
+			const val = appConfig.values.theme?.[field.key] ?? THEME_DEFAULTS[field.key];
+			if (!hit("colors", field.label, field.desc, field.group, field.key, val, "color theme palette")) continue;
+			if (!map.has(field.group)) map.set(field.group, []);
+			map.get(field.group).push(field);
+		}
+		return [...map];
+	});
+
+	const groupedKeybinds = $derived.by(() => {
+		const map = new Map();
+		for (const def of KEYBIND_DEFS) {
+			const combo = appConfig.values.keybinds?.[def.id] ?? def.fallback;
+			if (!hit("keybinds", def.label, def.desc, def.group, combo, "keybind shortcut hotkey")) continue;
+			if (!map.has(def.group)) map.set(def.group, []);
+			map.get(def.group).push(def);
+		}
+		return [...map];
+	});
+
+	const associationEntries = $derived.by(() => {
+		const extNeedle = qNorm.replace(/^\./, "");
+		return Object.entries(defaultsMap)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.filter(([ext, list]) => {
+				if (!qNorm) return true;
+				if (ext.toLowerCase().includes(extNeedle) || "default apps association open with".includes(qNorm)) return true;
+				return Array.isArray(list) && list.some((a) => a.name?.toLowerCase().includes(qNorm) || a.command?.toLowerCase().includes(qNorm));
+			});
+	});
+
+	const filteredCacheItems = $derived(cacheItems.filter((item) => hit("storage", item.label, item.desc, item.keywords, "storage cache clear")));
+
+	const showZoom = $derived(hit("appearance", "interface scale zoom text size ctrl"));
+	const showSidebarWidth = $derived(hit("appearance", "sidebar width resize divider aside"));
+	const showWindowOpacity = $derived(hit("appearance", "window opacity transparency alpha tauri desktop"));
+	const showViewMode = $derived(hit("files", "default view mode layout list grid columns"));
+	const showGridSize = $derived(hit("files", "grid item size thumbnail width card"));
+	const showSortBy = $derived(hit("files", "sort by name modified created accessed size type extension permissions owner"));
+	const showSortDir = $derived(hit("files", "sort direction order ascending descending"));
+	const showGroupBy = $derived(hit("files", "group by initial letter type extension date created accessed size permissions owner"));
+	const showFoldersFirst = $derived(hit("files", "folders first directories sort"));
+	const showNaturalSort = $derived(hit("files", "natural sorting numeric order item 2 10"));
+	const showHiddenLast = $derived(hit("files", "hidden files last sort dot"));
+	const showHiddenOpt = $derived(hit("files", "hidden files visibility filesystem"));
+	const showDotFiles = $derived(hit("files", "dot files dotfiles visibility"));
+	const showFoldersOpt = $derived(hit("files", "folders directories visibility"));
+	const showExtensions = $derived(hit("files", "file extensions suffix visibility"));
+	const showThumbnails = $derived(hit("files", "thumbnails previews images videos audio"));
+	const showHoverPreviews = $derived(hit("files", "hover previews video frame cycle"));
+	const showHiddenBadges = $derived(hit("files", "hidden badges indicator label"));
+	const showDoubleClick = $derived(hit("files", "double click single click open interaction"));
+	const showSearchBarOpt = $derived(hit("files", "show search bar toolbar expanded"));
+	const showSearchScope = $derived(hit("files", "default search scope current folder subfolders"));
+	const showStartupFolder = $derived(hit("general", "startup folder default home directory"));
+	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
+	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
+	const showCacheTotal = $derived(hit("storage", "total cached data storage clear all"));
+	const showLocations = $derived(hit("storage", "locations cache directory database directory path"));
+	const showAboutCard = $derived(hit("about", PUBLIC_APP_NAME, "about app logo version"));
+	const showEnvironment = $derived(hit("about", "environment platform architecture node hostname home database cache path"));
+	const showResetAll = $derived(hit("about", "reset all settings defaults danger"));
+
+	const filteredBlurFields = $derived(BLUR_FIELDS.filter((f) => hit("effects", f.label, f.desc, f.key, "blur backdrop glass window")));
+	const filteredAnimFields = $derived(ANIM_FIELDS.filter((f) => hit("effects", f.label, f.desc, f.key, "animation motion transition speed duration")));
+	const showBlurToggles = $derived(hit("effects", "enable blur window blur backdrop glass"));
+	const showAnimToggles = $derived(hit("effects", "enable animations pulse motion reduced"));
+	const hasBlurMatches = $derived(showBlurToggles || filteredBlurFields.length > 0);
+	const hasAnimMatches = $derived(showAnimToggles || filteredAnimFields.length > 0);
+
+	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity);
+	const hasLayoutMatches = $derived(showViewMode || showGridSize);
+	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
+	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showHiddenBadges);
+	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete);
+	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
+	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
+
+	const totalSearchMatches = $derived(
+		Number(hasAppearanceMatches) +
+			groupedColors.length +
+			Number(hasBlurMatches) +
+			Number(hasAnimMatches) +
+			Number(hasLayoutMatches || hasSortMatches || hasVisibilityMatches || hasInteractionMatches) +
+			groupedKeybinds.length +
+			Number(hasGeneralMatches) +
+			associationEntries.length +
+			Number(hasStorageMatches) +
+			Number(hasAboutMatches)
+	);
+
+	const rowCls = "rounded-sm first:rounded-t-2xl last:rounded-b-2xl bg-white/3 px-4 py-3 flex items-center justify-between gap-4";
+	const colRowCls = "rounded-sm first:rounded-t-2xl last:rounded-b-2xl bg-white/3 px-4 py-3.5 flex flex-col gap-2.5";
+
+	const notifyError = (err, fallback) => {
+		const msg = err?.message || fallback;
+		errorMsg = msg;
+		showAlert(msg, 4500, "error");
+	};
+
+	function setThemeColor(key, val) {
+		const clean = String(val || "").trim().toLowerCase();
+		if (!clean) return;
+		appConfig.set("theme", { [key]: clean }, { debounce: 120, bumpVersion: true });
+	}
+
+	function setBlur(patch, opts = {}) {
+		appConfig.set("blur", patch, { debounce: 120, bumpVersion: true, ...opts });
+	}
+
+	function setAnim(patch, opts = {}) {
+		appConfig.set("animations", patch, { debounce: 120, bumpVersion: true, ...opts });
+	}
+
+	async function resetEffects() {
+		errorMsg = null;
+		try {
+			await Promise.all([appConfig.reset("blur"), appConfig.reset("animations")]);
+			showAlert("Blur & motion reset to defaults", 2500);
+		} catch (err) {
+			notifyError(err, "Failed to reset blur & motion");
+		}
+	}
+
+	const setAppearance = (patch, opts = {}) => appConfig.set("appearance", patch, { debounce: 180, bumpVersion: true, ...opts });
+	const setFiles = (patch, opts = {}) => appConfig.set("files", patch, { debounce: 150, bumpVersion: true, ...opts });
+	const setGeneral = (patch, opts = {}) => appConfig.set("general", patch, { debounce: 120, bumpVersion: true, ...opts });
+	const setKeybind = (id, combo) => appConfig.set("keybinds", { [id]: combo }, { debounce: 0, bumpVersion: true });
+
+	async function loadDefaults() {
+		try {
+			defaultsMap = (await apiGetDefaults()) || {};
+			defaultsLoaded = true;
+		} catch (err) {
+			notifyError(err, "Failed to load default apps");
+		}
+	}
+
+	async function refreshConfig() {
+		errorMsg = null;
+		try {
+			await appConfig.load(true);
+			homeDraft = appConfig.values.general.defaultHome || "";
+		} catch (err) {
+			notifyError(err, "Failed to load settings");
+		}
+	}
+
+	async function resetSection(key) {
+		errorMsg = null;
+		capturingId = null;
+		try {
+			await appConfig.reset(key);
+			if (key === "general") homeDraft = appConfig.values.general.defaultHome || "";
+			showAlert(`${sectionMeta[key]?.title || "Settings"} reset to defaults`, 2500);
+		} catch (err) {
+			notifyError(err, "Failed to reset settings");
+		}
+	}
+
+	async function resetEverything() {
+		errorMsg = null;
+		confirmResetAll = false;
+		capturingId = null;
+		try {
+			await appConfig.reset();
+			homeDraft = "";
+			showAlert("All settings reset to defaults", 3000);
+		} catch (err) {
+			notifyError(err, "Failed to reset all settings");
+		}
+	}
+
+	async function clearCache(target) {
+		if (busyCache) return;
+		busyCache = target;
+		errorMsg = null;
+		try {
+			const res = await appConfig.clearCache(target);
+			const freed = res?.cleared;
+			const label = target === "all" ? "cache" : cacheItems.find((i) => i.id === target)?.label.toLowerCase() || target;
+			showAlert(freed?.files ? `Cleared ${freed.files} ${freed.files === 1 ? "file" : "files"} (${formatBytes(freed.bytes)}) from ${label}` : `${label.charAt(0).toUpperCase() + label.slice(1)} is already empty`, 3000);
+		} catch (err) {
+			notifyError(err, "Failed to clear cache");
+		} finally {
+			busyCache = null;
+		}
+	}
+
+	async function copyText(key, value) {
+		if (!value) return;
+		try {
+			await copyClip(value);
+			copiedKey = key;
+			setTimeout(() => {
+				if (copiedKey === key) copiedKey = null;
+			}, 1500);
+		} catch {}
+	}
+
+	function saveDefaultHome(val = homeDraft) {
+		const trimmed = String(val || "").trim();
+		const next = trimmed ? normalizeDirPath(trimmed) : "";
+		homeDraft = next;
+		setGeneral({ defaultHome: next }, { debounce: 0 });
+		showAlert(next ? `Startup folder set to ${next}` : "Startup folder reset to system home", 2500);
+	}
+
+	function handleHomeKeydown(e) {
+		if (e.key === "ArrowDown" && homeSuggestions.length) {
+			e.preventDefault();
+			homeSuggestionIdx = (homeSuggestionIdx + 1) % homeSuggestions.length;
+		} else if (e.key === "ArrowUp" && homeSuggestions.length) {
+			e.preventDefault();
+			homeSuggestionIdx = (homeSuggestionIdx - 1 + homeSuggestions.length) % homeSuggestions.length;
+		} else if (e.key === "Tab" && homeSuggestions.length) {
+			e.preventDefault();
+			homeDraft = `${homeSuggestions[homeSuggestionIdx].fullPath}/`;
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			const pick = homeSuggestions[homeSuggestionIdx];
+			const target = pick && !homeDraft.endsWith("/") && homeFocused ? pick.fullPath : homeDraft;
+			homeFocused = false;
+			saveDefaultHome(target);
+		} else if (e.key === "Escape") {
+			homeFocused = false;
+		}
+	}
+
+	function openAssociationEditor(rawExt) {
+		const clean = String(rawExt || "").trim().toLowerCase().replace(/^\./, "");
+		if (!clean) return;
+		modalExt = clean;
+		modalOpen = true;
+		newExtDraft = "";
+	}
+
+	async function removeAssociation(ext) {
+		try {
+			defaultsMap = await apiSetDefaultAppsList(ext, []);
+			showAlert(`Removed default app for .${ext}`, 2500);
+		} catch (err) {
+			notifyError(err, "Failed to remove default app");
+		}
+	}
+
+	$effect(() => {
+		if (!capturingId) return;
+		const id = capturingId;
+		const onKey = (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.key === "Escape") {
+				capturingId = null;
+				return;
+			}
+			const combo = eventToCombo(e);
+			if (!combo) return;
+			capturingId = null;
+			setKeybind(id, combo);
+			const def = KEYBIND_DEFS.find((d) => d.id === id);
+			showAlert(`${def?.label || "Shortcut"} set to ${combo}`, 2000);
+		};
+		window.addEventListener("keydown", onKey, true);
+		return () => window.removeEventListener("keydown", onKey, true);
+	});
+
+	$effect(() => {
+		if (!homeFocused) {
+			homeSuggestions = [];
+			return;
+		}
+		const raw = homeDraft.trim();
+		if (!raw.startsWith("/")) {
+			homeSuggestions = [];
+			return;
+		}
+		const slash = raw.lastIndexOf("/");
+		const parent = slash <= 0 ? "/" : raw.slice(0, slash);
+		const query = raw.slice(slash + 1).toLowerCase();
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			try {
+				const entries = await apiFetchFiles(parent, controller.signal);
+				if (controller.signal.aborted) return;
+				homeSuggestions = entries
+					.filter((item) => item.isDirectory && item.name.toLowerCase().startsWith(query))
+					.sort((a, b) => a.name.localeCompare(b.name))
+					.slice(0, 12)
+					.map((item) => ({
+						name: item.name,
+						fullPath: parent === "/" ? `/${item.name}` : `${parent}/${item.name}`,
+					}));
+				homeSuggestionIdx = 0;
+			} catch {
+				if (!controller.signal.aborted) homeSuggestions = [];
+			}
+		}, 120);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	});
+
+	$effect(() => {
+		if ((activeSection === "associations" || isSearching) && !defaultsLoaded) loadDefaults();
+	});
+
+	onMount(() => {
+		homeDraft = appConfig.values.general.defaultHome || "";
+		refreshConfig();
+	});
+</script>
+
+<Alerts />
+
+<main class="grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
+	<PageHeader class="p-3 px-4" icon="cog" title="Settings" error={errorMsg}>
+		{#if !isSearching && (activeSection === "appearance" || activeSection === "colors" || activeSection === "effects" || activeSection === "files" || activeSection === "general" || activeSection === "keybinds")}
+			<Button variant="pill" size="xs" onclick={() => (activeSection === "effects" ? resetEffects() : resetSection(activeSection === "colors" ? "theme" : activeSection))} disabled={appConfig.saving}>
+				{@html icons.get("rotateLeft", "size-3.5")}
+				<span>Reset section</span>
+			</Button>
+		{:else if !isSearching && activeSection === "storage"}
+			<Button variant="pill" size="xs" onclick={refreshConfig} disabled={appConfig.loading}>
+				{@html icons.get("rotate", "size-3.5")}
+				<span>Refresh</span>
+			</Button>
+		{/if}
+	</PageHeader>
+
+	<div class="grow flex gap-1 min-h-0 overflow-hidden">
+		<aside use:hoverScroll class="w-72 shrink-0 bg-zinc-950/50 rounded-sm rounded-bl-2xl p-3 flex flex-col gap-4">
+			{#each navGroups as group (group.label)}
+				<div class="flex flex-col text-sm">
+					<span class="text-zinc-400 pl-1">{group.label}</span>
+					<div class="flex flex-col gap-1 w-full mt-2">
+						{#each group.items as item (item.id)}
+							{@const active = !isSearching && activeSection === item.id}
+							<Button
+								variant="nav"
+								size="none"
+								active={active}
+								onclick={() => {
+									settingsQuery = "";
+									activeSection = item.id;
+									capturingId = null;
+									confirmResetAll = false;
+								}}
+								class="px-4 py-2 justify-between gap-2">
+								<span class="flex items-center gap-3.5 min-w-0">
+									<span class="size-5 shrink-0 flex items-center justify-center {active ? 'text-white' : 'text-zinc-400'}">
+										{@html icons.get(item.icon, "size-5")}
+									</span>
+									<span class="truncate">{item.label}</span>
+								</span>
+								{#if item.id === "keybinds" && customKeybindCount > 0}
+									<span class="text-xs px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 tabular-nums shrink-0">{customKeybindCount}</span>
+								{:else if item.id === "colors" && customColorCount > 0}
+									<span class="text-xs px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300 tabular-nums shrink-0">{customColorCount}</span>
+								{/if}
+							</Button>
+						{/each}
+					</div>
+				</div>
+			{/each}
+
+			<div class="mt-auto border-t border-white/5 pt-3 flex flex-col gap-1.5 text-xs">
+				<div class="flex items-center justify-between gap-2">
+					<span class="text-zinc-500">Files</span>
+					<span class="text-xs text-zinc-400">PRE_RELEASE</span>
+				</div>
+			</div>
+		</aside>
+
+		<section class="relative grow bg-zinc-950/50 rounded-sm rounded-br-2xl flex flex-col min-w-0 overflow-hidden">
+			<div use:hoverScroll pr="4" class="grow min-h-0 overflow-y-auto p-4 flex flex-col gap-5">
+				<div class="relative shrink-0">
+					<Input title="Search settings" bind:value={settingsQuery} class="text-sm" />
+					{#if settingsQuery}
+						<Button
+							variant="ghost"
+							size="none"
+							aria-label="Clear search"
+							onclick={() => (settingsQuery = "")}
+							class="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-white/5 hover:bg-white/15">
+							{@html icons.get("x", "size-3.5")}
+						</Button>
+					{/if}
+				</div>
+
+				{#if !isSearching}
+					<div class="flex flex-col gap-0.5">
+						<h3 class="text-sm font-medium text-white">{sectionMeta[activeSection].title}</h3>
+						<p class="text-xs text-zinc-500">{sectionMeta[activeSection].desc}</p>
+					</div>
+				{:else if totalSearchMatches === 0}
+					<p class="text-xs text-zinc-500 py-4">No settings match "{settingsQuery.trim()}".</p>
+				{/if}
+
+				{#if hasAppearanceMatches}
+					<div class="flex flex-col gap-2">
+						{#if isSearching}<span class="text-xs text-zinc-400">Appearance</span>{/if}
+						<div class="flex flex-col gap-1">
+							{#if showZoom}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Interface scale</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Scales text and controls across the app</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{Math.round(appConfig.values.appearance.zoom * 100)}%</span>
+									</div>
+									<Slider
+										title="Interface scale"
+										defaultValue={CONFIG_DEFAULTS.appearance.zoom}
+										min={0.7}
+										max={1.5}
+										step={0.05}
+										bind:value={() => appConfig.values.appearance.zoom, (v) => setAppearance({ zoom: v })} />
+								</div>
+							{/if}
+
+							{#if showSidebarWidth}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Sidebar width</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Drag the divider next to the sidebar or double-click to reset</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{appConfig.values.appearance.sidebarWidth}px</span>
+									</div>
+									<Slider
+										title="Sidebar width"
+										defaultValue={CONFIG_DEFAULTS.appearance.sidebarWidth}
+										min={160}
+										max={600}
+										step={4}
+										bind:value={() => appConfig.values.appearance.sidebarWidth, (v) => setAppearance({ sidebarWidth: v })} />
+								</div>
+							{/if}
+
+							{#if showWindowOpacity}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Window opacity</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Adjusts background opacity in the desktop (Tauri) window</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{Math.round((appConfig.values.appearance.windowOpacity ?? CONFIG_DEFAULTS.appearance.windowOpacity) * 100)}%</span>
+									</div>
+									<Slider
+										title="Window opacity"
+										defaultValue={Math.round(CONFIG_DEFAULTS.appearance.windowOpacity * 100)}
+										min={0}
+										max={100}
+										step={1}
+										bind:value={() => Math.round((appConfig.values.appearance.windowOpacity ?? CONFIG_DEFAULTS.appearance.windowOpacity) * 100), (v) => setAppearance({ windowOpacity: v / 100 })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if groupedColors.length > 0}
+					{#each groupedColors as [groupName, fields] (groupName)}
+						<div class="flex flex-col gap-2">
+							<span class="text-xs text-zinc-400">{isSearching ? `Colors · ${groupName}` : groupName}</span>
+							<div class="flex flex-col gap-1">
+								{#each fields as field (field.key)}
+									{@const val = (appConfig.values.theme?.[field.key] ?? THEME_DEFAULTS[field.key]).toLowerCase()}
+									<div class={rowCls}>
+										<div class="min-w-0">
+											<div class="text-sm text-zinc-200 truncate">{field.label}</div>
+											<div class="text-xs text-zinc-500 mt-0.5">{field.desc}</div>
+										</div>
+										<ColorPicker
+											value={val}
+											defaultValue={THEME_DEFAULTS[field.key]}
+											label={field.label}
+											onchange={(next) => setThemeColor(field.key, next)} />
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/each}
+				{/if}
+
+				{#if hasBlurMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Blur & motion · Blur" : "Blur"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showBlurToggles}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Enable blur</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Apply backdrop blur to modals, menus, alerts, and overlays</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.blur.enabled, (v) => setBlur({ enabled: v }, { debounce: 0 })} />
+								</div>
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Window blur</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Native blur behind the desktop window (Windows/macOS). On Linux/Wayland, configure blur in your compositor (e.g. Hyprland/KWin).</div>
+									</div>
+									<Switch disabled={!appConfig.values.blur.enabled} bind:checked={() => appConfig.values.blur.windowEnabled, (v) => setBlur({ windowEnabled: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#each filteredBlurFields as field (field.key)}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">{field.label}</div>
+											<div class="text-xs text-zinc-500 mt-0.5">{field.desc}</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{appConfig.values.blur[field.key]}px</span>
+									</div>
+									<Slider
+										title={field.label}
+										defaultValue={BLUR_DEFAULTS[field.key]}
+										min={field.min}
+										max={field.max}
+										step={field.step}
+										bind:value={() => appConfig.values.blur[field.key], (v) => setBlur({ [field.key]: v })} />
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if hasAnimMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Blur & motion · Animations" : "Animations"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showAnimToggles}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Enable animations</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Turn off to disable all transitions and motion</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.animations.enabled, (v) => setAnim({ enabled: v }, { debounce: 0 })} />
+								</div>
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Pulse animations</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Loading skeletons and keybind capture indicator</div>
+									</div>
+									<Switch disabled={!appConfig.values.animations.enabled} bind:checked={() => appConfig.values.animations.pulse, (v) => setAnim({ pulse: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#each filteredAnimFields as field (field.key)}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">{field.label}</div>
+											<div class="text-xs text-zinc-500 mt-0.5">{field.desc}</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{appConfig.values.animations[field.key]}{field.unit}</span>
+									</div>
+									<Slider
+										title={field.label}
+										defaultValue={ANIM_DEFAULTS[field.key]}
+										min={field.min}
+										max={field.max}
+										step={field.step}
+										bind:value={() => appConfig.values.animations[field.key], (v) => setAnim({ [field.key]: v })} />
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if hasLayoutMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Files & view · Layout" : "Layout"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showViewMode}
+								<div class={colRowCls}>
+									<span class="text-sm text-zinc-200">Default view mode</span>
+									<div class="grid grid-cols-3 gap-2">
+										{#each viewOptions as option (option.value)}
+											{@const selected = appConfig.values.files.viewMode === option.value}
+											<Button
+												variant="raw"
+												size="none"
+												onclick={() => setFiles({ viewMode: option.value }, { debounce: 0 })}
+												class="flex flex-col items-center gap-2 py-2.5 px-2 rounded-xl transition-colors cursor-pointer {selected ? 'bg-white/15 text-white' : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200'}">
+												{@html icons.get(option.icon, "size-5")}
+												<span class="text-xs">{option.label}</span>
+											</Button>
+										{/each}
+									</div>
+								</div>
+							{/if}
+
+							{#if showGridSize}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Grid item size</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Minimum card width in grid view</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{appConfig.values.files.gridDisplaySize}px</span>
+									</div>
+									<Slider
+										title="Grid item size"
+										defaultValue={CONFIG_DEFAULTS.files.gridDisplaySize}
+										min={120}
+										max={500}
+										step={10}
+										bind:value={() => appConfig.values.files.gridDisplaySize, (v) => setFiles({ gridDisplaySize: v })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if hasSortMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Files & view · Sorting & grouping" : "Sorting & grouping"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showSortBy}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Sort by</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Name, dates, size, type, extension, permissions, or owner</div>
+									</div>
+									<Dropdown
+										options={sortByOptions}
+										bind:selected={() => appConfig.values.files.sortKey, (v) => setFiles({ sortKey: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showSortDir}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Sort direction</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Ascending or descending order</div>
+									</div>
+									<div class="w-fit">
+										<Tabs
+											items={sortOrderItems}
+											bind:value={() => (appConfig.values.files.sortDir === -1 ? "desc" : "asc"), (v) => setFiles({ sortDir: v === "desc" ? -1 : 1 }, { debounce: 0 })} />
+									</div>
+								</div>
+							{/if}
+
+							{#if showGroupBy}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Group by</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Organize items into sections by letter, type, extension, date, size, or permissions</div>
+									</div>
+									<Dropdown
+										options={groupByOptions}
+										bind:selected={() => appConfig.values.files.groupBy, (v) => setFiles({ groupBy: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showFoldersFirst}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Folders first</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Keep directories grouped above files</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.foldersFirst, (v) => setFiles({ foldersFirst: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showNaturalSort}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Natural sorting</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Order numbered names naturally (item 2 before item 10)</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.naturalSort, (v) => setFiles({ naturalSort: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showHiddenLast}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Hidden files last</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Place hidden and dot files after regular entries when sorting</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.hiddenLast, (v) => setFiles({ hiddenLast: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if hasVisibilityMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Files & view · Visibility" : "Visibility & previews"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showHiddenOpt}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Hidden files</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Show items marked hidden by the filesystem</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showHidden, (v) => setFiles({ showHidden: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showDotFiles}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Dot files</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Show files and folders starting with a dot</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showDotFiles, (v) => setFiles({ showDotFiles: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showFoldersOpt}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Folders</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Include directories in listings</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showFolders, (v) => setFiles({ showFolders: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showExtensions}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">File extensions</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Display filename extensions in views</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showExtensions, (v) => setFiles({ showExtensions: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showThumbnails}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Thumbnails</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Show previews for images, videos, and audio covers</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showThumbnails, (v) => setFiles({ showThumbnails: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showHoverPreviews}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Hover previews</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Cycle video frames when hovering over thumbnails</div>
+									</div>
+									<Switch disabled={!appConfig.values.files.showThumbnails} bind:checked={() => appConfig.values.files.showHoverPreviews, (v) => setFiles({ showHoverPreviews: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showHiddenBadges}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Hidden badges</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Display a badge on hidden items</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showHiddenBadges, (v) => setFiles({ showHiddenBadges: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if hasInteractionMatches}
+					<div class="flex flex-col gap-2">
+						<span class="text-xs text-zinc-400">{isSearching ? "Files & view · Interaction & search" : "Interaction & search"}</span>
+						<div class="flex flex-col gap-1">
+							{#if showDoubleClick}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Double-click to open</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Turn off to open files and folders with a single click</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.doubleClickOpen, (v) => setFiles({ doubleClickOpen: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showSearchBarOpt}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Show search bar</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Keep the search toolbar expanded in Files</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showSearch, (v) => setFiles({ showSearch: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+							{#if showSearchScope}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Default search scope</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Search only the current folder or include subfolders</div>
+									</div>
+									<Dropdown
+										options={searchScopeOptions}
+										bind:selected={() => appConfig.values.files.searchScope, (v) => setFiles({ searchScope: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if groupedKeybinds.length > 0}
+					{#each groupedKeybinds as [groupName, defs] (groupName)}
+						<div class="flex flex-col gap-2">
+							<span class="text-xs text-zinc-400">{isSearching ? `Keybinds · ${groupName}` : groupName}</span>
+							<div class="flex flex-col gap-1">
+								{#each defs as def (def.id)}
+									{@const combo = appConfig.values.keybinds?.[def.id] ?? def.fallback}
+									{@const isCustom = combo !== def.fallback}
+									{@const isCapturing = capturingId === def.id}
+									{@const conflict = keybindConflicts[def.id]}
+									{@const tokens = formatKeybindTokens(combo)}
+									<div class={rowCls}>
+										<div class="min-w-0">
+											<div class="flex flex-wrap items-center gap-2 min-w-0">
+												<span class="text-sm text-zinc-200 truncate">{def.label}</span>
+												{#if conflict}
+													<span class="text-xs px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 shrink-0">
+														Conflicts with {conflict.join(", ")}
+													</span>
+												{/if}
+											</div>
+											<div class="text-xs text-zinc-500 mt-0.5">{def.desc}</div>
+										</div>
+										<div class="flex items-center gap-1.5 shrink-0">
+											{#if isCapturing}
+												<span class="px-3 py-1 rounded-full bg-white/15 text-xs text-white animate-pulse">Press keys…</span>
+												<Button variant="default" size="xs" onclick={() => { setKeybind(def.id, ""); capturingId = null; }}>Clear</Button>
+												<Button variant="default" size="xs" onclick={() => (capturingId = null)}>Cancel</Button>
+											{:else}
+												<Button
+													variant="default"
+													size="xs"
+													onclick={() => (capturingId = def.id)}
+													class="flex items-center gap-1">
+													{#if tokens.length}
+														{#each tokens as token}
+															<span class="px-1.5 py-0.5 rounded-md bg-white/10 text-zinc-100 text-xs">{token}</span>
+														{/each}
+													{:else}
+														<span class="text-zinc-500 px-1">Unbound</span>
+													{/if}
+												</Button>
+												{#if isCustom}
+													<Button
+														variant="default"
+														size="none"
+														title="Reset to {DEFAULT_KEYBINDS[def.id]}"
+														onclick={() => setKeybind(def.id, def.fallback)}
+														class="p-1.5">
+														{@html icons.get("rotateLeft", "size-3.5")}
+													</Button>
+												{/if}
+											{/if}
+										</div>
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/each}
+				{/if}
+
+				{#if hasGeneralMatches}
+					<div class="flex flex-col gap-2">
+						{#if isSearching}<span class="text-xs text-zinc-400">General</span>{/if}
+						<div class="flex flex-col gap-1">
+							{#if showStartupFolder}
+								<div class={colRowCls}>
+									<div class="flex items-start justify-between gap-3">
+										<div>
+											<label for="default-home-input" class="text-sm text-zinc-200">Startup folder</label>
+											<div class="text-xs text-zinc-500 mt-0.5">Opened in new tabs and when no previous session exists. Leave blank for system home.</div>
+										</div>
+										{#if homeDraft}
+											<Button variant="pill" size="xs" onclick={() => saveDefaultHome("")}>Use home</Button>
+										{/if}
+									</div>
+									<div class="relative flex items-center gap-2">
+										<input
+											id="default-home-input"
+											type="text"
+											spellcheck="false"
+											autocomplete="off"
+											bind:value={homeDraft}
+											placeholder={appConfig.info?.home || "/home/user"}
+											onfocus={() => (homeFocused = true)}
+											onblur={() => setTimeout(() => (homeFocused = false), 120)}
+											onkeydown={handleHomeKeydown}
+											class="min-w-0 grow px-3 py-2 rounded-xl bg-white/5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 transition-colors" />
+										<Button variant="default" size="md" onclick={() => (showHomePicker = true)} class="rounded-xl shrink-0">
+											Browse
+										</Button>
+										<Button variant="primary" size="md" onclick={() => saveDefaultHome(homeDraft)} class="rounded-xl shrink-0">
+											Save
+										</Button>
+
+										{#if homeFocused && homeSuggestions.length > 0}
+											<div class="absolute z-40 left-0 right-16 top-full mt-1 p-1 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl max-h-56 overflow-y-auto">
+												{#each homeSuggestions as suggestion, idx (suggestion.fullPath)}
+													<Button
+														variant="raw"
+														size="none"
+														onmouseenter={() => (homeSuggestionIdx = idx)}
+														onmousedown={(e) => {
+															e.preventDefault();
+															homeDraft = `${suggestion.fullPath}/`;
+														}}
+														class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 cursor-pointer {idx === homeSuggestionIdx ? 'bg-white/10 text-white' : 'text-zinc-300 hover:bg-white/5'}">
+														<span class="truncate">{suggestion.name}/</span>
+														<span class="text-xs text-zinc-500 truncate">{suggestion.fullPath}</span>
+													</Button>
+												{/each}
+											</div>
+										{/if}
+									</div>
+								</div>
+							{/if}
+
+							{#if showRestoreTabs}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Restore tabs on launch</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Reopen previously active tabs when reloading</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.general.restoreTabs, (v) => setGeneral({ restoreTabs: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showConfirmDelete}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Confirm permanent deletion</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Ask before permanently deleting files or emptying Trash</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.general.confirmPermanentDelete, (v) => setGeneral({ confirmPermanentDelete: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if activeSection === "associations" || (isSearching && associationEntries.length > 0)}
+					<div class="flex flex-col gap-2">
+						{#if isSearching}<span class="text-xs text-zinc-400">Default apps</span>{/if}
+						{#if !isSearching}
+							<form
+								onsubmit={(e) => {
+									e.preventDefault();
+									openAssociationEditor(newExtDraft);
+								}}
+								class="flex items-center gap-2 mb-1">
+								<input
+									type="text"
+									placeholder="Add extension (e.g. mp4, pdf, md)"
+									bind:value={newExtDraft}
+									class="min-w-0 grow px-3.5 py-2 rounded-xl bg-white/5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 transition-colors" />
+								<Button
+									variant="primary"
+									size="none"
+									type="submit"
+									disabled={!newExtDraft.trim()}
+									class="px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shrink-0">
+									{@html icons.get("plus", "size-3.5")}
+									<span>Add</span>
+								</Button>
+							</form>
+						{/if}
+
+						{#if !defaultsLoaded}
+							<div class="flex flex-col gap-1">
+								{#each Array(4) as _}
+									<div class="h-14 rounded-sm first:rounded-t-2xl last:rounded-b-2xl bg-white/3 animate-pulse"></div>
+								{/each}
+							</div>
+						{:else if associationEntries.length === 0 && !isSearching}
+							<p class="text-xs text-zinc-500 py-4">No custom file associations yet. Add an extension above.</p>
+						{:else if associationEntries.length > 0}
+							<div class="flex flex-col gap-1">
+								{#each associationEntries as [ext, apps] (ext)}
+									{@const list = Array.isArray(apps) ? apps : apps ? [apps] : []}
+									{@const primary = list[0]}
+									<div class={rowCls}>
+										<div class="flex items-center gap-3 min-w-0">
+											<span class="px-2.5 py-1 rounded-lg bg-white/5 text-xs font-medium text-zinc-100 shrink-0">.{ext}</span>
+											<div class="min-w-0">
+												<div class="text-sm text-zinc-200 truncate">{primary?.name || "System default"}</div>
+												<div class="text-xs text-zinc-500 truncate">
+													{primary?.command || "No command"}
+													{#if list.length > 1}
+														<span> · +{list.length - 1} fallback</span>
+													{/if}
+												</div>
+											</div>
+										</div>
+										<div class="flex items-center gap-1.5 shrink-0">
+											<Button variant="default" size="sm" onclick={() => openAssociationEditor(ext)} class="text-zinc-200">
+												Edit
+											</Button>
+											<Button variant="default" size="none" aria-label={`Remove .${ext}`} title="Remove" onclick={() => removeAssociation(ext)} class="p-1.5 hover:bg-red-500/15 text-zinc-400 hover:text-red-300">
+												{@html icons.get("trash", "size-3.5")}
+											</Button>
+										</div>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				{#if hasStorageMatches}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">Storage & cache</span>{/if}
+						{#if showCacheTotal}
+							<div class="rounded-2xl bg-white/3 px-4 py-3.5 flex items-center justify-between gap-4">
+								<div class="min-w-0">
+									<div class="text-xs text-zinc-400">Total cached data</div>
+									<div class="flex items-baseline gap-2 mt-0.5 tabular-nums">
+										<span class="text-xl font-medium text-white">{formatBytes(totalCacheBytes)}</span>
+										<span class="text-xs text-zinc-500">{totalCacheFiles} {totalCacheFiles === 1 ? "file" : "files"}</span>
+									</div>
+								</div>
+								<Button
+									variant="pill-primary"
+									size="none"
+									disabled={Boolean(busyCache) || totalCacheFiles === 0}
+									onclick={() => clearCache("all")}
+									class="px-3.5 py-1.5 text-xs bg-white/10 hover:bg-white/15 shrink-0">
+									{@html icons.get("trash", "size-3.5")}
+									<span>{busyCache === "all" ? "Clearing…" : "Clear all"}</span>
+								</Button>
+							</div>
+						{/if}
+
+						{#if filteredCacheItems.length > 0}
+							<div class="flex flex-col gap-1">
+								{#each filteredCacheItems as item (item.id)}
+									{@const stat = appConfig.cache?.[item.id]}
+									<div class={rowCls}>
+										<div class="flex items-start gap-3 min-w-0">
+											<div class="size-8 rounded-lg bg-white/5 flex items-center justify-center text-zinc-300 shrink-0 mt-0.5">
+												{@html icons.get(item.icon, "size-4")}
+											</div>
+											<div class="min-w-0">
+												<div class="text-sm text-zinc-200">{item.label}</div>
+												<div class="text-xs text-zinc-500 mt-0.5">{item.desc}</div>
+												<div class="text-xs text-zinc-400 mt-1 tabular-nums">
+													{stat ? `${formatBytes(stat.bytes)} · ${stat.files} ${stat.files === 1 ? "file" : "files"}` : "Calculating…"}
+												</div>
+											</div>
+										</div>
+										<Button
+											variant="default"
+											size="sm"
+											disabled={Boolean(busyCache) || !stat?.files}
+											onclick={() => clearCache(item.id)}
+											class="shrink-0">
+											{busyCache === item.id ? "Clearing…" : "Clear"}
+										</Button>
+									</div>
+								{/each}
+							</div>
+						{/if}
+
+						{#if showLocations && appConfig.info}
+							<div class="flex flex-col gap-2 border-t border-white/5 pt-4">
+								<span class="text-xs text-zinc-400">Locations</span>
+								<div class="flex flex-col gap-1">
+									{#each [
+										{ id: "cacheDir", label: "Cache directory", val: appConfig.info.cacheDir },
+										{ id: "dataDir", label: "Database directory", val: appConfig.info.dataDir },
+									] as entry (entry.id)}
+										<div class={rowCls}>
+											<div class="min-w-0">
+												<div class="text-xs text-zinc-500">{entry.label}</div>
+												<div class="text-xs text-zinc-200 break-all mt-0.5">{entry.val}</div>
+											</div>
+											<Button variant="default" size="xs" onclick={() => copyText(entry.id, entry.val)} class="shrink-0">
+												{copiedKey === entry.id ? "Copied" : "Copy"}
+											</Button>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				{#if hasAboutMatches}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">About</span>{/if}
+						{#if showAboutCard}
+							<div class="rounded-2xl bg-white/3 px-4 py-4 flex items-center gap-3.5">
+								<img src={`${API_BASE}/favicon.svg`} alt={PUBLIC_APP_NAME} class="size-10 rounded-xl shrink-0 object-contain" />
+								<div class="min-w-0">
+									<div class="text-sm font-medium text-white truncate">{PUBLIC_APP_NAME}</div>
+									<div class="text-xs text-zinc-400 mt-0.5">Just another random file explorer.</div>
+								</div>
+							</div>
+						{/if}
+
+						{#if showEnvironment && appConfig.info}
+							<div class="flex flex-col gap-2">
+								<span class="text-xs text-zinc-400">Environment</span>
+								<div class="flex flex-col gap-1">
+									{#each [
+										["Platform", appConfig.info.platform],
+										["Architecture", appConfig.info.arch],
+										["Node runtime", appConfig.info.node],
+										["Hostname", appConfig.info.hostname],
+										["Home directory", appConfig.info.home],
+										["Database path", appConfig.info.dataDir],
+										["Cache path", appConfig.info.cacheDir],
+									] as [label, value] (label)}
+										<div class={rowCls}>
+											<span class="text-xs text-zinc-400 shrink-0">{label}</span>
+											<span class="text-xs text-zinc-200 text-right break-all tabular-nums">{value}</span>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if showResetAll}
+							<div class="flex flex-col gap-2 border-t border-white/5 pt-4">
+								<span class="text-xs text-zinc-400">Reset</span>
+								<div class="rounded-2xl bg-white/3 px-4 py-3.5 flex items-center justify-between gap-4">
+									<div class="min-w-0">
+										<div class="text-sm text-zinc-200">Reset all settings</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Restores appearance, file view, keybinds, and general preferences. Quick Share and file associations are kept.</div>
+									</div>
+									{#if confirmResetAll}
+										<div class="flex items-center gap-1.5 shrink-0">
+											<Button variant="default" size="sm" onclick={() => (confirmResetAll = false)}>
+												Cancel
+											</Button>
+											<Button variant="danger" size="sm" onclick={resetEverything} disabled={appConfig.saving} class="font-medium">
+												Confirm reset
+											</Button>
+										</div>
+									{:else}
+										<Button variant="default" size="sm" onclick={() => (confirmResetAll = true)} class="hover:bg-red-500/15 hover:text-red-300 shrink-0">
+											Reset all
+										</Button>
+									{/if}
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		</section>
+	</div>
+</main>
+
+{#if showHomePicker}
+	<DirPicker
+		title="Select startup folder"
+		subtitle="Opened in new tabs and when no previous session exists."
+		value={homeDraft || appConfig.info?.home || "/"}
+		confirmLabel="Use folder"
+		onSelect={(chosen) => saveDefaultHome(chosen)}
+		onClose={() => (showHomePicker = false)} />
+{/if}
+
+<AppAssociationsModal
+	bind:open={modalOpen}
+	ext={modalExt}
+	associatedApps={defaultsMap[modalExt] ?? []}
+	onSaved={(updated) => {
+		defaultsMap = updated || {};
+		showAlert(`Saved default apps for .${modalExt}`, 2500);
+	}} />
