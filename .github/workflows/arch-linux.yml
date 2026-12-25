@@ -40,21 +40,30 @@ jobs:
           cat > /tmp/aye-pkgbuild/PKGBUILD <<EOF
           pkgname=aye
           pkgver=$version
-          pkgrel=1
+          pkgrel=2
           pkgdesc='Aye desktop file manager'
           arch=('x86_64')
           url='https://github.com/CaviraOSS/aye'
-          depends=('webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3' 'librsvg' 'openssl')
+          depends=('nodejs' 'webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3' 'librsvg' 'openssl')
           options=('!strip')
           package() {
             bsdtar -xf "\$startdir"/data.tar.* -C "\$pkgdir"
+            rm -f "\$pkgdir/usr/bin/node"
           }
           EOF
           useradd -m builder
           chown -R builder:builder /tmp/aye-pkgbuild
           cd /tmp/aye-pkgbuild
           runuser -u builder -- makepkg --noconfirm
-          cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+          package=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
+          test -n "$package"
+          if bsdtar -tf "$package" | grep -Ex '(\\./)?usr/bin/node'; then
+            echo "Package incorrectly owns system Node.js"
+            exit 1
+          fi
+          pacman -U --noconfirm "$package"
+          pacman -Qo /usr/bin/node
+          cp "$package" "$GITHUB_WORKSPACE/dist/"
           cd "$GITHUB_WORKSPACE/dist"
           sha256sum *.pkg.tar.zst > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
