@@ -1,0 +1,1 @@
+export const env={PUBLIC_APP_HOST:"http://localhost:2000",PUBLIC_APP_NAME:"Files"}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" style="color-scheme: dark; background-color: transparent;">
+
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="text-scale" content="scale" />
+		<title>Files</title>
+		<link rel="stylesheet" href="/assets/app.css" />
+
+		<!-- TODO: Switch to .css before pushing to prod -->
+		<script src="/assets/tailwind.js"></script>
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<link rel="manifest" href="/manifest.webmanifest" />
+		<link href="/_app/immutable/entry/start.DUwCKbI0.js" rel="modulepreload">
+		<link href="/_app/immutable/entry/payload.DSmR2FwN.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/Tajvzt7p.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/DpokwXyK.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/B9GrNDAu.js" rel="modulepreload">
+		<link href="/_app/immutable/chunks/qqCRLtj5.js" rel="modulepreload">
+		<link href="/_app/immutable/entry/app.B0orkYvb.js" rel="modulepreload">
+		<link href="/_app/immutable/nodes/0.BfF7uZHs.js" rel="modulepreload">
+		<link href="/_app/env.js" rel="modulepreload">
+		
+	</head>
+
+	<body data-sveltekit-preload-data="hover" style="background-color: transparent;">
+		<div style="display: contents">
+			<script>
+				{
+					__sveltekit_d3sgvt = {
+						base: "",
+						version: "1798167219054",
+						env: null
+					};
+
+					const element = document.currentScript.parentElement;
+
+					import("/_app/env.js").then(({ env }) => {
+						__sveltekit_d3sgvt.env = env;
+
+						import("/_app/immutable/entry/start.DUwCKbI0.js").then(async (kit) => {
+							kit.init(__sveltekit_d3sgvt);
+							const app = await import("/_app/immutable/entry/app.B0orkYvb.js");
+							kit.start(app, element);
+						});
+					});
+				}
+			</script>
+		</div>
+	</body>
+
+</html>
