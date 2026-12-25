@@ -3,7 +3,7 @@ node_modules/
 .env.*
 !.env.example
 .svelte-kit/
-
+build/
 app/cache/
 app/data/
 app/logs/

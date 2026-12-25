@@ -2,12 +2,18 @@ use std::{
     fs, io,
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 use tauri::{Manager, RunEvent, path::BaseDirectory};
-use tauri_plugin_shell::{ShellExt, process::CommandChild};
+use tauri_plugin_shell::{
+    ShellExt,
+    process::{CommandChild, CommandEvent},
+};
 
 struct BackendChild(Mutex<Option<CommandChild>>);
 
@@ -93,19 +99,35 @@ fn stop_backend(handle: &tauri::AppHandle) {
     }
 }
 
-fn wait_for_backend(port: u16) -> Result<(), io::Error> {
+fn wait_for_backend(
+    port: u16,
+    exited: &AtomicBool,
+    logs: &Mutex<String>,
+) -> Result<(), io::Error> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok() {
             return Ok(());
         }
+        if exited.load(Ordering::SeqCst) {
+            let detail = logs.lock().map(|buf| buf.trim().to_string()).unwrap_or_default();
+            let msg = if detail.is_empty() {
+                "The file service exited before listening".to_string()
+            } else {
+                format!("The file service exited before listening: {detail}")
+            };
+            return Err(io::Error::other(msg));
+        }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "The file service did not start",
-    ))
+    let detail = logs.lock().map(|buf| buf.trim().to_string()).unwrap_or_default();
+    let msg = if detail.is_empty() {
+        "The file service did not start".to_string()
+    } else {
+        format!("The file service did not start: {detail}")
+    };
+    Err(io::Error::new(io::ErrorKind::TimedOut, msg))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -166,6 +188,7 @@ pub fn run() {
                 .current_dir(&runtime_dir)
                 .env("NATIVE_APP", "true")
                 .env("APP_HOST", "127.0.0.1")
+                .env("APP_BIND_HOST", "127.0.0.1")
                 .env("APP_PORT", port.to_string())
                 .env("DATABASE_DIR", app_data.join("database"))
                 .env("CACHE_DIR", cache_dir)
@@ -174,12 +197,50 @@ pub fn run() {
                 .env("LOGS_ERRORS_DIR", app_data.join("logs").join("errors"))
                 .spawn()?;
 
-            if let Err(error) = wait_for_backend(port) {
+            let exited = Arc::new(AtomicBool::new(false));
+            let logs = Arc::new(Mutex::new(String::new()));
+            let exited_bg = Arc::clone(&exited);
+            let logs_bg = Arc::clone(&logs);
+            tauri::async_runtime::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    match event {
+                        CommandEvent::Stderr(line) => {
+                            let text = String::from_utf8_lossy(&line);
+                            eprint!("{text}");
+                            if let Ok(mut buf) = logs_bg.lock() {
+                                if buf.len() < 4096 {
+                                    buf.push_str(&text);
+                                }
+                            }
+                        }
+                        CommandEvent::Stdout(line) => {
+                            print!("{}", String::from_utf8_lossy(&line));
+                        }
+                        CommandEvent::Error(err) => {
+                            eprintln!("Sidecar error: {err}");
+                            if let Ok(mut buf) = logs_bg.lock() {
+                                if buf.len() < 4096 {
+                                    buf.push_str(&err);
+                                    buf.push('\n');
+                                }
+                            }
+                            exited_bg.store(true, Ordering::SeqCst);
+                        }
+                        CommandEvent::Terminated(payload) => {
+                            eprintln!("Sidecar exited: {payload:?}");
+                            exited_bg.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
+            if let Err(error) = wait_for_backend(port, &exited, &logs) {
                 let _ = child.kill();
                 return Err(error.into());
             }
             app.manage(BackendChild(Mutex::new(Some(child))));
-            tauri::async_runtime::spawn(async move { while events.recv().await.is_some() {} });
             let win = app
                 .config()
                 .app

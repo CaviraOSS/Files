@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync, spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
@@ -112,11 +112,37 @@ if (!process.env.NODE_SIDECAR_PATH && target !== host) {
 	throw new Error(`Cross-compiling requires NODE_SIDECAR_PATH (${target})`);
 }
 
+function stageDeps() {
+	const stage = path.join(root, "tauri", ".bundle", "node_modules");
+	rmSync(stage, { recursive: true, force: true });
+	mkdirSync(stage, { recursive: true });
+	const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+	const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+	const queue = Object.keys(pkg.dependencies || {});
+	const seen = new Set();
+	while (queue.length) {
+		const name = queue.shift();
+		if (seen.has(name)) continue;
+		const entry = lock.packages?.[`node_modules/${name}`];
+		if (!entry) continue;
+		const src = path.join(root, "node_modules", name);
+		if (!existsSync(src)) continue;
+		seen.add(name);
+		const dst = path.join(stage, name);
+		mkdirSync(path.dirname(dst), { recursive: true });
+		cpSync(src, dst, { recursive: true, dereference: true });
+		for (const dep of Object.keys({ ...(entry.dependencies || {}), ...(entry.optionalDependencies || {}) })) {
+			queue.push(dep);
+		}
+	}
+}
+
 const binaries = path.join(root, "tauri", "binaries");
 const destination = path.join(binaries, `node-${target}`);
 mkdirSync(binaries, { recursive: true });
 copyFileSync(source, destination);
 chmodSync(destination, 0o755);
+stageDeps();
 
 const env = { ...process.env, PUBLIC_APP_HOST: "", TAURI_ENV_TARGET_TRIPLE: target };
 
