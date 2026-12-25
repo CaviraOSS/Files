@@ -268,7 +268,7 @@ app.post("/api/v1/open", async (req, res) => {
 			if (["nvim", "neovim"].includes(path.basename(bin || "").toLowerCase())) {
 				const term = terminal();
 				if (!term) throw new Error("No supported terminal emulator is installed to launch Neovim");
-				spawnDetached(term, ["--working-directory", path.dirname(target), "-e", bin, ...args, target]);
+				await spawnApplication(term, terminalArgs(term, path.dirname(target), [bin, ...args, target]));
 			} else if (id.endsWith(".desktop")) {
 				const child = spawnDetached("gtk-launch", [id.replace(/\.desktop$/, ""), target]);
 				child.on("error", () => { if (cmd) { const [b, ...a] = tokenize(cmd); spawnDetached(b, [...a, target]); } });
@@ -285,8 +285,9 @@ app.post("/api/v1/open/terminal", async (req, res) => {
 	try {
 		const term = terminal();
 		if (!term) throw new Error("No supported terminal emulator is installed");
-		const args = process.platform === "win32" ? ["/d", target] : process.platform === "darwin" ? ["-a", term, target] : ["--working-directory", target];
-		await exec(process.platform === "darwin" ? "open" : term, args);
+		if (!(await fs.stat(target)).isDirectory()) throw new Error("Not a directory");
+		const args = process.platform === "win32" ? ["/d", target] : process.platform === "darwin" ? ["-a", term, target] : terminalArgs(term, target);
+		await spawnApplication(process.platform === "darwin" ? "open" : term, args);
 		res.json({ ok: true });
 	} catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -911,10 +912,18 @@ function hasCmd(cmd) {
 	catch { return false; }
 }
 
+function terminalArgs(term, dir, command = []) {
+	const name = path.basename(term);
+	if (name === "kitty") return ["--directory", dir, ...command];
+	if (name === "konsole") return ["--workdir", dir, ...(command.length ? ["-e", ...command] : [])];
+	return ["--working-directory", dir, ...(command.length ? ["-e", ...command] : [])];
+}
+
 function terminal() {
 	const p = process.platform;
 	if (p === "win32") return hasCmd("wt") ? "wt" : hasCmd("pwsh") ? "pwsh" : process.env.ComSpec || "cmd.exe";
 	if (p === "darwin") return process.env.TERM_PROGRAM || "Terminal.app";
+	if (hasCmd("kitty")) return "kitty";
 	if (process.env.TERMINAL && hasCmd(process.env.TERMINAL)) return process.env.TERMINAL;
 	try {
 		const gnome = execSync("gsettings get org.gnome.desktop.default-applications.terminal exec", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().replace(/^'|'$/g, "");

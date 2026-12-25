@@ -6,7 +6,25 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { normalizeDirPath } from "#lib/utils/files.js";
 
-	const { tabManager, data, miscList, tabIcons } = $props();
+	import { PUBLIC_APP_HOST, isTauri } from "#lib/utils/api.js";
+	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {} } = $props();
+	let busyDrive = $state(null);
+	let driveError = $state("");
+	async function driveAction(e, drive, unmount = false) {
+		if (busyDrive) return;
+		if (drive.path && !unmount) return tabManager.openSidebarItem(e, { path: drive.path }, data.user?.home || "/");
+		busyDrive = drive.deviceNode;
+		driveError = "";
+		try {
+			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode}) });
+			const json = await res.json();
+			if (!res.ok) throw new Error(json.error || "Drive operation failed");
+			await onDrivesChanged();
+			const mounted = json.drives?.find(d => d.deviceNode === drive.deviceNode);
+			if (!unmount && mounted?.path) tabManager.openSidebarItem({}, {path: mounted.path}, data.user?.home || "/");
+		} catch (err) { driveError = err.message; }
+		finally { busyDrive = null; }
+	}
 
 	let dragKey = $state(null);
 	let dropKey = $state(null);
@@ -250,13 +268,17 @@
 			</Button>
 		</div>
 		<div class="flex flex-col gap-1 w-full mt-2">
+			{#if driveError}<span class="text-xs text-red-400 break-words">{driveError}</span>{/if}
 			{#each data.drives.filter((d) => !d.hideFromUI) as drive}
-				<Button variant="raw" size="none" onclick={(e) => tabManager.openSidebarItem(e, { path: drive.path }, data.user?.home || "/")} class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900 flex items-center gap-4 min-w-0 cursor-pointer">
+				<div class="flex items-center gap-1 min-w-0">
+				<Button variant="raw" size="none" disabled={busyDrive !== null} onclick={(e) => drive.path || isTauri ? driveAction(e, drive) : tabManager.openSidebarItem(e, {mode:"drives"}, data.user?.home || "/")} class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900 flex items-center gap-4 min-w-0 cursor-pointer">
 					<span class="shrink-0">
 						{@html icons.material(drive?.detectedOS === "Windows" ? "windows" : "storage", "size-5 -mt-0.5", true) || icons.get(drive?.detectedOS === "Windows" ? "windows" : "sdcard", "size-5")}
 					</span>
-					<span class="truncate">{drive.display}</span>
+					<span class="truncate">{busyDrive === drive.deviceNode ? "Working..." : drive.display}</span>
 				</Button>
+				{#if isTauri && drive.isMounted && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}<Button variant="raw" size="none" title="Unmount" disabled={busyDrive !== null} onclick={(e) => driveAction(e, drive, true)} class="shrink-0 px-2">⏏</Button>{/if}
+				</div>
 			{/each}
 			{#each data.mtp ?? [] as dev (dev.id)}
 				<Button variant="raw" size="none" onclick={(e) => tabManager.openSidebarItem(e, dev.path ? { path: dev.path } : { mode: "drives" }, data.user?.home || "/")} class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900 flex items-center gap-4 min-w-0 cursor-pointer">

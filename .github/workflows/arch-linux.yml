@@ -17,13 +17,33 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install Arch build dependencies
-        run: pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg openssl patchelf
+        run: pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libappindicator-gtk3 librsvg openssl patchelf udisks2
       - uses: actions/checkout@v4
       - name: Initialize application environment
         run: cp .env.example .env
       - name: Install JavaScript dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --package-lock; fi
+      - name: Generate embedded window icon
+        run: |
+          cat > /tmp/aye-icon.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+            <defs>
+              <linearGradient id="back" x2="0%" y2="100%"><stop stop-color="#505050"/><stop offset="100%" stop-color="#242424"/></linearGradient>
+              <linearGradient id="front" x2="0%" y2="100%"><stop stop-color="#363636"/><stop offset="100%" stop-color="#101010"/></linearGradient>
+            </defs>
+            <path d="M9 34Q9 23 20 23H45Q51 23 56 29L63 36H108Q119 36 119 47V94Q119 105 108 105H20Q9 105 9 94Z" fill="url(#back)"/>
+            <rect x="9" y="44" width="110" height="61" rx="11" fill="url(#front)" stroke="#484848" stroke-width=".8"/>
+          </svg>
+          EOF
+          for size in 32 128 256; do
+            case "$size" in
+              256) name=128x128@2x ;;
+              *) name=${size}x${size} ;;
+            esac
+            rsvg-convert -w "$size" -h "$size" /tmp/aye-icon.svg -o "tauri/icons/$name.png"
+          done
+          rsvg-convert -w 256 -h 256 /tmp/aye-icon.svg -o tauri/icons/icon.png
       - name: Build native Rust application
         run: npm run tauri:build -- --target x86_64-unknown-linux-gnu --bundles deb
       - name: Create native Arch package
@@ -40,16 +60,42 @@ jobs:
           cat > /tmp/aye-pkgbuild/PKGBUILD <<EOF
           pkgname=aye
           pkgver=$version
-          pkgrel=2
+          pkgrel=7
           pkgdesc='Aye desktop file manager'
           arch=('x86_64')
           url='https://github.com/CaviraOSS/aye'
-          depends=('nodejs' 'webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3' 'librsvg' 'openssl')
+          depends=('udisks2' 'nodejs' 'webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3' 'librsvg' 'openssl')
           options=('!strip')
           package() {
             bsdtar -xf "\$startdir"/data.tar.* -C "\$pkgdir"
             rm -f "\$pkgdir/usr/bin/node"
+            rm -f "\$pkgdir/usr/share/applications/"*.desktop
+            install -dm755 "\$pkgdir/usr/share/applications" "\$pkgdir/usr/share/icons/hicolor/scalable/apps"
+            install -m644 "\$startdir/app.desktop" "\$pkgdir/usr/share/applications/files.desktop"
+            install -m644 "\$startdir/app.svg" "\$pkgdir/usr/share/icons/hicolor/scalable/apps/app.cavira.files.svg"
           }
+          EOF
+          cat > /tmp/aye-pkgbuild/app.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Aye
+          GenericName=File Manager
+          Exec=/usr/bin/files
+          Icon=app.cavira.files
+          StartupWMClass=files
+          Terminal=false
+          Categories=System;FileManager;
+          StartupNotify=true
+          EOF
+          cat > /tmp/aye-pkgbuild/app.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+            <defs>
+              <linearGradient id="back" x2="0%" y2="100%"><stop stop-color="#505050"/><stop offset="100%" stop-color="#242424"/></linearGradient>
+              <linearGradient id="front" x2="0%" y2="100%"><stop stop-color="#363636"/><stop offset="100%" stop-color="#101010"/></linearGradient>
+            </defs>
+            <path d="M9 34Q9 23 20 23H45Q51 23 56 29L63 36H108Q119 36 119 47V94Q119 105 108 105H20Q9 105 9 94Z" fill="url(#back)"/>
+            <rect x="9" y="44" width="110" height="61" rx="11" fill="url(#front)" stroke="#484848" stroke-width=".8"/>
+          </svg>
           EOF
           useradd -m builder
           chown -R builder:builder /tmp/aye-pkgbuild
@@ -63,6 +109,8 @@ jobs:
           fi
           pacman -U --noconfirm "$package"
           pacman -Qo /usr/bin/node
+          test -f /usr/share/applications/files.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/app.cavira.files.svg
           cp "$package" "$GITHUB_WORKSPACE/dist/"
           cd "$GITHUB_WORKSPACE/dist"
           sha256sum *.pkg.tar.zst > SHA256SUMS.txt

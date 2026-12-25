@@ -351,12 +351,21 @@ app.get('/api/v1/places', async (_req, res) => {
 app.post('/api/v1/places', async (req, res) => {
     try {
         const { action, uri, path: target, device, elevated, refresh } = req.body || {};
+        if (action === 'mount-block' || action === 'unmount-block') {
+            if (!LINUX || process.env.NATIVE_APP !== 'true' || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ error: 'Desktop only' });
+            const drive = (await drives()).find(d => d.deviceNode === device);
+            if (!drive || drive.hideFromUI || drive.mountpoints.some(p => p === '/' || !p.startsWith('/run/media/') && !p.startsWith('/media/') && !p.startsWith('/mnt/'))) return res.status(400).json({ error: 'Invalid or protected drive' });
+            const mounting = action === 'mount-block';
+            if (mounting === drive.isMounted) return res.status(409).json({ error: 'Drive state changed; refresh and retry' });
+            await exec('udisksctl', [mounting ? 'mount' : 'unmount', '-b', drive.deviceNode], { timeout: 120000 });
+            return res.json({ ok: true, drives: await drives(await smartDevices()) });
+        }
         if (action === 'mount') return res.json({ ok: true, ...(await mountMtp(uri)) });
         if (action === 'unmount') return res.json({ ok: true, ...(await unmountMtp(uri || target)) });
         if (action === 'smart') return res.json(await readSmart(device, { elevated: Boolean(elevated), refresh: Boolean(refresh) }));
         return res.status(400).json({ error: 'Invalid action' });
     } catch (err) {
         console.error('Places POST error:', err.message);
-        return res.status(500).json({ error: err.message });
+        return res.status(500).json({ error: err.stderr?.trim() || err.message });
     }
 });

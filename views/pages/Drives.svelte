@@ -10,7 +10,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 
-	let { onOpenPath = () => {} } = $props();
+	let { onOpenPath = () => {}, onDrivesChanged = async () => {} } = $props();
 
 	let data = $state({
 		drives: [],
@@ -26,6 +26,7 @@
 	let expandedNode = $state(null);
 	let expandedGroups = $state(new Set());
 	let mtpBusy = $state(null);
+	let driveBusy = $state(null);
 	let smartModal = $state(null);
 	let smartLoading = $state(false);
 	let smartAuthenticating = $state(false);
@@ -166,6 +167,26 @@
 		} finally {
 			mtpBusy = null;
 		}
+	}
+
+	async function blockAction(drive) {
+		if (driveBusy) return;
+		driveBusy = drive.deviceNode;
+		errorMsg = "";
+		try {
+			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode }),
+			});
+			const json = await res.json();
+			if (!res.ok) throw new Error(json.error || "Drive operation failed");
+			await loadDrives();
+			await onDrivesChanged();
+			const updated = data.drives.find(d => d.deviceNode === drive.deviceNode);
+			if (!drive.isMounted && updated?.path) onOpenPath(updated.path);
+		} catch (error) { errorMsg = error.message; }
+		finally { driveBusy = null; }
 	}
 
 	onMount(loadDrives);
@@ -383,6 +404,9 @@
 												{/if}
 											</div>
 											<div class="text-xs text-zinc-500 truncate max-w-xs">{drive.display}</div>
+											{#if !drive.hideFromUI && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
+												<div onclick={(e) => e.stopPropagation()}><Button variant="default" size="xs" disabled={driveBusy !== null} onclick={() => blockAction(drive)}>{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}</Button></div>
+											{/if}
 										</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-400 max-w-0 truncate" title={drive.path || ""}>{drive.path || "—"}</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-400 uppercase hidden md:table-cell">{drive.fsType}</td>

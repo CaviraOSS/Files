@@ -254,6 +254,7 @@
 		e.dataTransfer.effectAllowed = "all";
 		e.dataTransfer.setData(INTERNAL_DRAG_TYPE, JSON.stringify(draggingPaths));
 		e.dataTransfer.setData("text/plain", item.name);
+		e.dataTransfer.setData("text/uri-list", draggingPaths.map(p => "file://" + p.split("/").map(encodeURIComponent).join("/")).join("\r\n"));
 	}
 
 	function endItemDrag() {
@@ -302,8 +303,8 @@
 
 	function getDropAction(e) {
 		if (e.shiftKey && (e.ctrlKey || e.metaKey)) return urlLink;
-		if (e.ctrlKey || e.metaKey) return "move";
-		if (e.shiftKey) return "copy";
+		if (e.ctrlKey || e.metaKey) return "copy";
+		if (e.shiftKey) return "move";
 		return null;
 	}
 
@@ -313,7 +314,8 @@
 		e.stopPropagation();
 		stopAutoScroll();
 		dropTargetKey = null;
-		const paths = draggingPaths;
+		let paths = [];
+		try { paths = JSON.parse(e.dataTransfer.getData(INTERNAL_DRAG_TYPE)); } catch { paths = draggingPaths; }
 		const destPath = getItemFullPath(item, directory);
 		if (!paths.length || !canDropOn(item)) return;
 
@@ -475,7 +477,11 @@
 		e.preventDefault();
 		isDraggingOver = false;
 		stopAutoScroll();
-		onFileDrop(e.dataTransfer?.files);
+		if (isInternalDrag(e)) {
+			let paths = [];
+			try { paths = JSON.parse(e.dataTransfer.getData(INTERNAL_DRAG_TYPE)); } catch {}
+			if (paths.length) onDropMenu({targetType:"drop", paths, destPath:directory, x:e.clientX, y:e.clientY});
+		} else onFileDrop(e.dataTransfer?.files);
 	}}
 	class="relative grow min-h-0 bg-zinc-950/50 rounded-sm overflow-auto flex flex-col gap-4 p-4 pr-1 min-w-0 outline-none">
 	{#if isLoading}

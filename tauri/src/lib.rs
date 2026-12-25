@@ -248,9 +248,12 @@ pub fn run() {
                 .first()
                 .cloned()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Missing window config"))?;
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &win)?
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &win)?
                 .initialization_script(&format!("window.__FILES_PORT__ = {port};"))
                 .build()?;
+            if let Some(icon) = app.default_window_icon() {
+                window.set_icon(icon.clone())?;
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

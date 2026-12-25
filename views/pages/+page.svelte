@@ -217,7 +217,7 @@
 	style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 0.9) * 100)}%, transparent)` : undefined}
 	data-window-blur={isNativeApp && !windowBlurSupported ? "compositor" : undefined}
 	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative">
-	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0">
+	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div onmouseenter={lockTabWidth} onmouseleave={unlockTabWidth} class="flex items-center flex-1 min-w-0 gap-1">
 			<div bind:this={tabStripEl} use:hoverScroll onwheel={scrollHorizontal} class="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
@@ -269,6 +269,7 @@
 			</Button>
 		</div>
 
+		<div data-tauri-drag-region class="grow min-w-8 h-8"></div>
 		<div class="flex items-center gap-1 shrink-0 pl-1">
 			<Button variant="raw" size="none" aria-label="Show file operations" aria-expanded={showOperations} onclick={() => (showOperations = !showOperations)} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
 				{@html icons.get("sandclock", "size-4")}
@@ -446,7 +447,7 @@
 	{/if}
 
 	<main class="relative flex h-[calc(100svh-3rem)] w-screen pt-2.5">
-		<Aside {tabManager} {data} {miscList} {tabIcons} />
+		<Aside onDrivesChanged={async () => { const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`); if (res.ok) data = await res.json(); }} {tabManager} {data} {miscList} {tabIcons} />
 
 		{#if tabManager.currentMode === "files"}
 			{#if tabManager.activeTab}
@@ -457,7 +458,7 @@
 		{:else if tabManager.currentMode === "manage"}
 			<Manage />
 		{:else if tabManager.currentMode === "drives"}
-			<Drives onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			<Drives onDrivesChanged={async () => { const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`); if (res.ok) data = await res.json(); }} onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
 		{:else if tabManager.currentMode === "settings"}
 			<Settings />
 		{:else if tabManager.currentMode === "quickshare"}
