@@ -249,13 +249,17 @@ jobs:
         run: |
           set -euo pipefail
           short="${SHA:0:7}"
+          echo "Downloaded artifacts:"
+          find dist -maxdepth 3 -ls
           mkdir -p nightly
           for ext in appimage exe zst; do
-            src="dist/files-x86_64-v${VER}.${ext}"
-            if [ -f "$src" ]; then
+            src=$(find dist -type f -iname "*.${ext}" -print -quit)
+            if [ -n "$src" ]; then
               cp "$src" "nightly/files-x86_64-nightly.${ext}"
             fi
           done
+          ls -la nightly/
+          compgen -G "nightly/files-x86_64-nightly.*" >/dev/null || { echo "No nightly artifacts found in dist/"; exit 1; }
           {
             echo "Rolling build for commit \`${short}\` (\`${SHA}\`)."
             echo ""
