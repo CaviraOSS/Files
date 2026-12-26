@@ -111,19 +111,19 @@ export async function analyzeStorage(jsonPath = OUTPUT_FILE) {
   let grandTotalFiles = 0;
   let hardlinksSkipped = 0;
 
-  for (const dirPath in index) {
-    const entry = index[dirPath];
-    const files = entry.files;
+	for (const dirPath in index) {
+		const normDir = dirPath.replaceAll('\\', '/');
+		const entry = index[dirPath];
+		const files = entry.files;
 
-    // Match directory against categories once
-    let matchedBucket = null;
-    for (let i = 0; i < CATEGORIES.length; i++) {
-      if (CATEGORIES[i].match(dirPath)) {
-        matchedBucket = totals.get(CATEGORIES[i].name);
-        matchedBucket.dirs++;
-        break;
-      }
-    }
+		let matchedBucket = null;
+		for (let i = 0; i < CATEGORIES.length; i++) {
+			if (CATEGORIES[i].match(normDir)) {
+				matchedBucket = totals.get(CATEGORIES[i].name);
+				matchedBucket.dirs++;
+				break;
+			}
+		}
 
     for (const fileName in files) {
       const st = files[fileName];

@@ -317,7 +317,7 @@ app.post("/api/v1/open/terminal", async (req, res) => {
 		const term = terminal(pref, order);
 		if (!term) throw new Error("No supported terminal emulator is installed");
 		if (!(await fs.stat(target)).isDirectory()) throw new Error("Not a directory");
-		const args = process.platform === "win32" ? ["/d", target] : process.platform === "darwin" ? ["-a", term, target] : terminalArgs(term, target);
+		const args = process.platform === "win32" ? terminalArgs(term, target) : process.platform === "darwin" ? ["-a", term, target] : terminalArgs(term, target);
 		await spawnApplication(process.platform === "darwin" ? "open" : term, args, { cwd: target });
 		res.json({ ok: true, terminal: term });
 	} catch (e) { res.status(500).json({ error: e.message }); }
@@ -944,6 +944,10 @@ function hasCmd(cmd) {
 }
 
 const TERMINALS = [
+	["wt", "Windows Terminal"],
+	["pwsh", "PowerShell"],
+	["powershell", "Windows PowerShell"],
+	["cmd", "Command Prompt"],
 	["kitty", "Kitty"],
 	["ghostty", "Ghostty"],
 	["alacritty", "Alacritty"],
@@ -969,7 +973,10 @@ const TERMINALS = [
 ];
 
 function terminalArgs(term, dir, command = []) {
-	const name = path.basename(term);
+	const name = path.basename(term).toLowerCase().replace(/\.exe$/, "");
+	if (name === "wt") return ["-d", dir, ...command];
+	if (name === "pwsh" || name === "powershell") return ["-NoExit", "-WorkingDirectory", dir, ...(command.length ? ["-Command", command.join(" ")] : [])];
+	if (name === "cmd") return ["/K", "cd", "/d", dir, ...(command.length ? ["&&", ...command] : [])];
 	if (name === "kitty") return ["--directory", dir, ...command];
 	if (name === "konsole") return ["--workdir", dir, ...(command.length ? ["-e", ...command] : [])];
 	if (name === "wezterm") return ["start", "--cwd", dir, ...(command.length ? ["--", ...command] : [])];

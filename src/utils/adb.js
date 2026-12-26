@@ -92,7 +92,7 @@ function probeStorages(lsText, dfText) {
 }
 
 async function readDevices(fresh = false) {
-	if (!LINUX) return [];
+	if (!LINUX && process.platform !== 'win32' && process.platform !== 'darwin') return [];
 	if (!fresh && Date.now() - devCache.at < 4000) return devCache.list;
 	let out = '';
 	try {

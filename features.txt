@@ -1,9 +1,69 @@
-Quickshare (LAN only)
-Disk analytics
-Easy space manager
-Tabs
-MTP & ADB
+Core
+	Tabbed browsing with session restore
+	List, grid, and column views with adjustable grid size
+	Breadcrumb bar with editable path input and directory autocomplete
+	Sorting (name, modified, created, accessed, size, type, extension, permissions, owner)
+	Natural sort, folders first, hidden last, and grouping
+	Type-to-jump: press a letter to jump straight to matching files
+	Live folder updates and custom search (current folder or recursive, by name or content)
+	Resizable Places and Details sidebars
+	Draggable Places list with custom pinned folders
 
-Long:
-	Quickly find a file starting with the letter you press.
-	File and application based group management.
+File operations
+	Copy, move, link, rename, duplicate, compress to ZIP, and extract
+	Conflict dialog with skip, rename, replace, and merge options
+	Pause, resume, and cancel controls with speed, progress, and ETA
+	Optional lockable or detached floating operations window
+	Trash with restore and permanent delete (Recycle Bin on Windows, Finder Trash on macOS)
+	Directory picker and file picker modals
+	File checksums (MD5, SHA-1, SHA-256, SHA-384, SHA-512)
+	Drag and drop across items and into folders
+	Built-in upload and clipboard URI/file copy
+
+Archives
+	Browse inside ZIP, TAR, GZ, XZ, BZ2, 7Z, RAR, ISO, APK, and JAR files
+	Open archived files directly via temp staging
+	Export selected entries to any folder with a directory picker
+	Open with menu support inside archives
+
+Media & details
+	Cached thumbnails for images, videos, and embedded audio cover art
+	Video hover previews and optional GIF looping toggle
+	Details sidebar with metadata, image info, and inline audio playback
+	MPEG-TS vs TypeScript detection for .ts files
+	Expanded preview modal and truncated-text tooltips
+
+Devices & remote storage
+	Local drives overview with usage breakdown, swap/pagefile details, and live hotplug updates
+	Mount and unmount block drives and inspect SMART health (Linux, cached with PolicyKit prompt)
+	Android file management over ADB (preferred when authorized) and MTP
+	Multi-storage support for Android devices (internal storage and SD card)
+	Single unified device entry with right-click switching between ADB and MTP
+	Temp caching for remote file opens and cross-device transfers with live progress
+
+Git integration
+	Branch, ahead/behind, dirty state, and last commit in the footer when inside a repository
+	Popup with remotes, author details, fetch, pull, push, and branch checkout
+
+Apps & terminals
+	Open with menu showing default and recently used apps
+	Full app picker with optional default toggle and custom binary selector
+	Per-extension default app priority editor
+	Terminal editor launching (Neovim, Vim, Nano, Micro, Helix, Kakoune)
+	Detected terminals list with configurable priority (Linux, Windows, macOS)
+
+Quick Share (LAN)
+	Local network send and receive with peer discovery over mDNS
+	Encryption handshake, incoming approval prompt, and configurable receive folder
+
+Storage analytics & cleanup
+	Home disk usage breakdown by media type and developer caches
+	File and folder group cleanup manager (large files, old files, caches, build artifacts)
+
+Customization & desktop
+	Customizable theme colors, opacity, brightness, blur, and animation speeds
+	Window blur support and optional detached modal windows
+	Remappable keybinds with conflict detection
+	Live cross-window settings sync
+	Cross-platform support for Linux and Windows (native Tauri and web server)
+	Cache inspection and per-category clearing

@@ -6,7 +6,7 @@
 	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
 	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
-	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, normalizeDirPath } from "#lib/utils/files.js";
+	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -91,7 +91,8 @@
 	const cacheItems = [
 		{ id: "thumbnails", label: "Media thumbnails", desc: "Cached previews for images, videos, and audio covers", icon: "image", keywords: "preview cache images videos" },
 		{ id: "smart", label: "Drive SMART cache", desc: "Stored disk health readings to avoid repeated prompts", icon: "drive", keywords: "disk health smartctl" },
-		{ id: "mtp", label: "MTP temporary cache", desc: "Phone and tablet files reused across operations", icon: "android", keywords: "phone android tmp usb" },
+		{ id: "mtp", label: "MTP temporary cache", desc: "Files pulled from MTP devices for reuse across actions", icon: "android", keywords: "phone android tmp usb" },
+		{ id: "adb", label: "ADB temporary cache", desc: "Files pulled from ADB devices for reuse across actions", icon: "android", keywords: "phone android adb tmp usb" },
 		{ id: "archives", label: "Archive temp files", desc: "Files extracted temporarily when opened inside archives", icon: "archive", keywords: "zip tar rar extracted temp" },
 	];
 
@@ -425,13 +426,13 @@
 			homeSuggestions = [];
 			return;
 		}
-		const raw = homeDraft.trim();
-		if (!raw.startsWith("/")) {
+		const raw = homeDraft.trim().replace(/\\/g, "/");
+		if (!raw.startsWith("/") && !isWinPath(raw)) {
 			homeSuggestions = [];
 			return;
 		}
 		const slash = raw.lastIndexOf("/");
-		const parent = slash <= 0 ? "/" : raw.slice(0, slash);
+		const parent = isWinPath(raw) ? (slash <= 2 ? `${raw.slice(0, 2)}/` : raw.slice(0, slash)) : (slash <= 0 ? "/" : raw.slice(0, slash));
 		const query = raw.slice(slash + 1).toLowerCase();
 		const controller = new AbortController();
 		const timer = setTimeout(async () => {
@@ -444,7 +445,7 @@
 					.slice(0, 12)
 					.map((item) => ({
 						name: item.name,
-						fullPath: parent === "/" ? `/${item.name}` : `${parent}/${item.name}`,
+						fullPath: parent.endsWith("/") ? `${parent}${item.name}` : `${parent}/${item.name}`,
 					}));
 				homeSuggestionIdx = 0;
 			} catch {
@@ -1371,7 +1372,7 @@
 									{#each [
 										["Platform", appConfig.info.platform],
 										["Architecture", appConfig.info.arch],
-										["Node runtime", appConfig.info.node],
+										["Runtime", appConfig.info.node],
 										["Hostname", appConfig.info.hostname],
 										["Home directory", appConfig.info.home],
 										["Database path", appConfig.info.dataDir],

@@ -76,9 +76,10 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
         let mut hardlinks = 0_u64;
 
         for (dir_path, entry) in dirs {
+            let norm_dir = dir_path.replace('\\', "/");
             let dev_cat = DEV_CATS
                 .iter()
-                .find(|(_, needles)| needles.iter().any(|n| dir_path.contains(n)))
+                .find(|(_, needles)| needles.iter().any(|n| norm_dir.contains(n)))
                 .map(|(name, _)| *name);
             if let Some(c) = dev_cat {
                 dev_totals.entry(c).or_default().2 += 1;
@@ -130,7 +131,18 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
         let dev_bytes: u64 = dev_cats.iter().map(|(b, _)| *b).sum();
         let dev_list: Vec<Value> = dev_cats.into_iter().map(|(_, v)| v).collect();
 
-        let (disk_total, disk_free, disk_avail) = disk_space("/");
+        let root_mount = if cfg!(target_os = "windows") {
+            let h = home_dir();
+            let s = h.to_string_lossy();
+            if s.len() >= 2 && s.as_bytes()[1] == b':' {
+                format!("{}:\\", &s[..1])
+            } else {
+                "C:\\".to_string()
+            }
+        } else {
+            "/".to_string()
+        };
+        let (disk_total, disk_free, disk_avail) = disk_space(&root_mount);
         let disk_used = disk_total.saturating_sub(disk_free);
         let out = json!({
             "disk": {
@@ -156,6 +168,25 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 fn disk_space(mount: &str) -> (u64, u64, u64) {
+    if cfg!(target_os = "windows") {
+        let drive = mount.chars().next().unwrap_or('C');
+        let script = format!(
+            "$d = Get-PSDrive -Name '{drive}' -ErrorAction SilentlyContinue; if ($d) {{ \"$($d.Used + $d.Free)|$($d.Free)\" }}"
+        );
+        let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+        else {
+            return (0, 0, 0);
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some((t, f)) = text.trim().split_once('|') else {
+            return (0, 0, 0);
+        };
+        let total = t.trim().parse::<u64>().unwrap_or(0);
+        let free = f.trim().parse::<u64>().unwrap_or(0);
+        return (total, free, free);
+    }
     let Ok(out) = std::process::Command::new("df").args(["-B1", mount]).output() else {
         return (0, 0, 0);
     };

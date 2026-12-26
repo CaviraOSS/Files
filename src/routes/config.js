@@ -139,12 +139,19 @@ const clamp = (val, min, max, fallback, dec = 0) => {
 const bool = (val, fallback) => (typeof val === 'boolean' ? val : fallback);
 const pick = (val, allowed, fallback) => (allowed.has(val) ? val : fallback);
 
+function normPath(raw) {
+	const s = String(raw || '').trim().replaceAll('\\', '/').replace(/\/+/g, '/');
+	if (/^[a-zA-Z]:\/?$/.test(s)) return `${s[0]}:/`;
+	return s.length > 1 ? s.replace(/\/$/, '') : s;
+}
+
 function cacheDirs() {
 	const tmp = os.tmpdir();
 	return {
 		thumbnails: cacheDir('thumbnails'),
 		smart: cacheDir('smart'),
 		mtp: path.join(tmp, 'files-mtp_cache'),
+		adb: path.join(tmp, 'files-adb_cache'),
 		archives: path.join(tmp, 'files-idkMan-someRandomArchiveFile'),
 	};
 }
@@ -188,7 +195,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 	if (key === 'general') {
 		const home = typeof src.defaultHome === 'string' ? src.defaultHome.trim() : base.defaultHome;
 		return {
-			defaultHome: home ? home.replace(/\/+/g, '/').replace(/\/$/, '') || '/' : '',
+			defaultHome: home ? normPath(home) : '',
 			confirmPermanentDelete: bool(src.confirmPermanentDelete, base.confirmPermanentDelete),
 			restoreTabs: bool(src.restoreTabs, base.restoreTabs),
 			modalsInNewWindow: bool(src.modalsInNewWindow, base.modalsInNewWindow),
@@ -246,7 +253,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 		if (Array.isArray(src.custom)) {
 			for (const entry of src.custom) {
 				if (!entry || typeof entry !== 'object') continue;
-				const p = typeof entry.path === 'string' ? entry.path.trim().replace(/\/+/g, '/').replace(/\/$/, '') || '/' : '';
+				const p = typeof entry.path === 'string' ? normPath(entry.path) : '';
 				if (!p || seen.has(p)) continue;
 				seen.add(p);
 				const keyVal = typeof entry.key === 'string' && entry.key.trim() ? entry.key.trim().slice(0, 512) : `custom:${p}`;

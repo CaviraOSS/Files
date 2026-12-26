@@ -106,7 +106,8 @@ app.get('/api/v1/stats', async (_req, res) => {
 			return res.json(JSON.parse(fs.readFileSync(STATS, 'utf-8')));
 		}
 
-		const [analysis, disk] = await Promise.all([analyzeStorage(HOME), fs.promises.statfs('/')]);
+		const rootMount = process.platform === 'win32' ? (path.parse(os.homedir()).root || 'C:\\') : '/';
+		const [analysis, disk] = await Promise.all([analyzeStorage(HOME), fs.promises.statfs(rootMount)]);
 		const total = disk.blocks * disk.bsize;
 		const free = disk.bfree * disk.bsize;
 		const avail = disk.bavail * disk.bsize;
@@ -151,7 +152,8 @@ function collect(index, cat) {
 	if (cat.type === 'dir') {
 		const groups = new Map();
 		for (const dir in index) {
-			const m = dir.match(cat.rootRegex);
+			const normDir = dir.replaceAll('\\', '/');
+			const m = normDir.match(cat.rootRegex);
 			if (!m) continue;
 			const root = m[1], entry = index[dir];
 			const g = groups.get(root) ?? { path: root, name: path.basename(root), parent: path.dirname(root), size: 0, files: 0, mtimeMs: entry.mtimeMs || 0, isDir: true };

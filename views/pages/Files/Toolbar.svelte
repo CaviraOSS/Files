@@ -1,6 +1,6 @@
 <script>
 	import { tick } from "svelte";
-	import { normalizeDirPath, apiFetchFiles, isMtpPath, isAdbPath } from "#lib/utils/files.js";
+	import { normalizeDirPath, apiFetchFiles, isMtpPath, isAdbPath, isWinPath } from "#lib/utils/files.js";
 	import icons from "#lib/icons/index.js";
 	import Switch from "#lib/components/Switch.svelte";
 	import Dropdown from "#lib/components/Dropdown.svelte";
@@ -85,6 +85,17 @@
 			}
 			return list;
 		}
+		if (isWinPath(clean)) {
+			const parts = clean.split("/").filter(Boolean);
+			const root = `${parts[0]}/`;
+			const list = [{ label: parts[0], path: root }];
+			let acc = parts[0];
+			for (let i = 1; i < parts.length; i++) {
+				acc += `/${parts[i]}`;
+				list.push({ label: parts[i], path: acc });
+			}
+			return list;
+		}
 		const segs = ["/", ...directory.split("/").filter(Boolean)];
 		return segs.map((label, i) => ({
 			label,
@@ -99,6 +110,7 @@
 			if (!parts.length) return "adb:/";
 			return `adb:/${[adbLabel(parts[0]), ...parts.slice(1)].join("/")}/`;
 		}
+		if (isWinPath(clean)) return clean.endsWith("/") ? clean : `${clean}/`;
 		if (!isMtpPath(clean)) return clean === "/" ? "/" : `${clean}/`;
 		const parts = clean.slice("/mtp".length).split("/").filter(Boolean);
 		if (!parts.length) return "mtp:/";
@@ -125,9 +137,17 @@
 	}
 
 	const parsedDraft = $derived.by(() => {
-		const isRem = /^(?:mtp|adb):/i.test(pathDraft.trim());
-		const raw = isRem ? fromDisplayPath(pathDraft) + (pathDraft.endsWith("/") ? "/" : "") : (pathDraft.startsWith("/") ? pathDraft : "/" + pathDraft);
+		const trimmed = pathDraft.trim().replace(/\\/g, "/");
+		const isRem = /^(?:mtp|adb):/i.test(trimmed);
+		const raw = isRem ? fromDisplayPath(trimmed) + (trimmed.endsWith("/") ? "/" : "") : (isWinPath(trimmed) || trimmed.startsWith("/") ? trimmed : "/" + trimmed);
 		const lastSlash = raw.lastIndexOf("/");
+		if (isWinPath(raw)) {
+			const root = `${raw.slice(0, 2)}/`;
+			return {
+				parent: lastSlash <= 2 ? root : raw.slice(0, lastSlash),
+				query: raw.slice(lastSlash + 1).toLowerCase(),
+			};
+		}
 		return {
 			parent: lastSlash <= 0 ? "/" : raw.slice(0, lastSlash),
 			query: raw.slice(lastSlash + 1).toLowerCase(),
@@ -143,7 +163,7 @@
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((item) => ({
 				name: item.name,
-				fullPath: parent === "/" ? `/${item.name}` : `${parent}/${item.name}`,
+				fullPath: parent.endsWith("/") ? `${parent}${item.name}` : `${parent}/${item.name}`,
 			}));
 	});
 

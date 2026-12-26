@@ -17,8 +17,14 @@ export async function apiOpenMtpFile(filePath, app = null) {
 	return apiOpenWithApp(filePath, app);
 }
 
+export const isWinPath = (val) => typeof val === "string" && /^[a-zA-Z]:(?:[\\/]|$)/.test(val.trim());
+
 export function normalizeDirPath(raw) {
-	let clean = (raw || "/").trim().replace(/\/+/g, "/");
+	let clean = (raw || "/").trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+	if (isWinPath(clean)) {
+		if (/^[a-zA-Z]:\/?$/.test(clean)) return `${clean[0].toUpperCase()}:/`;
+		return clean.endsWith("/") ? clean.slice(0, -1) : clean;
+	}
 	if (!clean.startsWith("/")) clean = "/" + clean;
 	if (clean.length > 1 && clean.endsWith("/")) clean = clean.slice(0, -1);
 	return clean;

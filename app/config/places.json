@@ -8,37 +8,43 @@
 	"desktop": {
 		"icon": "monitor",
 		"path": {
-			"linux": "/home/$USER/[Dd]esktop"
+			"linux": "/home/$USER/[Dd]esktop",
+			"win32": "$HOME/Desktop"
 		}
 	},
 	"downloads": {
 		"icon": "download",
 		"path": {
-			"linux": "/home/$USER/[Dd]ownloads"
+			"linux": "/home/$USER/[Dd]ownloads",
+			"win32": "$HOME/Downloads"
 		}
 	},
 	"documents": {
 		"icon": "textFileWrite",
 		"path": {
-			"linux": "/home/$USER/[Dd]ocuments"
+			"linux": "/home/$USER/[Dd]ocuments",
+			"win32": "$HOME/Documents"
 		}
 	},
 	"music": {
 		"icon": "music",
 		"path": {
-			"linux": "/home/$USER/[Mm]usic"
+			"linux": "/home/$USER/[Mm]usic",
+			"win32": "$HOME/Music"
 		}
 	},
 	"pictures": {
 		"icon": "picture",
 		"path": {
-			"linux": "/home/$USER/[Pp]ictures"
+			"linux": "/home/$USER/[Pp]ictures",
+			"win32": "$HOME/Pictures"
 		}
 	},
 	"videos": {
 		"icon": "videoPlay",
 		"path": {
-			"linux": "/home/$USER/[Vv]ideos"
+			"linux": "/home/$USER/[Vv]ideos",
+			"win32": "$HOME/Videos"
 		}
 	}
 }

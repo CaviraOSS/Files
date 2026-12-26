@@ -555,7 +555,203 @@ fn read_places(user: &str) -> Value {
     Value::Object(out)
 }
 
+fn read_places_win() -> Value {
+    let mut out = Map::new();
+    let items: [(&str, &str, Option<std::path::PathBuf>); 6] = [
+        ("desktop", "monitor", dirs::desktop_dir()),
+        ("downloads", "download", dirs::download_dir()),
+        ("documents", "textFileWrite", dirs::document_dir()),
+        ("music", "music", dirs::audio_dir()),
+        ("pictures", "picture", dirs::picture_dir()),
+        ("videos", "videoPlay", dirs::video_dir()),
+    ];
+    for (key, icon, p_opt) in items {
+        if let Some(p) = p_opt {
+            if p.exists() {
+                out.insert(
+                    key.to_string(),
+                    json!({ "icon": icon, "path": p.to_string_lossy().replace('\\', "/") }),
+                );
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn read_drives_win() -> Vec<Value> {
+    let script = "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,FileSystem,Size,FreeSpace,DriveType | ConvertTo-Json -Compress";
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    let rows = match parsed {
+        Value::Array(arr) => arr,
+        obj @ Value::Object(_) => vec![obj],
+        _ => Vec::new(),
+    };
+    rows.into_iter()
+        .filter_map(|d| {
+            let id = d.get("DeviceID").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if id.is_empty() {
+                return None;
+            }
+            let vol = d.get("VolumeName").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let fs_type = d.get("FileSystem").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let dtype = d.get("DriveType").and_then(|v| v.as_u64()).unwrap_or(0);
+            let total = d.get("Size").and_then(|v| v.as_u64()).unwrap_or(0);
+            let free = d.get("FreeSpace").and_then(|v| v.as_u64()).unwrap_or(0);
+            let used = total.saturating_sub(free);
+            let pct = if total > 0 {
+                Some(format!("{}%", ((used as f64 / total as f64) * 100.0).round() as u64))
+            } else {
+                None
+            };
+            let mount = format!("{id}/");
+            let label = if !vol.is_empty() {
+                format!("{vol} ({id})")
+            } else if id.eq_ignore_ascii_case("C:") {
+                format!("Local Disk ({id})")
+            } else {
+                format!("Drive ({id})")
+            };
+            let removable = dtype == 2;
+            let media_type = match dtype {
+                2 => "Removable",
+                3 => "Fixed",
+                4 => "Network",
+                5 => "Optical",
+                _ => "Disk",
+            };
+            let size = fmt_short(Some(total)).unwrap_or_else(|| "Unknown".to_string());
+            Some(json!({
+                "name": if vol.is_empty() { id } else { vol },
+                "display": label,
+                "path": mount,
+                "mountpoints": [mount],
+                "isMounted": total > 0 || dtype != 5,
+                "detectedOS": if id.eq_ignore_ascii_case("C:") { Some("Windows") } else { None },
+                "hideFromUI": false,
+                "deviceNode": id,
+                "parentDevice": Value::Null,
+                "smartSupported": false,
+                "smartDevice": Value::Null,
+                "smartProtocol": Value::Null,
+                "size": size,
+                "sizeBytes": total,
+                "fsUsed": fmt_short(Some(used)),
+                "fsUsedBytes": used,
+                "fsAvail": fmt_short(Some(free)),
+                "fsAvailBytes": free,
+                "fsUsePercent": pct,
+                "fsType": fs_type,
+                "fsVersion": Value::Null,
+                "label": if vol.is_empty() { Value::Null } else { json!(vol) },
+                "partitionLabel": Value::Null,
+                "partitionType": Value::Null,
+                "partitionTypeName": Value::Null,
+                "partitionTableType": Value::Null,
+                "partitionFlags": Value::Null,
+                "uuid": Value::Null,
+                "partitionUuid": Value::Null,
+                "model": Value::Null,
+                "vendor": Value::Null,
+                "serial": Value::Null,
+                "readOnly": dtype == 5,
+                "removable": removable,
+                "hotplug": removable,
+                "rotational": false,
+                "mediaType": media_type,
+                "transport": if removable { "usb" } else if dtype == 4 { "network" } else { "internal" },
+                "type": "part",
+                "state": "running",
+            }))
+        })
+        .collect()
+}
+
+fn read_swaps_win() -> Vec<Value> {
+    let script = "Get-CimInstance Win32_PageFileUsage | Select-Object Name,AllocatedBaseSize,CurrentUsage | ConvertTo-Json -Compress";
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    let rows = match parsed {
+        Value::Array(arr) => arr,
+        obj @ Value::Object(_) => vec![obj],
+        _ => Vec::new(),
+    };
+    rows.into_iter()
+        .filter_map(|s| {
+            let file = s.get("Name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if file.is_empty() {
+                return None;
+            }
+            let size_bytes = s.get("AllocatedBaseSize").and_then(|v| v.as_u64()).unwrap_or(0) * 1024 * 1024;
+            let used_bytes = s.get("CurrentUsage").and_then(|v| v.as_u64()).unwrap_or(0) * 1024 * 1024;
+            let avail_bytes = size_bytes.saturating_sub(used_bytes);
+            let pct = if size_bytes > 0 {
+                ((used_bytes as f64 / size_bytes as f64) * 100.0).min(100.0)
+            } else {
+                0.0
+            };
+            Some(json!({
+                "path": file.replace('\\', "/"),
+                "type": "file",
+                "isFile": true,
+                "priority": 0,
+                "size": fmt_short(Some(size_bytes)).unwrap_or_else(|| "0B".into()),
+                "sizeBytes": size_bytes,
+                "used": fmt_short(Some(used_bytes)).unwrap_or_else(|| "0B".into()),
+                "usedBytes": used_bytes,
+                "avail": fmt_short(Some(avail_bytes)).unwrap_or_else(|| "0B".into()),
+                "availBytes": avail_bytes,
+                "usePercent": format!("{pct:.0}%"),
+            }))
+        })
+        .collect()
+}
+
 pub fn places_snapshot() -> Value {
+    if cfg!(target_os = "windows") {
+        let home = home_dir();
+        let user = std::env::var("USERNAME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                home.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("user")
+                    .to_string()
+            });
+        return json!({
+            "places": read_places_win(),
+            "user": { "home": home.to_string_lossy().replace('\\', "/"), "name": user },
+            "drives": read_drives_win(),
+            "swaps": read_swaps_win(),
+            "mtp": [],
+            "adb": list_adb_devices(),
+        });
+    }
     if !cfg!(target_os = "linux") {
         return json!({});
     }
@@ -586,6 +782,28 @@ pub fn places_snapshot() -> Value {
 }
 
 pub fn boot_watch(app: AppHandle) {
+    if cfg!(target_os = "windows") {
+        std::thread::spawn(move || {
+            let mut last_sig = String::new();
+            loop {
+                let snap = places_snapshot();
+                let sig = json!({
+                    "drives": snap.get("drives"),
+                    "adb": snap.get("adb"),
+                })
+                .to_string();
+                if sig != last_sig {
+                    let first = last_sig.is_empty();
+                    last_sig = sig;
+                    if !first {
+                        let _ = app.emit("places:changed", snap);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(4));
+            }
+        });
+        return;
+    }
     if !cfg!(target_os = "linux") {
         return;
     }

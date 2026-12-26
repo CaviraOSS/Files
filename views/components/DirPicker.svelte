@@ -9,7 +9,7 @@
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
-	import { apiFetchFiles, apiFsAction, normalizeDirPath } from "#lib/utils/files.js";
+	import { apiFetchFiles, apiFsAction, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
 
 	let {
 		open = $bindable(true),
@@ -65,6 +65,16 @@
 	);
 
 	const crumbs = $derived.by(() => {
+		if (isWinPath(current)) {
+			const parts = current.split("/").filter(Boolean);
+			const list = [{ label: parts[0], path: `${parts[0]}/` }];
+			let acc = parts[0];
+			for (let i = 1; i < parts.length; i++) {
+				acc += `/${parts[i]}`;
+				list.push({ label: parts[i], path: acc });
+			}
+			return list;
+		}
 		const parts = current.split("/").filter(Boolean);
 		const list = [{ label: "/", path: "/" }];
 		let acc = "";
@@ -76,8 +86,16 @@
 	});
 
 	const parsedDraft = $derived.by(() => {
-		const raw = draft.startsWith("/") ? draft : `/${draft}`;
+		const trimmed = draft.trim().replace(/\\/g, "/");
+		const raw = isWinPath(trimmed) || trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 		const slash = raw.lastIndexOf("/");
+		if (isWinPath(raw)) {
+			const root = `${raw.slice(0, 2)}/`;
+			return {
+				parent: slash <= 2 ? root : raw.slice(0, slash),
+				query: raw.slice(slash + 1).toLowerCase(),
+			};
+		}
 		return {
 			parent: slash <= 0 ? "/" : raw.slice(0, slash),
 			query: raw.slice(slash + 1).toLowerCase(),
@@ -93,7 +111,7 @@
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((item) => ({
 				name: item.name,
-				fullPath: parent === "/" ? `/${item.name}` : `${parent}/${item.name}`,
+				fullPath: parent.endsWith("/") ? `${parent}${item.name}` : `${parent}/${item.name}`,
 			}));
 	});
 
@@ -115,7 +133,7 @@
 		try {
 			const entries = await apiFetchFiles(clean);
 			current = clean;
-			draft = clean === "/" ? "/" : `${clean}/`;
+			draft = clean.endsWith("/") ? clean : `${clean}/`;
 			selectedFile = "";
 			folders = Array.isArray(entries) ? (isFileMode ? entries : entries.filter((item) => item.isDirectory)) : [];
 			dirCache = { ...dirCache, [clean]: folders.filter((item) => item.isDirectory) };

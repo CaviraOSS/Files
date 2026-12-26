@@ -169,7 +169,7 @@ fn probe_storages(serial: &str, ls_text: &str, df_text: &str) -> Vec<AdbStorage>
 }
 
 fn list_raw() -> Vec<AdbDev> {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
         return Vec::new();
     }
     let Ok(out) = adb_cmd(&["devices", "-l"]) else {

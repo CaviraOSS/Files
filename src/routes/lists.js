@@ -11,7 +11,7 @@ import { cacheDir, fmtShort, sha256 } from '../utils/shared.js';
 const SMART_CACHE = cacheDir('smart');
 
 const exec = promisify(execFile);
-const LINUX = process.platform === 'linux';
+const WIN = process.platform === 'win32';
 const HOME = os.homedir();
 const USER = os.userInfo().username || path.basename(HOME);
 const UNITS = { B: 1 / 1048576, K: 0.001, M: 1, G: 1024, T: 1048576, P: 1073741824 };
@@ -337,8 +337,88 @@ async function swaps() {
     }
 }
 
+const LINUX = process.platform === 'linux';
+
+async function winDrives() {
+    try {
+        const script = 'Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,FileSystem,Size,FreeSpace,DriveType | ConvertTo-Json -Compress';
+        const { stdout } = await exec('powershell', ['-NoProfile', '-Command', script], { timeout: 5000, maxBuffer: 2097152 });
+        const raw = stdout.trim();
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        return rows.filter((d) => d?.DeviceID).map((d) => {
+            const id = String(d.DeviceID).trim();
+            const vol = String(d.VolumeName || '').trim();
+            const dtype = Number(d.DriveType) || 0;
+            const total = Number(d.Size) || 0;
+            const free = Number(d.FreeSpace) || 0;
+            const used = Math.max(0, total - free);
+            const mount = `${id}/`;
+            const removable = dtype === 2;
+            const mediaType = dtype === 2 ? 'Removable' : dtype === 3 ? 'Fixed' : dtype === 4 ? 'Network' : dtype === 5 ? 'Optical' : 'Disk';
+            return {
+                name: vol || id,
+                display: vol ? `${vol} (${id})` : (id.toUpperCase() === 'C:' ? `Local Disk (${id})` : `Drive (${id})`),
+                path: mount, mountpoints: [mount], isMounted: total > 0 || dtype !== 5,
+                detectedOS: id.toUpperCase() === 'C:' ? 'Windows' : null,
+                hideFromUI: false, deviceNode: id, parentDevice: null,
+                smartSupported: false, smartDevice: null, smartProtocol: null,
+                size: fmt(total) || 'Unknown', sizeBytes: total,
+                fsUsed: fmt(used), fsUsedBytes: used, fsAvail: fmt(free), fsAvailBytes: free,
+                fsUsePercent: total > 0 ? `${Math.round((used / total) * 100)}%` : null,
+                fsType: String(d.FileSystem || ''), fsVersion: null,
+                label: vol || null, partitionLabel: null, partitionType: null, partitionTypeName: null,
+                partitionTableType: null, partitionFlags: null, uuid: null, partitionUuid: null,
+                model: null, vendor: null, serial: null,
+                readOnly: dtype === 5, removable, hotplug: removable, rotational: false,
+                mediaType, transport: removable ? 'usb' : dtype === 4 ? 'network' : 'internal',
+                type: 'part', state: 'running',
+            };
+        });
+    } catch { return []; }
+}
+
+async function winSwaps() {
+    try {
+        const script = 'Get-CimInstance Win32_PageFileUsage | Select-Object Name,AllocatedBaseSize,CurrentUsage | ConvertTo-Json -Compress';
+        const { stdout } = await exec('powershell', ['-NoProfile', '-Command', script], { timeout: 5000 });
+        const raw = stdout.trim();
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        return rows.filter((s) => s?.Name).map((s) => {
+            const sizeBytes = (Number(s.AllocatedBaseSize) || 0) * 1024 * 1024;
+            const usedBytes = (Number(s.CurrentUsage) || 0) * 1024 * 1024;
+            const availBytes = Math.max(0, sizeBytes - usedBytes);
+            const pct = sizeBytes > 0 ? Math.min(100, (usedBytes / sizeBytes) * 100) : 0;
+            return {
+                path: String(s.Name).replaceAll('\\', '/'), type: 'file', isFile: true, priority: 0,
+                size: fmt(sizeBytes) || '0B', sizeBytes, used: fmt(usedBytes) || '0B', usedBytes,
+                avail: fmt(availBytes) || '0B', availBytes, usePercent: `${pct.toFixed(0)}%`,
+            };
+        });
+    } catch { return []; }
+}
+
+async function winPlaces(cfg) {
+    const out = {};
+    for (const [key, item] of Object.entries(cfg || {})) {
+        const raw = item?.path?.win32;
+        if (!raw) continue;
+        const target = raw.replaceAll('$HOME', HOME).replaceAll('$USER', USER);
+        const exists = await fs.stat(target).then((s) => s.isDirectory(), () => false);
+        if (exists) out[key] = { icon: item.icon, path: target.replaceAll('\\', '/') };
+    }
+    return out;
+}
+
 app.get('/api/v1/places', async (_req, res) => {
     try {
+        if (WIN) {
+            const [raw, list, swap, adb] = await Promise.all([fs.readFile(CONFIG, 'utf8'), winDrives(), winSwaps(), listAdbDevices()]);
+            return res.json({ places: await winPlaces(JSON.parse(raw)), user: { home: HOME.replaceAll('\\', '/'), name: USER }, drives: list, swaps: swap, mtp: [], adb });
+        }
         if (!LINUX) return res.json({});
         const smart = await smartDevices();
         const [raw, list, swap, mtp, adb] = await Promise.all([fs.readFile(CONFIG, 'utf8'), drives(smart), swaps(), listMtpDevices(), listAdbDevices()]);

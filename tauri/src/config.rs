@@ -113,6 +113,32 @@ fn get_bool(val: Option<&Value>, fallback: bool) -> bool {
     val.and_then(|v| v.as_bool()).unwrap_or(fallback)
 }
 
+fn norm_path_str(raw: &str) -> String {
+    let s = raw.trim().replace('\\', "/");
+    let mut out = String::new();
+    let mut prev = false;
+    for ch in s.chars() {
+        if ch == '/' {
+            if !prev {
+                out.push(ch);
+            }
+            prev = true;
+        } else {
+            out.push(ch);
+            prev = false;
+        }
+    }
+    if out.len() == 2 && out.as_bytes()[0].is_ascii_alphabetic() && out.as_bytes()[1] == b':' {
+        out.push('/');
+        return out;
+    }
+    if out.len() == 3 && out.as_bytes()[0].is_ascii_alphabetic() && &out[1..3] == ":/" {
+        return out;
+    }
+    let trimmed = out.trim_end_matches('/');
+    if trimmed.is_empty() { "/".to_string() } else { trimmed.to_string() }
+}
+
 fn pick_str(val: Option<&Value>, allowed: &[&str], fallback: &str) -> String {
     match val.and_then(|v| v.as_str()) {
         Some(s) if allowed.contains(&s) => s.to_string(),
@@ -177,21 +203,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             let clean_home = if raw_home.is_empty() {
                 String::new()
             } else {
-                let mut out = String::new();
-                let mut prev = false;
-                for ch in raw_home.chars() {
-                    if ch == '/' {
-                        if !prev {
-                            out.push(ch);
-                        }
-                        prev = true;
-                    } else {
-                        out.push(ch);
-                        prev = false;
-                    }
-                }
-                let trimmed = out.trim_end_matches('/');
-                if trimmed.is_empty() { "/".to_string() } else { trimmed.to_string() }
+                norm_path_str(raw_home)
             };
             json!({
                 "defaultHome": clean_home,
@@ -310,8 +322,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                     if raw_p.is_empty() {
                         continue;
                     }
-                    let norm = raw_p.replace("//", "/").trim_end_matches('/').to_string();
-                    let norm = if norm.is_empty() { "/".to_string() } else { norm };
+                    let norm = norm_path_str(raw_p);
                     if !seen_paths.insert(norm.clone()) {
                         continue;
                     }
@@ -369,6 +380,7 @@ fn cache_dirs(state: &AppState) -> Vec<(&'static str, std::path::PathBuf)> {
         ("thumbnails", state.cache_subdir("thumbnails")),
         ("smart", state.cache_subdir("smart")),
         ("mtp", tmp.join("files-mtp_cache")),
+        ("adb", tmp.join("files-adb_cache")),
         ("archives", tmp.join("files-idkMan-someRandomArchiveFile")),
     ]
 }
@@ -421,7 +433,11 @@ fn clear_dir(dir: &Path) -> (u64, u64) {
 fn app_info(state: &AppState) -> Value {
     let host = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_default());
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_default();
     json!({
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,

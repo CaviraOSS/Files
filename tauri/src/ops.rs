@@ -367,7 +367,12 @@ where
             std::os::unix::fs::symlink(target, dst).map_err(|e| e.to_string())?;
             #[cfg(windows)]
             {
-                let _ = target;
+                let res = if target.is_dir() {
+                    std::os::windows::fs::symlink_dir(&target, dst)
+                } else {
+                    std::os::windows::fs::symlink_file(&target, dst)
+                };
+                res.map_err(|e| e.to_string())?;
             }
         } else {
             let mut cur = *bytes;
@@ -841,6 +846,15 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     } else {
                         #[cfg(unix)]
                         std::os::unix::fs::symlink(p, &dst).map_err(|e| e.to_string())?;
+                        #[cfg(windows)]
+                        {
+                            let res = if Path::new(p).is_dir() {
+                                std::os::windows::fs::symlink_dir(p, &dst)
+                            } else {
+                                std::os::windows::fs::symlink_file(p, &dst)
+                            };
+                            res.map_err(|e| e.to_string())?;
+                        }
                         items += 1;
                         report(bytes, items, false);
                     }
@@ -985,6 +999,32 @@ fn desktop_apps(dirs: &[PathBuf], filter_mime: Option<&str>) -> Vec<Value> {
 #[tauri::command]
 pub async fn apps_list() -> Result<Value, String> {
     tokio::task::spawn_blocking(|| {
+        if cfg!(target_os = "windows") {
+            let out = Command::new("powershell")
+                .args(["-NoProfile", "-Command", "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let parsed: Value = serde_json::from_str(text.trim()).unwrap_or(json!([]));
+            let rows = match parsed {
+                Value::Array(a) => a,
+                o @ Value::Object(_) => vec![o],
+                _ => Vec::new(),
+            };
+            let mut apps: Vec<Value> = rows
+                .into_iter()
+                .filter_map(|i| {
+                    let name = i.get("Name").and_then(|v| v.as_str())?;
+                    let id = i.get("AppID").and_then(|v| v.as_str())?;
+                    Some(json!({ "id": id, "name": name, "command": format!("shell:AppsFolder\\{id}") }))
+                })
+                .collect();
+            apps.sort_by(|a, b| {
+                a.get("name").and_then(|v| v.as_str()).unwrap_or("")
+                    .cmp(b.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+            });
+            return Ok(json!({ "apps": apps }));
+        }
         let dirs = vec![
             PathBuf::from("/usr/share/applications"),
             home_dir().join(".local/share/applications"),
@@ -1005,6 +1045,28 @@ pub async fn open_with_list(path: String) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let archive = parse_archive_path(&path);
         let lookup = archive.as_ref().map(|a| a.entry_path.as_str()).unwrap_or(path.as_str());
+        if cfg!(target_os = "windows") {
+            let ext = Path::new(lookup).extension().and_then(|e| e.to_str()).unwrap_or("");
+            let mut apps = Vec::new();
+            if !ext.is_empty() {
+                let assoc = Command::new("cmd").args(["/c", "assoc", &format!(".{ext}")]).output().ok();
+                let prog = assoc
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .and_then(|s| s.split_once('=').map(|(_, p)| p.trim().to_string()))
+                    .unwrap_or_default();
+                if !prog.is_empty() {
+                    let ftype = Command::new("cmd").args(["/c", "ftype", &prog]).output().ok();
+                    let exe = ftype
+                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                        .and_then(|s| s.split_once('=').map(|(_, e)| e.trim().to_string()))
+                        .unwrap_or_default();
+                    if !exe.is_empty() {
+                        apps.push(json!({ "id": prog, "name": prog, "command": exe }));
+                    }
+                }
+            }
+            return Ok(json!({ "apps": apps }));
+        }
         let mime = if archive.is_some() {
             let ext = Path::new(lookup).extension().and_then(|e| e.to_str()).unwrap_or("");
             crate::state::mime_from_ext(ext).to_string()
@@ -1026,7 +1088,11 @@ pub async fn open_with_list(path: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
-const TERMINALS: [(&str, &str); 22] = [
+const TERMINALS: [(&str, &str); 26] = [
+    ("wt", "Windows Terminal"),
+    ("pwsh", "PowerShell"),
+    ("powershell", "Windows PowerShell"),
+    ("cmd", "Command Prompt"),
     ("kitty", "Kitty"),
     ("ghostty", "Ghostty"),
     ("alacritty", "Alacritty"),
@@ -1059,6 +1125,12 @@ fn has_bin(bin: &str) -> bool {
         for p in std::env::split_paths(&paths) {
             if p.join(bin).is_file() {
                 return true;
+            }
+            #[cfg(windows)]
+            for ext in ["exe", "cmd", "bat"] {
+                if p.join(format!("{bin}.{ext}")).is_file() {
+                    return true;
+                }
             }
         }
     }
@@ -1121,8 +1193,30 @@ pub fn list_terminals(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 fn terminal_exec_args(bin: &str, dir: &str, command: &[String]) -> Vec<String> {
-    let name = Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin);
-    let mut args = match name {
+    let name = Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin).to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    let mut args = match stem {
+        "wt" => {
+            let mut v = vec!["-d".into(), dir.into()];
+            v.extend(command.iter().cloned());
+            return v;
+        }
+        "pwsh" | "powershell" => {
+            let mut v = vec!["-NoExit".into(), "-WorkingDirectory".into(), dir.into()];
+            if !command.is_empty() {
+                v.push("-Command".into());
+                v.push(command.join(" "));
+            }
+            return v;
+        }
+        "cmd" => {
+            let mut v = vec!["/K".into(), "cd".into(), "/d".into(), dir.into()];
+            if !command.is_empty() {
+                v.push("&&".into());
+                v.extend(command.iter().cloned());
+            }
+            return v;
+        }
         "kitty" => {
             let mut v = vec!["--directory".into(), dir.into()];
             v.extend(command.iter().cloned());
@@ -1268,8 +1362,12 @@ pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -
     } else if id.ends_with(".desktop") {
         let app_id = id.trim_end_matches(".desktop");
         Command::new("gtk-launch").args([app_id, &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    } else if cfg!(target_os = "windows") && cmd.starts_with("shell:") {
+        Command::new("cmd").args(["/c", "start", "", cmd, &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     } else if let Some((bin, args)) = parts.split_first() {
         Command::new(bin).args(args).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    } else if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/c", "start", "", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     } else {
         Command::new("xdg-open").arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     }
@@ -1296,6 +1394,24 @@ pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option
 pub fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {
     if paths.is_empty() {
         return Err("No paths".to_string());
+    }
+    if cfg!(target_os = "windows") {
+        let list = paths
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $c = New-Object System.Collections.Specialized.StringCollection; @({list}) | ForEach-Object {{ [void]$c.Add($_) }}; [System.Windows.Forms.Clipboard]::SetFileDropList($c)"
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(json!({ "ok": true }));
     }
     let uris = paths
         .iter()
