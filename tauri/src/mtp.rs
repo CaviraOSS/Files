@@ -675,7 +675,13 @@ pub fn trash_mtp_device(raw: &str) -> Result<(), String> {
         mkdir_mtp(&format!("/mtp/{}/{}", dev.id, stor.name), ".Trash")?;
     }
     let base = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");
-    let dst_name = unique_mtp_name(&trash_root, base, stat_mtp(raw)?.map(|s| s.is_dir).unwrap_or(false))?;
+    let expiry = (crate::state::now_ms() / 1000) + 30 * 86400;
+    let trashed_base = if base.starts_with(".trashed-") {
+        base.to_string()
+    } else {
+        format!(".trashed-{expiry}-{base}")
+    };
+    let dst_name = unique_mtp_name(&trash_root, &trashed_base, stat_mtp(raw)?.map(|s| s.is_dir).unwrap_or(false))?;
     let dst = format!("{trash_root}/{dst_name}");
     fn move_rec(src: &str, dst: &str) -> Result<(), String> {
         let st = stat_mtp(src)?.ok_or_else(|| format!("ENOENT: {src}"))?;

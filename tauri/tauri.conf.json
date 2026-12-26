@@ -9,7 +9,7 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "enableGTKAppId": true,
+    "enableGTKAppId": false,
     "windows": [
       {
         "label": "main",

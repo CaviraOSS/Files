@@ -396,12 +396,15 @@ export async function trashAdbDevice(raw) {
 	const base = path.basename(rel);
 	const trashDir = `${storage.remote.replace(/\/+$/, '')}/.trash-storage`;
 	const infoDir = `${trashDir}/.info`;
-	let name = base;
+	const expiry = Math.floor(Date.now() / 1000) + 30 * 86400;
+	let name = base.startsWith('.trashed-') ? base : `.trashed-${expiry}-${base}`;
 	const check = await shell(dev.serial, `test -e ${quote(`${trashDir}/${name}`)} && echo EXISTS`).catch(() => '');
-	if (check.includes('EXISTS')) name = `${Date.now()}_${base}`;
+	if (check.includes('EXISTS')) name = `.trashed-${expiry + (Date.now() % 1000)}-${base}`;
+	const dstRem = `${trashDir}/${name}`;
 	const date = new Date().toISOString().slice(0, 19);
-	const meta = `[Trash Info]\nPath=${raw}\nDeletionDate=${date}\n`;
-	await shell(dev.serial, `mkdir -p ${quote(trashDir)} ${quote(infoDir)} && mv ${quote(oldRem)} ${quote(`${trashDir}/${name}`)} && printf '%s' ${quote(meta)} > ${quote(`${infoDir}/${name}.trashinfo`)}`);
+	const devicePath = rel.replace(/^\/+/, '');
+	const meta = `[Trash Info]\nPath=${devicePath}\nDeletionDate=${date}\n`;
+	await shell(dev.serial, `mkdir -p ${quote(trashDir)} ${quote(infoDir)} && mv ${quote(oldRem)} ${quote(dstRem)} && printf '%s' ${quote(meta)} > ${quote(`${infoDir}/${name}.trashinfo`)} && am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d ${quote(`file://${dstRem}`)} >/dev/null 2>&1 || true`);
 }
 
 export async function readAdbTrashInfo(raw) {
@@ -420,7 +423,10 @@ export async function readAdbTrashInfo(raw) {
 	const origMatch = rawInfo.match(/^Path=(.+)$/m);
 	if (!origMatch) return null;
 	const dateMatch = rawInfo.match(/^DeletionDate=(.+)$/m);
-	const baseOrig = origMatch[1].trim();
+	const baseRaw = origMatch[1].trim();
+	const baseOrig = baseRaw.startsWith('/adb/')
+		? baseRaw
+		: `${storage.path}/${baseRaw.replace(new RegExp(`^${storage.remote.replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '').replace(/^\/+/, '')}`;
 	const originalPath = nested ? `${baseOrig.replace(/\/+$/, '')}/${nested}` : baseOrig;
 	return {
 		source: 'adb',

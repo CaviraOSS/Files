@@ -2,6 +2,7 @@ mod adb;
 mod archive;
 mod config;
 mod files;
+mod indexer;
 mod mtp;
 mod ops;
 mod packages;
@@ -271,6 +272,7 @@ pub fn run() {
             files::files_git,
             files::files_watch_start,
             files::files_watch_stop,
+            files::audio_meta,
             files::video_preview_frames,
             ops::fs_operations_get,
             ops::fs_operations_post,
@@ -292,6 +294,10 @@ pub fn run() {
             updater::restart_app,
             updater::updater_fetch,
             updater::install_update,
+            indexer::indexer_status,
+            indexer::indexer_start,
+            indexer::indexer_control,
+            indexer::indexer_tune,
             ops::clipboard_copy,
             ops::upload_file,
             stats::stats_get,

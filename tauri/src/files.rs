@@ -1108,6 +1108,101 @@ pub fn files_watch_start(
 }
 
 #[tauri::command]
+pub async fn audio_meta(path: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        let local = if is_mtp_path(&path) {
+            fetch_mtp_file(&path, None, |_, _| {})?
+        } else if is_adb_path(&path) {
+            fetch_adb_file(&path, None, |_, _| {})?
+        } else {
+            PathBuf::from(&path)
+        };
+        if !local.is_file() {
+            return Ok(json!({}));
+        }
+        let out = Command::new("ffprobe")
+            .args([
+                "-v", "error",
+                "-print_format", "json",
+                "-show_format",
+                "-show_streams",
+            ])
+            .arg(&local)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(json!({}));
+        }
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!({}));
+        let format = parsed.get("format");
+        let stream = parsed
+            .get("streams")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().find(|s| s.get("codec_type").and_then(|c| c.as_str()) == Some("audio")));
+        let mut tags = Map::new();
+        for src in [stream.and_then(|s| s.get("tags")), format.and_then(|f| f.get("tags"))] {
+            if let Some(obj) = src.and_then(|v| v.as_object()) {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        let clean = s.trim();
+                        if !clean.is_empty() {
+                            tags.entry(k.to_ascii_lowercase()).or_insert_with(|| json!(clean));
+                        }
+                    }
+                }
+            }
+        }
+        let tag = |keys: &[&str]| -> Option<String> {
+            for k in keys {
+                if let Some(s) = tags.get(*k).and_then(|v| v.as_str()) {
+                    return Some(s.to_string());
+                }
+            }
+            None
+        };
+        let duration = format
+            .and_then(|f| f.get("duration"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| stream.and_then(|s| s.get("duration")).and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()));
+        let bitrate = format
+            .and_then(|f| f.get("bit_rate"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| stream.and_then(|s| s.get("bit_rate")).and_then(|v| v.as_str()).and_then(|s| s.parse::<u64>().ok()));
+        let sample_rate = stream
+            .and_then(|s| s.get("sample_rate"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok());
+        let channels = stream.and_then(|s| s.get("channels")).and_then(|v| v.as_u64());
+        let channel_layout = stream.and_then(|s| s.get("channel_layout")).and_then(|v| v.as_str()).map(String::from);
+        let codec = stream.and_then(|s| s.get("codec_long_name").or_else(|| s.get("codec_name"))).and_then(|v| v.as_str()).map(String::from);
+        let format_name = format.and_then(|f| f.get("format_long_name").or_else(|| f.get("format_name"))).and_then(|v| v.as_str()).map(String::from);
+        Ok(json!({
+            "title": tag(&["title"]),
+            "artist": tag(&["artist"]),
+            "album": tag(&["album"]),
+            "albumArtist": tag(&["album_artist", "albumartist"]),
+            "track": tag(&["track", "tracknumber"]),
+            "disc": tag(&["disc", "discnumber"]),
+            "year": tag(&["date", "year", "tyer", "tdrc"]),
+            "genre": tag(&["genre"]),
+            "composer": tag(&["composer"]),
+            "comment": tag(&["comment", "description"]),
+            "duration": duration,
+            "bitrate": bitrate,
+            "sampleRate": sample_rate,
+            "channels": channels,
+            "channelLayout": channel_layout,
+            "codec": codec,
+            "format": format_name,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
     if let Ok(mut map) = state.watchers.lock() {
         if let Some((_, stop)) = map.remove(&id) {

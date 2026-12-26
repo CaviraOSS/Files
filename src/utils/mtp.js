@@ -507,7 +507,10 @@ export async function trashMtpDevice(mtpPath) {
 	const trashRoot = `${storage.path}/.Trash`;
 	if (!(await statMtp(trashRoot))) await mkdirMtp(storage.path, '.Trash');
 	const st = await statMtp(clean);
-	const dstName = await uniqueMtpName(trashRoot, path.basename(clean), Boolean(st?.isDirectory));
+	const base = path.basename(clean);
+	const expiry = Math.floor(Date.now() / 1000) + 30 * 86400;
+	const trashedBase = base.startsWith('.trashed-') ? base : `.trashed-${expiry}-${base}`;
+	const dstName = await uniqueMtpName(trashRoot, trashedBase, Boolean(st?.isDirectory));
 	const dst = `${trashRoot}/${dstName}`;
 	const moveRec = async (src, target) => {
 		const info = await statMtp(src);

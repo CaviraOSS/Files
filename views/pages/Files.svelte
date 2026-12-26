@@ -60,8 +60,53 @@
 	};
 	const inTrash = $derived(/(?:^|\/)(?:Trash\/files|\.Trash(?:-\d+)?\/files|\.trash-storage)(?:\/|$)/.test(normalizeDirPath(directory)));
 	const atTrashRoot = $derived(/(?:^|\/)(?:Trash\/files|\.Trash(?:-\d+)?\/files|\.trash-storage)$/.test(normalizeDirPath(directory)));
-	const trashSig = $derived(inTrash && !isLoading ? `${normalizeDirPath(directory)}|${allItems.length}|${stats.totalSize}` : "");
+	const trashSig = $derived(inTrash && !isLoading ? `${normalizeDirPath(directory)}|${files.length}` : "");
+	let lastTrashSig = "";
 	let trashStats = $state(null);
+	let trashFilter = $state("all");
+	let trashSources = $state([]);
+	let extraTrashItems = $state([]);
+
+	const visibleTrashSources = $derived.by(() => {
+		const map = new Map();
+		if (atTrashRoot) {
+			map.set("local", { id: "local", label: "This device", path: normalizeDirPath(directory) });
+			for (const src of trashSources) map.set(src.id, src);
+		}
+		return [...map.values()];
+	});
+
+	async function loadExtraTrashSources() {
+		if (!atTrashRoot) {
+			trashSources = [];
+			extraTrashItems = [];
+			return;
+		}
+		const foundSources = [];
+		const foundItems = [];
+		const pushSource = async (id, label, trashPath) => {
+			try {
+				const list = await apiFetchFiles(trashPath);
+				if (!Array.isArray(list)) return;
+				foundSources.push({ id, label, path: trashPath });
+				for (const row of list) {
+					if (row.name === ".info") continue;
+					foundItems.push({ ...row, trashSourceId: id, trashSourceLabel: label });
+				}
+			} catch {}
+		};
+		const tasks = [];
+		for (const d of mtpDevices || []) {
+			if (d.protocol === "adb" && d.serial) {
+				tasks.push(pushSource(`adb:${d.serial}`, `${d.name || d.model || d.serial} (ADB)`, `/adb/${d.serial}/Internal storage/.trash-storage`));
+			} else if (d.id) {
+				tasks.push(pushSource(`mtp:${d.id}`, `${d.name || d.model || d.id} (MTP)`, `/mtp/${d.id}/Internal shared storage/.Trash`));
+			}
+		}
+		await Promise.allSettled(tasks);
+		trashSources = foundSources;
+		extraTrashItems = foundItems;
+	}
 	let lastSummarySig = "";
 	const summaryCache = new Map();
 	let viewMode = $state("grid");
@@ -368,17 +413,22 @@
 	$effect(() => {
 		const sig = trashSig;
 		if (!inTrash) {
+			lastTrashSig = "";
 			trashStats = null;
 			return;
 		}
-		if (!sig) return;
+		if (!sig || sig === lastTrashSig) return;
+		lastTrashSig = sig;
 		const dir = normalizeDirPath(directory);
-		if (allItems.length === 0) {
+		if (atTrashRoot) loadExtraTrashSources();
+		if (files.length === 0) {
 			trashStats = { loading: false, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
 			return;
 		}
 		const id = `trash-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-		trashStats = { loading: true, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
+		trashStats = trashStats
+			? { ...trashStats, loading: true }
+			: { loading: true, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
 		let active = true;
 		const stop = apiDirSizeStart(id, dir, (ev) => {
 			if (!active) return;
@@ -1238,6 +1288,35 @@
 				</Button>
 			{/if}
 		</div>
+		{#if atTrashRoot && visibleTrashSources.length > 0}
+			<div class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-zinc-950/50 overflow-x-auto scrollbar-none text-xs">
+				<span class="text-zinc-500 shrink-0 mr-1">Devices</span>
+				<Button
+					variant="pill"
+					size="xs"
+					active={trashFilter === "all"}
+					onclick={() => (trashFilter = "all")}
+					class="shrink-0">
+					All ({files.length + extraTrashItems.length})
+				</Button>
+				{#each visibleTrashSources as src (src.id)}
+					{@const srcCount = src.id === "local" ? files.length : extraTrashItems.filter((i) => i.trashSourceId === src.id).length}
+					<Button
+						variant="pill"
+						size="xs"
+						active={trashFilter === src.id}
+						onclick={() => {
+							trashFilter = src.id;
+							if (src.path && normalizeDirPath(src.path) !== normalizeDirPath(directory)) {
+								directory = src.path;
+							}
+						}}
+						class="shrink-0">
+						{src.label} ({srcCount})
+					</Button>
+				{/each}
+			</div>
+		{/if}
 	{/if}
 
 	<div class="grow flex gap-2 min-h-0 overflow-hidden">

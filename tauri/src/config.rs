@@ -63,7 +63,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5 },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -217,6 +217,10 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "updateChannel": get_s("updateChannel").and_then(|v| v.as_str()).filter(|s| UPDATE_CHANNELS.contains(s)).unwrap_or("releases"),
                 "checkUpdatesOnBoot": get_bool(get_s("checkUpdatesOnBoot"), fb_b("checkUpdatesOnBoot")),
                 "autoUpdate": get_bool(get_s("autoUpdate"), fb_b("autoUpdate")),
+                "indexEnabled": get_bool(get_s("indexEnabled"), fb_b("indexEnabled")),
+                "indexBackground": get_bool(get_s("indexBackground"), fb_b("indexBackground")),
+                "indexThreads": clamp_f64(get_s("indexThreads"), 1.0, 16.0, 2.0, 0) as i64,
+                "indexDelayMs": clamp_f64(get_s("indexDelayMs"), 0.0, 200.0, 5.0, 0) as i64,
                 "preferredTerminal": get_s("preferredTerminal")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().chars().take(64).collect::<String>())

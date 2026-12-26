@@ -737,25 +737,32 @@ pub fn trash_adb_device(raw: &str) -> Result<(), String> {
     let base = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");
     let trash_dir = format!("{}/.trash-storage", stor.remote.trim_end_matches('/'));
     let info_dir = format!("{trash_dir}/.info");
-    let mut name = base.to_string();
+    let expiry = (crate::state::now_ms() / 1000) + 30 * 86400;
+    let mut name = if base.starts_with(".trashed-") {
+        base.to_string()
+    } else {
+        format!(".trashed-{expiry}-{base}")
+    };
     let check = adb_shell(&dev.serial, &format!("test -e {} && echo EXISTS", sh_quote(&format!("{trash_dir}/{name}")))).unwrap_or_default();
     if check.contains("EXISTS") {
-        name = format!("{}_{base}", crate::state::now_ms());
+        name = format!(".trashed-{}-{base}", expiry + (crate::state::now_ms() % 1000));
     }
     let dst_rem = format!("{trash_dir}/{name}");
     let info_rem = format!("{info_dir}/{name}.trashinfo");
     let date = crate::state::system_time_iso(std::time::SystemTime::now()).chars().take(19).collect::<String>();
-    let meta = format!("[Trash Info]\nPath={raw}\nDeletionDate={date}\n");
+    let device_path = rel.trim_start_matches('/');
+    let meta = format!("[Trash Info]\nPath={device_path}\nDeletionDate={date}\n");
     adb_shell(
         &dev.serial,
         &format!(
-            "mkdir -p {} {} && mv {} {} && printf '%s' {} > {}",
+            "mkdir -p {} {} && mv {} {} && printf '%s' {} > {} && am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d {} >/dev/null 2>&1 || true",
             sh_quote(&trash_dir),
             sh_quote(&info_dir),
             sh_quote(&old_rem),
             sh_quote(&dst_rem),
             sh_quote(&meta),
             sh_quote(&info_rem),
+            sh_quote(&format!("file://{dst_rem}")),
         ),
     )?;
     Ok(())
@@ -785,7 +792,15 @@ pub fn read_adb_trash_info(raw: &str) -> Option<Value> {
             del_date = Some(v.trim().to_string());
         }
     }
-    let base_orig = orig?;
+    let base_raw = orig?;
+    let base_orig = if base_raw.starts_with("/adb/") {
+        base_raw
+    } else {
+        let trimmed = base_raw
+            .strip_prefix(&format!("{}/", stor.remote.trim_end_matches('/')))
+            .unwrap_or(base_raw.trim_start_matches('/'));
+        format!("/adb/{}/{}/{}", dev.serial, stor.name, trimmed)
+    };
     let original_path = if nested.is_empty() {
         base_orig
     } else {

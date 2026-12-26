@@ -8,6 +8,7 @@
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
 	import { updater } from "#lib/utils/updater.svelte.js";
 	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, apiListPackages, apiInstallPackage, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
+	import { isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -37,6 +38,43 @@
 		{ value: "commits", label: "Commits" },
 	];
 	const showUpdatesSection = $derived(hit("updates", "updates version release commit channel check refresh auto update github actions artifact"));
+	const showIndexingSection = $derived(hit("indexing", "index indexing analytics background silent cores threads cpu throttle pause cancel"));
+	let indexState = $state({ status: "idle", files: 0, dirs: 0, bytes: 0, errors: 0, indexExists: false, indexSizeBytes: 0, lastIndexedAt: 0, cores: 4, error: "" });
+	let indexLoaded = $state(false);
+
+	async function loadIndexStatus() {
+		if (!isTauri) { indexLoaded = true; return; }
+		try {
+			const res = await tauriInvoke("indexer_status");
+			if (res && typeof res === "object") indexState = { ...indexState, ...res };
+		} catch {}
+		finally { indexLoaded = true; }
+	}
+
+	async function startIndexer() {
+		if (!isTauri) return;
+		errorMsg = null;
+		try {
+			const res = await tauriInvoke("indexer_start", {
+				root: null,
+				threads: appConfig.values.general.indexThreads ?? 2,
+				delayMs: appConfig.values.general.indexDelayMs ?? 5,
+			});
+			if (res && typeof res === "object") indexState = { ...indexState, ...res };
+		} catch (err) {
+			notifyError(err, "Failed to start indexer");
+		}
+	}
+
+	async function controlIndexer(action) {
+		if (!isTauri) return;
+		try {
+			const res = await tauriInvoke("indexer_control", { action });
+			if (res?.status) indexState = { ...indexState, status: res.status };
+		} catch (err) {
+			notifyError(err, `Failed to ${action} indexer`);
+		}
+	}
 	let busyCache = $state(null);
 	let copiedKey = $state(null);
 
@@ -74,6 +112,7 @@
 			items: [
 				{ id: "associations", label: "Default apps", icon: "puzzle" },
 				{ id: "plugins", label: "Plugins", icon: "download" },
+				{ id: "indexing", label: "Indexing", icon: "search" },
 				{ id: "updates", label: "Updates", icon: "rotate" },
 				{ id: "storage", label: "Storage & cache", icon: "sdcard" },
 				{ id: "about", label: "About", icon: "info" },
@@ -90,6 +129,7 @@
 		general: { title: "General", desc: "Startup folder and confirmation prompts." },
 		associations: { title: "Default apps", desc: "Manage default applications for file extensions." },
 		plugins: { title: "Plugins", desc: "Optional system packages for drives, media previews, archives, and mobile devices." },
+		indexing: { title: "Indexing", desc: "Control the background file indexer that powers storage analytics." },
 		updates: { title: "Updates", desc: "Choose between stable releases and latest commits, check manually, and confirm before installing." },
 		storage: { title: "Storage & cache", desc: "Inspect and clear cached thumbnails, diagnostics, and temporary files." },
 		about: { title: "About", desc: "Runtime environment, locations, and reset options." },
@@ -327,6 +367,7 @@
 			Number(hasGeneralMatches) +
 			associationEntries.length +
 			filteredPlugins.length +
+			Number(showIndexingSection) +
 			Number(showUpdatesSection) +
 			Number(hasStorageMatches) +
 			Number(hasAboutMatches)
@@ -551,6 +592,35 @@
 
 	$effect(() => {
 		if ((activeSection === "plugins" || isSearching) && !packagesLoaded) loadPackages();
+	});
+
+	$effect(() => {
+		if ((activeSection === "indexing" || isSearching) && !indexLoaded) loadIndexStatus();
+	});
+
+	$effect(() => {
+		if (!isTauri || activeSection !== "indexing") return;
+		let unlisten = null;
+		let active = true;
+		const timer = setInterval(() => {
+			if (!active) return;
+			if (["preparing", "running", "paused", "cancelling"].includes(indexState.status)) {
+				loadIndexStatus();
+			}
+		}, 400);
+		tauriListen("indexer:progress", (ev) => {
+			if (!active || !ev?.payload) return;
+			indexState = { ...indexState, ...ev.payload };
+			if (["completed", "cancelled", "failed"].includes(ev.payload.status)) loadIndexStatus();
+		}).then((fn) => {
+			if (active) unlisten = fn;
+			else fn();
+		});
+		return () => {
+			active = false;
+			clearInterval(timer);
+			unlisten?.();
+		};
 	});
 
 	$effect(() => {
@@ -1561,6 +1631,109 @@
 								{/each}
 							</div>
 						{/if}
+					</div>
+				{/if}
+
+				{#if activeSection === "indexing" || (isSearching && showIndexingSection)}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">Indexing</span>{/if}
+						<div class="flex flex-col gap-1">
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Enable file indexing</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Builds the metadata index used by Analytics. Turning this off disables analytics reports.</div>
+								</div>
+								<Switch bind:checked={() => appConfig.values.general.indexEnabled ?? true, (v) => setGeneral({ indexEnabled: v }, { debounce: 0 })} />
+							</div>
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Silent background indexing</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Periodically refresh the index quietly in the background using throttled workers.</div>
+								</div>
+								<Switch bind:checked={() => appConfig.values.general.indexBackground ?? false, (v) => setGeneral({ indexBackground: v }, { debounce: 0 })} />
+							</div>
+							<div class={colRowCls}>
+								<div class="flex items-center justify-between gap-3">
+									<div>
+										<div class="text-sm text-zinc-200">Worker threads</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Higher values finish faster but use more CPU cores.</div>
+									</div>
+									<span class="text-xs text-zinc-300 tabular-nums">{appConfig.values.general.indexThreads ?? 2} / {indexState.cores || 4}</span>
+								</div>
+								<Slider
+									min={1}
+									max={Math.max(1, indexState.cores || 4)}
+									step={1}
+									defaultValue={2}
+									bind:value={() => appConfig.values.general.indexThreads ?? 2, (v) => {
+										setGeneral({ indexThreads: v }, { debounce: 100 });
+										if (isTauri && ["running", "paused"].includes(indexState.status)) {
+											tauriInvoke("indexer_tune", { threads: v, delayMs: null }).catch(() => {});
+										}
+									}} />
+							</div>
+							<div class={colRowCls}>
+								<div class="flex items-center justify-between gap-3">
+									<div>
+										<div class="text-sm text-zinc-200">I/O throttle delay</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Pause between directories to reduce disk bandwidth pressure (0 ms = maximum speed).</div>
+									</div>
+									<span class="text-xs text-zinc-300 tabular-nums">{appConfig.values.general.indexDelayMs ?? 5} ms</span>
+								</div>
+								<Slider
+									min={0}
+									max={100}
+									step={1}
+									defaultValue={5}
+									bind:value={() => appConfig.values.general.indexDelayMs ?? 5, (v) => {
+										setGeneral({ indexDelayMs: v }, { debounce: 100 });
+										if (isTauri && ["running", "paused"].includes(indexState.status)) {
+											tauriInvoke("indexer_tune", { threads: null, delayMs: v }).catch(() => {});
+										}
+									}} />
+							</div>
+						</div>
+
+						<div class="rounded-2xl bg-white/3 px-4 py-4 flex flex-col gap-3">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="min-w-0">
+									<div class="flex items-center gap-2">
+										<span class="text-sm font-medium text-zinc-100 capitalize">{indexState.status}</span>
+										{#if indexState.indexExists}
+											<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-300 tabular-nums">{formatBytes(indexState.indexSizeBytes)}</span>
+										{/if}
+									</div>
+									<div class="text-xs text-zinc-400 mt-1 tabular-nums">
+										{(indexState.files || 0).toLocaleString()} files · {(indexState.dirs || 0).toLocaleString()} folders{#if indexState.reusedDirs} ({indexState.reusedDirs.toLocaleString()} unchanged){/if} · {formatBytes(indexState.bytes || 0)}
+										{#if indexState.lastIndexedAt}
+											· Updated {new Date(indexState.lastIndexedAt).toLocaleString()}
+										{/if}
+									</div>
+								</div>
+								<div class="flex items-center gap-2 shrink-0">
+									{#if indexState.status === "running"}
+										<Button variant="default" size="sm" onclick={() => controlIndexer("pause")}>Pause</Button>
+										<Button variant="danger" size="sm" class="rounded-full" onclick={() => controlIndexer("cancel")}>Cancel</Button>
+									{:else if indexState.status === "paused"}
+										<Button variant="pill-primary" size="sm" onclick={() => controlIndexer("resume")} class="bg-white/10 hover:bg-white/15">Resume</Button>
+										<Button variant="danger" size="sm" class="rounded-full" onclick={() => controlIndexer("cancel")}>Cancel</Button>
+									{:else}
+										<Button
+											variant="pill-primary"
+											size="sm"
+											disabled={!isTauri || !(appConfig.values.general.indexEnabled ?? true)}
+											onclick={startIndexer}
+											class="bg-white/10 hover:bg-white/15">
+											{@html icons.get("play", "size-3.5")}
+											<span>Index now</span>
+										</Button>
+									{/if}
+								</div>
+							</div>
+							{#if indexState.error}
+								<div class="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/15 text-xs text-red-300 break-words">{indexState.error}</div>
+							{/if}
+						</div>
 					</div>
 				{/if}
 

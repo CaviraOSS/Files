@@ -111,6 +111,7 @@
 
 	let availableApps = $state([]);
 	let info = $state(null);
+	let audioMeta = $state(null);
 	let loadingInfo = $state(false);
 	let dirStats = $state(null);
 	let calcStatus = $state("idle");
@@ -118,6 +119,27 @@
 	let stopDirSize = null;
 	let prevValidStats = null;
 	let copiedField = $state(null);
+
+	$effect(() => {
+		const target = item;
+		const dir = directory;
+		if (!target || target.isDirectory || !isAudioFile(target) || !isTauri) {
+			audioMeta = null;
+			return;
+		}
+		let active = true;
+		const full = getItemFullPath(target, dir);
+		tauriInvoke("audio_meta", { path: full })
+			.then((res) => {
+				if (active) audioMeta = res && typeof res === "object" ? res : null;
+			})
+			.catch(() => {
+				if (active) audioMeta = null;
+			});
+		return () => {
+			active = false;
+		};
+	});
 
 	const itemKey = $derived(item ? getItemFullPath(item, directory) : "");
 	const ext = $derived(item && !item.isDirectory ? getFileExtension(item) : "");
@@ -515,22 +537,7 @@
 			{:else if !item.isDirectory && isAudioFile(item)}
 				{#if !audioCoverError}
 					<img src={getAudioCoverUrl(item, directory)} alt={item.name} onerror={() => (audioCoverError = true)} class="w-full max-h-52 object-cover rounded-lg" />
-				{:else if !item.isDirectory && isApkFile(item)}
-				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
-					{#if !apkIconLoaded}
-						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
-					{/if}
-					{#if showApkIcons && !apkIconError}
-						<img
-							src={getThumbnailUrl(item, directory)}
-							alt={item.name}
-							onload={() => (apkIconLoaded = true)}
-							onerror={() => (apkIconError = true)}
-							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
-					{/if}
-					<span class="text-xs">{getFileType(item)}</span>
-				</div>
-			{:else}
+				{:else}
 					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
 				{/if}
 				<audio
@@ -596,22 +603,7 @@
 							<span class="text-zinc-200 tabular-nums text-right">{formatSize(info.diskSize)}</span>
 						{/if}
 					</div>
-				{:else if !item.isDirectory && isApkFile(item)}
-				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
-					{#if !apkIconLoaded}
-						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
-					{/if}
-					{#if showApkIcons && !apkIconError}
-						<img
-							src={getThumbnailUrl(item, directory)}
-							alt={item.name}
-							onload={() => (apkIconLoaded = true)}
-							onerror={() => (apkIconError = true)}
-							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
-					{/if}
-					<span class="text-xs">{getFileType(item)}</span>
-				</div>
-			{:else}
+				{:else}
 					<div class="flex flex-col gap-2 bg-white/5 p-2.5 rounded-xl">
 						<div class="flex items-center justify-between gap-2">
 							<span class="text-zinc-400 font-medium">Directory size</span>
@@ -778,6 +770,38 @@
 						</div>
 					{/if}
 				</div>
+			{/if}
+
+			{#if !item.isDirectory && isAudioFile(item) && audioMeta}
+				{@const audioRows = [
+					["Title", audioMeta.title],
+					["Artist", audioMeta.artist],
+					["Album", audioMeta.album],
+					["Album artist", audioMeta.albumArtist],
+					["Track", audioMeta.track],
+					["Disc", audioMeta.disc],
+					["Year", audioMeta.year],
+					["Genre", audioMeta.genre],
+					["Composer", audioMeta.composer],
+					["Comment", audioMeta.comment],
+					["Duration", audioMeta.duration ? formatDuration(audioMeta.duration) : null],
+					["Codec", audioMeta.codec],
+					["Bitrate", audioMeta.bitrate ? `${Math.round(audioMeta.bitrate / 1000)} kbps` : null],
+					["Sample rate", audioMeta.sampleRate ? `${audioMeta.sampleRate.toLocaleString()} Hz` : null],
+					["Channels", audioMeta.channels ? `${audioMeta.channels}${audioMeta.channelLayout ? ` (${audioMeta.channelLayout})` : ""}` : null],
+					["Container", audioMeta.format],
+				].filter(([, v]) => v)}
+				{#if audioRows.length > 0}
+					<div class="flex flex-col gap-3 border-t border-white/10 pt-4 text-xs">
+						<span class="font-medium uppercase tracking-wider text-zinc-400">Audio Details</span>
+						<div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 items-start">
+							{#each audioRows as [label, val] (label)}
+								<span class="text-zinc-500">{label}</span>
+								<span class="text-zinc-200 text-right break-words select-text">{val}</span>
+							{/each}
+						</div>
+					</div>
+				{/if}
 			{/if}
 
 			{#if !item.isDirectory && isSupportedImage(item)}

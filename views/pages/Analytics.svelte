@@ -9,6 +9,9 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
+	import { appConfig } from "#lib/utils/config.svelte.js";
+
+	const indexingEnabled = $derived(appConfig.values.general?.indexEnabled ?? true);
 
 	let stats = $state({
 		disk: {
@@ -263,6 +266,18 @@
 </script>
 
 <main class="grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
+	{#if !indexingEnabled}
+		<div class="shrink-0 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/15 flex items-center justify-between gap-3 text-xs">
+			<div class="flex items-center gap-2.5 min-w-0">
+				<span class="text-amber-400 shrink-0">{@html icons.get("caution", "size-4")}</span>
+				<div class="min-w-0">
+					<span class="font-medium text-amber-100">File indexing is turned off.</span>
+					<span class="text-amber-100/70 ml-1">Enable indexing in Settings → Indexing to keep storage analytics up to date.</span>
+				</div>
+			</div>
+			<Button variant="pill" size="xs" onclick={() => tabManager.openSidebarItem({}, { mode: "settings" })} class="shrink-0 border border-white/10">Open Settings</Button>
+		</div>
+	{/if}
 	<PageHeader class="p-3 px-4" title="Storage Overview" badge="/home" error={statsError ? `Storage stats unavailable: ${statsError}` : errorMsg}>
 		<div class="flex items-center gap-3">
 			<div class="text-xs text-zinc-400 tabular-nums">
