@@ -1,5 +1,5 @@
 <script>
-	import { tick } from "svelte";
+	import { tick, untrack } from "svelte";
 	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import ContextMenu from "#lib/includes/ClickMenu.svelte";
 	import Checkbox from "#lib/components/Checkbox.svelte";
@@ -13,6 +13,7 @@
 	import ExplorerViewport from "./Files/Viewport.svelte";
 	import DetailsSidebar from "./Files/Details.svelte";
 	import QuickshareModal from "#lib/includes/Quickshare.svelte";
+	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import icons from "#lib/icons";
@@ -138,6 +139,36 @@
 	let history = $state(["/"]);
 	let historyIndex = $state(0);
 	let isHistoryNav = false;
+
+	let lastUiTabId = null;
+
+	$effect(() => {
+		const id = tabManager.currentTabId;
+		if (tabManager.currentMode !== "files" || id === lastUiTabId) return;
+		lastUiTabId = id;
+		untrack(() => {
+			const ui = tabManager.getUi(id);
+			if (typeof ui.showDetails === "boolean") showDetails = ui.showDetails;
+			if (Array.isArray(ui.selectedKeys)) selectedKeys = new Set(ui.selectedKeys);
+			else selectedKeys = new Set();
+			focusedKey = ui.focusedKey ?? null;
+			if (typeof ui.searchQuery === "string") searchQuery = ui.searchQuery;
+			if (typeof ui.showSearch === "boolean") showSearch = ui.showSearch;
+		});
+	});
+
+	$effect(() => {
+		const id = tabManager.currentTabId;
+		const patch = {
+			showDetails,
+			focusedKey,
+			selectedKeys: [...selectedKeys].slice(0, 200),
+			searchQuery,
+			showSearch,
+		};
+		if (tabManager.currentMode !== "files" || id !== lastUiTabId) return;
+		untrack(() => tabManager.patchUi(patch, id));
+	});
 
 	let selectedKeys = $state(new Set());
 	let focusedKey = $state(null);

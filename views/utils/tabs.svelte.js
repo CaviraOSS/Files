@@ -9,7 +9,7 @@ const MODE_TITLES = {
 };
 
 class TabManager {
-	tabs = $state([{ id: 1, path: "/", filePath: null, mode: "files" }]);
+	tabs = $state([{ id: 1, path: "/", filePath: null, mode: "files", ui: {} }]);
 	currentTabId = $state(1);
 	tabsLoaded = $state(false);
 	hasStoredTabs = false;
@@ -44,11 +44,12 @@ class TabManager {
 			if (raw) {
 				const parsed = JSON.parse(raw);
 				if (Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-					this.tabs = parsed.tabs.map(({ id, path, filePath, mode }) => ({
+					this.tabs = parsed.tabs.map(({ id, path, filePath, mode, ui }) => ({
 						id,
 						path,
 						filePath: filePath || null,
 						mode: mode || "files",
+						ui: ui && typeof ui === "object" ? ui : {},
 					}));
 					this.currentTabId = parsed.tabs.some((t) => t.id === parsed.currentTabId)
 						? parsed.currentTabId
@@ -93,9 +94,20 @@ class TabManager {
 		this.currentTabId = id;
 	}
 
+	patchUi(patch, tabId = null) {
+		const target = tabId != null ? this.tabs.find((t) => t.id === tabId) : this.activeTab;
+		if (!target) return;
+		target.ui = { ...(target.ui || {}), ...patch };
+	}
+
+	getUi(tabId = null) {
+		const target = tabId != null ? this.tabs.find((t) => t.id === tabId) : this.activeTab;
+		return target?.ui || {};
+	}
+
 	addTab(defaultPath = "/") {
 		const newId = this.getNextId();
-		this.tabs.push({ id: newId, path: defaultPath, filePath: null, mode: "files" });
+		this.tabs.push({ id: newId, path: defaultPath, filePath: null, mode: "files", ui: {} });
 		this.currentTabId = newId;
 	}
 

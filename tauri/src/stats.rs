@@ -259,35 +259,193 @@ fn disk_space(mount: &str) -> (u64, u64, u64) {
     (total, avail, avail)
 }
 
-#[tauri::command]
-pub fn manage_categories(state: State<'_, AppState>) -> Result<Value, String> {
-    let cache = state.cache_subdir("meta").join("manage_cache.json");
-    if let Ok(raw) = fs::read_to_string(&cache) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(cats) = val.get("categories") {
-                return Ok(json!({ "categories": cats }));
+fn build_manage_cache(st: &AppState) -> Result<Value, String> {
+    let meta_dir = st.cache_subdir("meta");
+    let entries_ndjson = meta_dir.join("home_entries.ndjson");
+    let cache = meta_dir.join("manage_cache.json");
+    if !entries_ndjson.is_file() {
+        let raw = fs::read_to_string(&cache).map_err(|_| "Manage cache not found".to_string())?;
+        return serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string());
+    }
+
+    let specs: [(&str, &str, &str, &str); 10] = [
+        ("node_modules", "node_modules", "Developer", "Project dependency folders that can be reinstalled anytime"),
+        ("js_caches", "JS Package Caches", "Developer", "npm, pnpm, yarn, and bun package caches"),
+        ("build_outputs", "Build Outputs", "Developer", "Compiled dist, build, and framework output folders"),
+        ("user_cache", "Caches (~/.cache)", "Developer", "Application and tool caches under ~/.cache"),
+        ("git_meta", "Git Metadata (.git)", "Developer", "Git repository history folders"),
+        ("python_venvs", "Python Virtual Envs", "Developer", "Virtual environments and __pycache__ folders"),
+        ("rust_targets", "Rust Build Targets", "Developer", "Cargo debug and release build directories"),
+        ("gguf", "GGUF Models", "Files", "Local LLM model weight files (.gguf)"),
+        ("archives", "Archives & ISOs", "Files", "Compressed archives, disk images, and installers"),
+        ("large_videos", "Large Videos", "Files", "Video files over 100 MB"),
+    ];
+    let mut dir_buckets: HashMap<&str, HashMap<String, (u64, u64, u64)>> = HashMap::new();
+    let mut file_buckets: HashMap<&str, Vec<Value>> = HashMap::new();
+
+    use std::io::{BufRead, BufReader};
+    let f = fs::File::open(&entries_ndjson).map_err(|e| e.to_string())?;
+    let reader = BufReader::with_capacity(256 * 1024, f);
+    for line in reader.lines().map_while(Result::ok) {
+        let Some((kjson, vjson)) = line.split_once('\t') else {
+            continue;
+        };
+        let (Ok(dir_path), Ok(entry)) = (serde_json::from_str::<String>(kjson), serde_json::from_str::<Value>(vjson)) else {
+            continue;
+        };
+        let Some(files) = entry.get("files").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let norm = dir_path.replace('\\', "/");
+        let dir_cat: Option<(&str, String)> = if let Some(pos) = norm.find("/node_modules") {
+            let root = norm[..pos + "/node_modules".len()].to_string();
+            if norm[..pos].contains("/node_modules") { None } else { Some(("node_modules", root)) }
+        } else if let Some(pos) = norm.find("/.git") {
+            let after = &norm[pos + "/.git".len()..];
+            if after.is_empty() || after.starts_with('/') { Some(("git_meta", norm[..pos + "/.git".len()].to_string())) } else { None }
+        } else if let Some(pos) = norm.find("/target/debug") {
+            Some(("rust_targets", norm[..pos + "/target/debug".len()].to_string()))
+        } else if let Some(pos) = norm.find("/target/release") {
+            Some(("rust_targets", norm[..pos + "/target/release".len()].to_string()))
+        } else if ["/.npm", "/.yarn", "/.pnpm-store", "/.local/share/pnpm", "/.bun"].iter().any(|p| norm.contains(p)) {
+            ["/.npm", "/.yarn", "/.pnpm-store", "/.local/share/pnpm", "/.bun"]
+                .iter()
+                .find_map(|p| norm.find(p).map(|pos| ("js_caches", norm[..pos + p.len()].to_string())))
+        } else if ["/.venv", "/__pycache__"].iter().any(|p| norm.contains(p)) {
+            ["/.venv", "/__pycache__"]
+                .iter()
+                .find_map(|p| norm.find(p).map(|pos| ("python_venvs", norm[..pos + p.len()].to_string())))
+        } else if ["/dist", "/build", "/.next", "/.nuxt", "/.svelte-kit"].iter().any(|p| norm.ends_with(p) || norm.contains(&format!("{p}/"))) {
+            ["/dist", "/build", "/.next", "/.nuxt", "/.svelte-kit"]
+                .iter()
+                .find_map(|p| norm.find(p).map(|pos| ("build_outputs", norm[..pos + p.len()].to_string())))
+        } else if let Some(pos) = norm.find("/.cache/") {
+            let rest = &norm[pos + "/.cache/".len()..];
+            let top = rest.split('/').next().unwrap_or("");
+            if !top.is_empty() { Some(("user_cache", format!("{}/.cache/{top}", &norm[..pos]))) } else { None }
+        } else {
+            None
+        };
+
+        for (fname, fmeta) in files {
+            let size = fmeta.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            let mtime = fmeta.get("mtimeMs").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some((cid, ref root)) = dir_cat {
+                let b = dir_buckets.entry(cid).or_default().entry(root.clone()).or_insert((0, 0, 0));
+                b.0 += size;
+                b.1 += 1;
+                if mtime > b.2 { b.2 = mtime; }
+            }
+            let low = fname.to_ascii_lowercase();
+            let ext = low.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+            let full = if norm.ends_with('/') { format!("{norm}{fname}") } else { format!("{norm}/{fname}") };
+            if ext == "gguf" {
+                file_buckets.entry("gguf").or_default().push(json!({
+                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
+                }));
+            } else if size >= 25 * 1024 * 1024 && matches!(ext, "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "xz" | "zst" | "iso" | "apk" | "deb" | "rpm") {
+                file_buckets.entry("archives").or_default().push(json!({
+                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
+                }));
+            } else if size >= 100 * 1024 * 1024 && matches!(ext, "mp4" | "mkv" | "avi" | "mov" | "webm") {
+                file_buckets.entry("large_videos").or_default().push(json!({
+                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
+                }));
             }
         }
     }
-    Ok(json!({ "categories": [] }))
+
+    let mut categories = Vec::new();
+    let mut items_by_cat = Map::new();
+    for (id, label, group, desc) in specs {
+        let mut items: Vec<Value> = if let Some(map) = dir_buckets.remove(id) {
+            map.into_iter()
+                .map(|(p, (sz, cnt, mt))| {
+                    let name = Path::new(&p).file_name().and_then(|n| n.to_str()).unwrap_or(&p).to_string();
+                    json!({ "name": name, "path": p, "size": sz, "files": cnt, "mtimeMs": mt, "isDirectory": true })
+                })
+                .collect()
+        } else {
+            file_buckets.remove(id).unwrap_or_default()
+        };
+        items.sort_by(|a, b| b.get("size").and_then(|v| v.as_u64()).unwrap_or(0).cmp(&a.get("size").and_then(|v| v.as_u64()).unwrap_or(0)));
+        let total_size: u64 = items.iter().map(|i| i.get("size").and_then(|v| v.as_u64()).unwrap_or(0)).sum();
+        let count = items.len();
+        items.truncate(500);
+        categories.push(json!({
+            "id": id,
+            "label": label,
+            "group": group,
+            "description": desc,
+            "size": total_size,
+            "totalSize": total_size,
+            "totalBytes": total_size,
+            "count": count,
+        }));
+        items_by_cat.insert(id.to_string(), Value::Array(items));
+    }
+    let out = json!({ "categories": categories, "itemsByCategory": Value::Object(items_by_cat) });
+    let _ = fs::write(&cache, serde_json::to_string(&out).unwrap_or_default());
+    Ok(out)
+}
+
+fn load_or_build_manage(st: &AppState) -> Result<Value, String> {
+    let meta_dir = st.cache_subdir("meta");
+    let entries_ndjson = meta_dir.join("home_entries.ndjson");
+    let cache = meta_dir.join("manage_cache.json");
+    let fresh = match (fs::metadata(&entries_ndjson), fs::metadata(&cache)) {
+        (Ok(em), Ok(cm)) => cm.modified().ok() >= em.modified().ok(),
+        (Err(_), Ok(_)) => true,
+        _ => false,
+    };
+    if fresh {
+        if let Ok(raw) = fs::read_to_string(&cache) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let has_gguf = val
+                    .get("categories")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().any(|c| c.get("id").and_then(|i| i.as_str()) == Some("gguf")))
+                    .unwrap_or(false);
+                if has_gguf || !entries_ndjson.is_file() {
+                    return Ok(val);
+                }
+            }
+        }
+    }
+    build_manage_cache(st)
 }
 
 #[tauri::command]
-pub fn manage_items(state: State<'_, AppState>, category: String) -> Result<Value, String> {
-    let cache = state.cache_subdir("meta").join("manage_cache.json");
-    let raw = fs::read_to_string(&cache).map_err(|_| "Manage cache not found".to_string())?;
-    let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let cat = val
-        .get("categories")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.iter().find(|c| c.get("id").and_then(|v| v.as_str()) == Some(&category)))
-        .cloned()
-        .ok_or_else(|| "Invalid category".to_string())?;
-    let items = val
-        .pointer(&format!("/itemsByCategory/{category}"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    Ok(json!({ "category": cat, "items": items }))
+pub async fn manage_categories(state: State<'_, AppState>) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let val = load_or_build_manage(&st)?;
+        let cats = val.get("categories").cloned().unwrap_or_else(|| json!([]));
+        Ok(json!({ "categories": cats }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn manage_items(state: State<'_, AppState>, category: String) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let val = load_or_build_manage(&st)?;
+        let cat = val
+            .get("categories")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().find(|c| c.get("id").and_then(|v| v.as_str()) == Some(&category)))
+            .cloned()
+            .ok_or_else(|| "Invalid category".to_string())?;
+        let items = val
+            .pointer(&format!("/itemsByCategory/{category}"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        Ok(json!({ "category": cat, "items": items }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -310,8 +468,9 @@ pub fn manage_delete(state: State<'_, AppState>, paths: Vec<String>) -> Result<V
         }
     }
     if !deleted.is_empty() {
-        let _ = fs::remove_file(state.cache_subdir("meta").join("home_refined.json"));
-        let mut _m = Map::new();
+        let meta = state.cache_subdir("meta");
+        let _ = fs::remove_file(meta.join("home_refined.json"));
+        let _ = fs::remove_file(meta.join("manage_cache.json"));
         let _ = state.stats_cache.lock().map(|mut c| *c = None);
     }
     Ok(json!({ "deleted": deleted, "failed": failed }))

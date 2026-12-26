@@ -1,11 +1,12 @@
 <script>
 	import { PUBLIC_APP_NAME } from "$app/env/public";
 	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
-	import { onMount } from "svelte";
+	import { onMount, untrack } from "svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
 	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
+	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { updater } from "#lib/utils/updater.svelte.js";
 	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, apiListPackages, apiInstallPackage, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
 	import { isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
@@ -27,7 +28,11 @@
 
 	const API_BASE = PUBLIC_APP_HOST || "";
 
-	let activeSection = $state("appearance");
+	let activeSection = $state(tabManager.getUi().section || "appearance");
+	$effect(() => {
+		const sec = activeSection;
+		if (tabManager.currentMode === "settings") untrack(() => tabManager.patchUi({ section: sec }));
+	});
 	let settingsQuery = $state("");
 	let errorMsg = $state(null);
 	let confirmResetAll = $state(false);

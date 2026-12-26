@@ -1,5 +1,5 @@
 <script>
-	import { onDestroy } from "svelte";
+	import { onDestroy, tick } from "svelte";
 	import icons from "#lib/icons";
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
@@ -200,6 +200,16 @@
 			map.get(label).push(item);
 		}
 		return [...map].map(([label, items]) => ({ label, items }));
+	});
+
+	$effect(() => {
+		const mode = viewMode;
+		const target = focusedKey || [...selectedKeys][0];
+		if (!target || !mode) return;
+		tick().then(() => {
+			const el = explorerEl?.querySelector(`[data-item-key="${CSS.escape(target)}"]`);
+			if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+		});
 	});
 
 	$effect(() => {

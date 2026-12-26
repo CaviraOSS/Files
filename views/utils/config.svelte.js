@@ -1,4 +1,4 @@
-import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
+import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 import { DEFAULT_KEYBINDS } from "#lib/utils/keybinds.js";
 import { THEME_DEFAULTS, BLUR_DEFAULTS, ANIM_DEFAULTS, applyTheme, normalizeTheme, normalizeBlur, normalizeAnim } from "#lib/utils/theme.js";
 
