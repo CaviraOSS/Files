@@ -63,7 +63,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -216,6 +216,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "autoHideOpsModal": get_bool(get_s("autoHideOpsModal"), fb_b("autoHideOpsModal")),
                 "updateChannel": get_s("updateChannel").and_then(|v| v.as_str()).filter(|s| UPDATE_CHANNELS.contains(s)).unwrap_or("releases"),
                 "checkUpdatesOnBoot": get_bool(get_s("checkUpdatesOnBoot"), fb_b("checkUpdatesOnBoot")),
+                "autoUpdate": get_bool(get_s("autoUpdate"), fb_b("autoUpdate")),
                 "preferredTerminal": get_s("preferredTerminal")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().chars().take(64).collect::<String>())

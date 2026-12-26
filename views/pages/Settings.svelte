@@ -31,6 +31,7 @@
 	let errorMsg = $state(null);
 	let confirmResetAll = $state(false);
 	let confirmUpdateModal = $state(false);
+	let logsBoxEl = $state(null);
 	let updateChannelItems = [
 		{ value: "releases", label: "Releases" },
 		{ value: "commits", label: "Commits" },
@@ -558,6 +559,15 @@
 		}
 	});
 
+	$effect(() => {
+		updater.logs.length;
+		if (logsBoxEl) logsBoxEl.scrollTop = logsBoxEl.scrollHeight;
+	});
+
+	$effect(() => {
+		if (!updater.currentCommit) updater.loadVersion();
+	});
+
 	async function runConfirmedUpdate() {
 		confirmUpdateModal = false;
 		try {
@@ -634,8 +644,10 @@
 
 			<div class="mt-auto border-t border-white/5 pt-3 flex flex-col gap-1.5 text-xs">
 				<div class="flex items-center justify-between gap-2">
-					<span class="text-zinc-500">Files</span>
-					<span class="text-xs text-zinc-400">PRE_RELEASE</span>
+					<span class="text-zinc-500">Version</span>
+					<span class="text-xs text-zinc-300 tabular-nums truncate">
+						v{updater.currentVersion}{#if updater.shortCommit} · {updater.shortCommit}{/if}
+					</span>
 				</div>
 			</div>
 		</aside>
@@ -1576,6 +1588,13 @@
 								</div>
 								<Switch bind:checked={() => appConfig.values.general.checkUpdatesOnBoot ?? true, (v) => setGeneral({ checkUpdatesOnBoot: v }, { debounce: 0 })} />
 							</div>
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Auto-update</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Automatically download and install available updates without asking.</div>
+								</div>
+								<Switch bind:checked={() => appConfig.values.general.autoUpdate ?? false, (v) => setGeneral({ autoUpdate: v }, { debounce: 0 })} />
+							</div>
 						</div>
 
 						<div class="rounded-2xl bg-white/3 px-4 py-4 flex flex-col gap-3">
@@ -1583,7 +1602,9 @@
 								<div class="min-w-0">
 									<div class="flex items-center gap-2">
 										<span class="text-xs text-zinc-400">Installed</span>
-										<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-200 tabular-nums">v{updater.currentVersion}</span>
+										<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-200 tabular-nums">
+										v{updater.currentVersion}{#if updater.shortCommit} · {updater.shortCommit}{/if}
+									</span>
 										{#if updater.checking}
 											<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-400">Checking…</span>
 										{:else if updater.available}
@@ -1601,7 +1622,22 @@
 										{@html icons.get("rotate", updater.checking ? "size-3.5 animate-spin" : "size-3.5")}
 										<span>Refresh</span>
 									</Button>
-									{#if updater.available && updater.latest}
+									{#if updater.latest?.url}
+										<Button
+											variant="default"
+											size="sm"
+											onclick={() => updater.openUrl(updater.latest.run?.url || updater.latest.url).catch((e) => notifyError(e, "Failed to open browser"))}
+											class="inline-flex items-center gap-1.5">
+											{@html icons.get("urlLink", "size-3.5")}
+											<span>Open in browser</span>
+										</Button>
+									{/if}
+									{#if updater.needsRestart}
+										<Button variant="pill-primary" size="sm" onclick={() => updater.restart().catch((e) => notifyError(e, "Failed to restart"))} class="bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200">
+											{@html icons.get("rotate", "size-3.5")}
+											<span>Restart</span>
+										</Button>
+									{:else if updater.available && updater.latest}
 										<Button variant="pill-primary" size="sm" disabled={updater.installing} onclick={() => (confirmUpdateModal = true)} class="bg-white/10 hover:bg-white/15">
 											{@html icons.get("download", "size-3.5")}
 											<span>{updater.installing ? "Downloading…" : "Update"}</span>
@@ -1615,7 +1651,7 @@
 							{/if}
 
 							{#if updater.logs.length > 0}
-								<div class="rounded-xl bg-black/25 px-3 py-2 max-h-36 overflow-y-auto flex flex-col gap-1 text-xs select-text">
+								<div bind:this={logsBoxEl} class="rounded-xl bg-black/25 px-3 py-2 max-h-36 overflow-y-auto flex flex-col gap-1 text-xs select-text">
 									{#each updater.logs as entry (entry.id)}
 										<div class="flex items-start gap-2 min-w-0">
 											<span class="text-zinc-500 shrink-0 tabular-nums">{entry.time}</span>

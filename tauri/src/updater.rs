@@ -55,6 +55,45 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+#[tauri::command]
+pub fn app_commit() -> String {
+    option_env!("BUILD_COMMIT").unwrap_or("").to_string()
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http/https URLs are allowed".to_string());
+    }
+    let ok = if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", "", &url]).spawn().is_ok()
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(&url).spawn().is_ok()
+    } else {
+        Command::new("xdg-open").arg(&url).spawn().is_ok()
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err("Failed to open URL in browser".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let launch = if cfg!(target_os = "linux") && std::path::Path::new("/usr/bin/files").exists() && exe.to_string_lossy().contains("/usr/") {
+        PathBuf::from("/usr/bin/files")
+    } else {
+        exe
+    };
+    Command::new(&launch)
+        .spawn()
+        .map_err(|e| format!("Failed to relaunch app: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
 fn file_sha256_hex(path: &PathBuf) -> Option<String> {
     use sha2::{Digest, Sha256};
     let bytes = fs::read(path).ok()?;

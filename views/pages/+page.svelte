@@ -244,9 +244,17 @@
 			console.error("Failed to load config:", err);
 		}
 
+		updater.loadVersion().catch(() => {});
 		if (appConfig.values.general?.checkUpdatesOnBoot ?? true) {
-			updater.check().then(() => {
+			updater.check().then(async () => {
 				if (updater.available && updater.latest) {
+					if (appConfig.values.general?.autoUpdate) {
+						try {
+							const res = await updater.install();
+							if (res?.installed) showAlert(`Updated from ${res.fileName} — restart to apply`, 5000);
+						} catch {}
+						return;
+					}
 					const label = updater.latest.channel === "releases" ? updater.latest.version : `commit ${updater.latest.shortSha}`;
 					showAlert(`Update available (${label}) — open Settings → Updates`, 5000);
 				}

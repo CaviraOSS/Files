@@ -104,8 +104,11 @@ function readStoredCommit() {
 
 class UpdaterStore {
 	currentVersion = $state(FALLBACK_VERSION);
+	currentCommit = $state("");
+	shortCommit = $derived(this.currentCommit ? this.currentCommit.slice(0, 7) : "");
 	checking = $state(false);
 	installing = $state(false);
+	needsRestart = $state(false);
 	error = $state("");
 	checkedAt = $state(0);
 	available = $state(false);
@@ -147,12 +150,37 @@ class UpdaterStore {
 	}
 
 	async loadVersion() {
-		if (!isTauri) return this.currentVersion;
+		if (!isTauri) {
+			this.currentCommit = readStoredCommit();
+			return this.currentVersion;
+		}
 		try {
-			const v = await tauriInvoke("app_version");
+			const [v, c] = await Promise.all([
+				tauriInvoke("app_version").catch(() => ""),
+				tauriInvoke("app_commit").catch(() => ""),
+			]);
 			if (typeof v === "string" && v.trim()) this.currentVersion = v.trim();
+			const built = typeof c === "string" ? c.trim() : "";
+			this.currentCommit = built || readStoredCommit();
 		} catch {}
 		return this.currentVersion;
+	}
+
+	async openUrl(url) {
+		if (!url) return;
+		if (isTauri) {
+			await tauriInvoke("open_url", { url });
+		} else {
+			window.open(url, "_blank", "noopener");
+		}
+	}
+
+	async restart() {
+		if (!isTauri) {
+			window.location.reload();
+			return;
+		}
+		await tauriInvoke("restart_app");
 	}
 
 	async check(overrideChannel = null) {
@@ -252,9 +280,10 @@ class UpdaterStore {
 				}
 
 				const shortSha = sha.slice(0, 7);
-				const installedSha = readStoredCommit();
-				const isNewer = Boolean(sha) && sha !== installedSha;
-				this.log(`Latest commit${usedFeed ? " (feed)" : ""}: ${shortSha || "unknown"} (${isNewer ? "newer" : "up to date"})`);
+				const installedSha = (this.currentCommit || readStoredCommit()).toLowerCase();
+				const sameCommit = Boolean(sha && installedSha) && (sha.toLowerCase() === installedSha || sha.toLowerCase().startsWith(installedSha) || installedSha.startsWith(sha.toLowerCase()));
+				const isNewer = Boolean(sha) && !sameCommit;
+				this.log(`Latest commit${usedFeed ? " (feed)" : ""}: ${shortSha || "unknown"}${installedSha ? ` vs installed ${installedSha.slice(0, 7)}` : ""} (${isNewer ? "update available" : "up to date"})`);
 
 				let run = null;
 				let artifact = null;
@@ -361,7 +390,11 @@ class UpdaterStore {
 			});
 			if (res?.reused) this.log(`Existing ${chosen.name} matched; skipped download`);
 			else this.log(`Downloaded ${chosen.name} to ${res?.path || chosen.name}`);
-			if (res?.installed) this.log("Extracted and updated files in /usr");
+			if (res?.installed) {
+				this.needsRestart = true;
+				this.available = false;
+				this.log("Extracted and updated files in /usr");
+			}
 			if (this.latest.channel === "commits" && this.latest.sha) {
 				this.markCommitInstalled(this.latest.sha);
 			}
@@ -378,6 +411,7 @@ class UpdaterStore {
 
 	markCommitInstalled(sha) {
 		if (!sha) return;
+		this.currentCommit = sha;
 		try {
 			localStorage.setItem(COMMIT_KEY, sha);
 		} catch {}

@@ -61,6 +61,7 @@ export const CONFIG_DEFAULTS = {
 		autoHideOpsModal: true,
 		updateChannel: "releases",
 		checkUpdatesOnBoot: true,
+		autoUpdate: false,
 		preferredTerminal: "",
 		terminalOrder: [],
 		preferAdb: true,
