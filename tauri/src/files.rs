@@ -2011,7 +2011,7 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
 
     const MAX_RANGE: u64 = 4 * 1024 * 1024;
     const MAX_EXPLICIT_RANGE: u64 = 8 * 1024 * 1024;
-    const MAX_MEDIA_FULL: u64 = 32 * 1024 * 1024;
+    const MAX_MEDIA_FULL: u64 = 8 * 1024 * 1024;
     let size = meta.len();
     let mime = if ext == "ts" {
         ts_mime(&local, size)

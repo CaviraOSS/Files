@@ -7,6 +7,7 @@
 	import Dropdown from "#lib/components/Dropdown.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import Tabs from "#lib/components/Tabs.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
@@ -112,6 +113,18 @@
 	let availableApps = $state([]);
 	let info = $state(null);
 	let audioMeta = $state(null);
+	let detailTab = $state("general");
+	const hasMediaTab = $derived(Boolean(item && !item.isDirectory && (isAudioFile(item) || isSupportedImage(item) || isVideoFile(item))));
+	const detailTabs = $derived.by(() => {
+		const list = [{ value: "general", label: "General" }];
+		if (hasMediaTab) list.push({ value: "media", label: "Media" });
+		list.push({ value: "permissions", label: "Permissions" });
+		if (item && !item.isDirectory) list.push({ value: "checksums", label: "Checksums" });
+		return list;
+	});
+	$effect(() => {
+		if (!detailTabs.some((t) => t.value === detailTab)) detailTab = "general";
+	});
 	let loadingInfo = $state(false);
 	let dirStats = $state(null);
 	let calcStatus = $state("idle");
@@ -568,6 +581,13 @@
 				</div>
 			{/if}
 
+			<div class="shrink-0 overflow-x-auto scrollbar-none -mx-1 px-1">
+				<div class="scale-75 origin-left w-fit">
+					<Tabs items={detailTabs} bind:value={detailTab} />
+				</div>
+			</div>
+
+			{#if detailTab === "general"}
 			<div class="flex flex-col gap-3.5 text-xs">
 				<span class="font-medium uppercase tracking-wider text-zinc-400">{item.isDirectory ? "Directory Details" : "File Details"}</span>
 				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 items-start">
@@ -697,7 +717,62 @@
 					{/if}
 				</div>
 
-				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 border-t border-white/5 pt-3">
+				{#if loadingInfo && !info}
+					<span class="text-zinc-500 text-xs">Loading metadata...</span>
+				{/if}
+			</div>
+
+			{#if info?.trash}
+				<div class="flex flex-col gap-3 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Trash Details</span>
+					<div class="flex flex-col gap-1">
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-zinc-500">Restore path</span>
+							<Button variant="raw" size="none" onclick={() => copyVal("restore", info.trash.originalPath)} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedField === "restore" ? "Copied" : "Copy"}</Button>
+						</div>
+						<span class="text-zinc-200 break-all select-text">{info.trash.originalPath}</span>
+					</div>
+					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+						{#if info.trash.deletionDate}
+							<span class="text-zinc-500">Deleted on</span>
+							<span class="text-zinc-200 text-right">{formatDate(info.trash.deletionDate)}</span>
+						{/if}
+						<span class="text-zinc-500">Trash location</span>
+						<span class="text-zinc-200 text-right capitalize">{info.trash.source || "host"}</span>
+						{#if info.trash.trashName}
+							<span class="text-zinc-500">Entry name</span>
+							<span class="text-zinc-200 text-right break-all">{info.trash.trashName}</span>
+						{/if}
+					</div>
+					{#if info.trash.infoPath}
+						<div class="flex flex-col gap-1">
+							<span class="text-zinc-500">Metadata file</span>
+							<span class="text-zinc-400 break-all select-text">{info.trash.infoPath}</span>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			{#if !item.isDirectory && ext}
+				<div class="flex flex-col gap-2 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Default App (.{ext})</span>
+					<Dropdown
+						searchable
+						placeholder="System Default"
+						options={dropdownOptions}
+						selected={Array.isArray(defaultAppsMap[ext]) ? defaultAppsMap[ext][0]?.id || "" : defaultAppsMap[ext]?.id || ""}
+						footerLabel="Add other app..."
+						onSelect={async (val) => {
+							const appObj = preferredApps.find((a) => a.id === val) ?? null;
+							defaultAppsMap = await apiSetDefaultApp(ext, appObj);
+						}}
+						onFooterClick={onOpenAppModal} />
+				</div>
+			{/if}
+			{/if}
+
+			{#if detailTab === "permissions"}
+				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-xs">
 					<span class="text-zinc-500">Permissions</span>
 					<span class="text-zinc-200 text-right tabular-nums">
 						{info?.permissionsSymbolic || item.permissions || item.mode || "—"}
@@ -736,42 +811,9 @@
 					<span class="text-zinc-500">Hidden</span>
 					<span class="text-zinc-200 text-right">{item.isHidden || item.name?.startsWith(".") ? "Yes" : "No"}</span>
 				</div>
-				{#if loadingInfo && !info}
-					<span class="text-zinc-500 text-xs">Loading metadata...</span>
-				{/if}
-			</div>
-
-			{#if info?.trash}
-				<div class="flex flex-col gap-3 border-t border-white/10 pt-4 text-xs">
-					<span class="font-medium uppercase tracking-wider text-zinc-400">Trash Details</span>
-					<div class="flex flex-col gap-1">
-						<div class="flex items-center justify-between gap-2">
-							<span class="text-zinc-500">Restore path</span>
-							<Button variant="raw" size="none" onclick={() => copyVal("restore", info.trash.originalPath)} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedField === "restore" ? "Copied" : "Copy"}</Button>
-						</div>
-						<span class="text-zinc-200 break-all select-text">{info.trash.originalPath}</span>
-					</div>
-					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
-						{#if info.trash.deletionDate}
-							<span class="text-zinc-500">Deleted on</span>
-							<span class="text-zinc-200 text-right">{formatDate(info.trash.deletionDate)}</span>
-						{/if}
-						<span class="text-zinc-500">Trash location</span>
-						<span class="text-zinc-200 text-right capitalize">{info.trash.source || "host"}</span>
-						{#if info.trash.trashName}
-							<span class="text-zinc-500">Entry name</span>
-							<span class="text-zinc-200 text-right break-all">{info.trash.trashName}</span>
-						{/if}
-					</div>
-					{#if info.trash.infoPath}
-						<div class="flex flex-col gap-1">
-							<span class="text-zinc-500">Metadata file</span>
-							<span class="text-zinc-400 break-all select-text">{info.trash.infoPath}</span>
-						</div>
-					{/if}
-				</div>
 			{/if}
 
+			{#if detailTab === "media"}
 			{#if !item.isDirectory && isAudioFile(item) && audioMeta}
 				{@const audioRows = [
 					["Title", audioMeta.title],
@@ -792,7 +834,7 @@
 					["Container", audioMeta.format],
 				].filter(([, v]) => v)}
 				{#if audioRows.length > 0}
-					<div class="flex flex-col gap-3 border-t border-white/10 pt-4 text-xs">
+					<div class="flex flex-col gap-3 text-xs">
 						<span class="font-medium uppercase tracking-wider text-zinc-400">Audio Details</span>
 						<div class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 items-start">
 							{#each audioRows as [label, val] (label)}
@@ -805,7 +847,7 @@
 			{/if}
 
 			{#if !item.isDirectory && isSupportedImage(item)}
-				<div class="flex flex-col gap-3.5 border-t border-white/10 pt-4 text-xs">
+				<div class="flex flex-col gap-3.5 text-xs">
 					<span class="font-medium uppercase tracking-wider text-zinc-400">Image Details</span>
 					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
 						<span class="text-zinc-500">Dimensions</span>
@@ -822,25 +864,8 @@
 				</div>
 			{/if}
 
-			{#if !item.isDirectory && ext}
-				<div class="flex flex-col gap-2 border-t border-white/10 pt-4 text-xs">
-					<span class="font-medium uppercase tracking-wider text-zinc-400">Default App (.{ext})</span>
-					<Dropdown
-						searchable
-						placeholder="System Default"
-						options={dropdownOptions}
-						selected={Array.isArray(defaultAppsMap[ext]) ? defaultAppsMap[ext][0]?.id || "" : defaultAppsMap[ext]?.id || ""}
-						footerLabel="Add other app..."
-						onSelect={async (val) => {
-							const appObj = preferredApps.find((a) => a.id === val) ?? null;
-							defaultAppsMap = await apiSetDefaultApp(ext, appObj);
-						}}
-						onFooterClick={onOpenAppModal} />
-				</div>
-			{/if}
-
 			{#if !item.isDirectory && isVideoFile(item)}
-				<div class="flex flex-col gap-3.5 border-t border-white/10 pt-4 text-xs">
+				<div class="flex flex-col gap-3.5 text-xs">
 					<span class="font-medium uppercase tracking-wider text-zinc-400">Video Details</span>
 					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
 						<span class="text-zinc-500">Duration</span>
@@ -858,9 +883,10 @@
 					</div>
 				</div>
 			{/if}
+			{/if}
 
-			{#if !item.isDirectory}
-				<div class="flex flex-col text-xs pt-3 border-t border-white/10">
+			{#if detailTab === "checksums" && !item.isDirectory}
+				<div class="flex flex-col text-xs">
 					<div class="flex items-center justify-between mb-3">
 						<span class="font-medium uppercase tracking-wider text-zinc-400">Checksums</span>
 						<Button variant="default" size="none" onclick={computeAllChecksums} class="px-2 py-0.5 rounded text-xs">Calculate All</Button>
@@ -872,22 +898,7 @@
 									<span class="text-zinc-400 font-medium">{algo}</span>
 									{#if checksums[algo]}
 										<Button variant="raw" size="none" onclick={() => copyHash(algo, checksums[algo])} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedHash === algo ? "Copied" : "Copy"}</Button>
-									{:else if !item.isDirectory && isApkFile(item)}
-				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
-					{#if !apkIconLoaded}
-						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
-					{/if}
-					{#if showApkIcons && !apkIconError}
-						<img
-							src={getThumbnailUrl(item, directory)}
-							alt={item.name}
-							onload={() => (apkIconLoaded = true)}
-							onerror={() => (apkIconError = true)}
-							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
-					{/if}
-					<span class="text-xs">{getFileType(item)}</span>
-				</div>
-			{:else}
+									{:else}
 										<Button variant="raw" size="none" disabled={loadingHash[algo]} onclick={() => computeChecksum(algo)} class="text-xs text-zinc-300 hover:text-white disabled:text-zinc-600 cursor-pointer">{loadingHash[algo] ? "Hashing..." : "Calculate"}</Button>
 									{/if}
 								</div>

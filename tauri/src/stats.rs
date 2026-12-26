@@ -63,11 +63,7 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
                 }
             }
         }
-        let raw = fs::read_to_string(&home_json).map_err(|e| e.to_string())?;
-        let index: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let Some(dirs) = index.as_object() else {
-            return Err("Invalid metadata index".to_string());
-        };
+        let entries_ndjson = meta_dir.join("home_entries.ndjson");
         let mut seen_ino = HashSet::<u64>::new();
         let mut media: HashMap<&str, (u64, u64, HashSet<String>)> = HashMap::new();
         let mut dev_totals: HashMap<&str, (u64, u64, u64)> = HashMap::new();
@@ -75,7 +71,7 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
         let mut total_files = 0_u64;
         let mut hardlinks = 0_u64;
 
-        for (dir_path, entry) in dirs {
+        let mut process_dir = |dir_path: &str, entry: &Value| {
             let norm_dir = dir_path.replace('\\', "/");
             let dev_cat = DEV_CATS
                 .iter()
@@ -102,8 +98,32 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
                     let mg = media.entry(media_group(fname)).or_default();
                     mg.0 += size;
                     mg.1 += 1;
-                    mg.2.insert(dir_path.clone());
+                    mg.2.insert(dir_path.to_string());
                 }
+            }
+        };
+
+        if entries_ndjson.is_file() {
+            use std::io::{BufRead, BufReader};
+            let f = fs::File::open(&entries_ndjson).map_err(|e| e.to_string())?;
+            let reader = BufReader::with_capacity(256 * 1024, f);
+            for line in reader.lines().map_while(Result::ok) {
+                let Some((kjson, vjson)) = line.split_once('\t') else {
+                    continue;
+                };
+                let (Ok(dir_path), Ok(entry)) = (serde_json::from_str::<String>(kjson), serde_json::from_str::<Value>(vjson)) else {
+                    continue;
+                };
+                process_dir(&dir_path, &entry);
+            }
+        } else {
+            let raw = fs::read_to_string(&home_json).map_err(|e| e.to_string())?;
+            let index: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let Some(dirs) = index.as_object() else {
+                return Err("Invalid metadata index".to_string());
+            };
+            for (dir_path, entry) in dirs {
+                process_dir(dir_path, entry);
             }
         }
         let gb = |b: u64| b as f64 / 1024_f64.powi(3);

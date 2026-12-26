@@ -263,7 +263,9 @@ pub async fn indexer_start(
         let queue = Arc::new(Mutex::new(VecDeque::from([PathBuf::from(&target_root)])));
         let active_workers = Arc::new(AtomicU64::new(0));
         let changed_entries: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
-        let visited_summaries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sum_writer: Arc<Mutex<Option<BufWriter<File>>>> = Arc::new(Mutex::new(
+            File::create(&summaries_part).ok().map(|f| BufWriter::with_capacity(64 * 1024, f)),
+        ));
         let changed_count = Arc::new(AtomicU64::new(0));
         let emit_app = app.clone();
         let last_emit = Arc::new(AtomicU64::new(0));
@@ -274,7 +276,7 @@ pub async fn indexer_start(
             let act = Arc::clone(&active_workers);
             let prev = Arc::clone(&prev_summaries);
             let ch_map = Arc::clone(&changed_entries);
-            let sum_buf = Arc::clone(&visited_summaries);
+            let sum_buf = Arc::clone(&sum_writer);
             let ch_c = Arc::clone(&changed_count);
             let f_c = Arc::clone(&files_c);
             let d_c = Arc::clone(&dirs_c);
@@ -348,7 +350,11 @@ pub async fn indexer_start(
                             "d": cached.subdirs,
                         })
                         .to_string();
-                        sum_buf.lock().unwrap().push(sum_line);
+                        if let Ok(mut guard) = sum_buf.lock() {
+                            if let Some(w) = guard.as_mut() {
+                                let _ = writeln!(w, "{sum_line}");
+                            }
+                        }
                     } else if let Ok(rd) = fs::read_dir(&dir) {
                         let mut files_map = Map::new();
                         let mut subdirs: Vec<String> = Vec::new();
@@ -405,7 +411,11 @@ pub async fn indexer_start(
                             "d": subdirs,
                         })
                         .to_string();
-                        sum_buf.lock().unwrap().push(sum_line);
+                        if let Ok(mut guard) = sum_buf.lock() {
+                            if let Some(w) = guard.as_mut() {
+                                let _ = writeln!(w, "{sum_line}");
+                            }
+                        }
                     } else {
                         e_c.fetch_add(1, Ordering::Relaxed);
                     }
@@ -438,21 +448,23 @@ pub async fn indexer_start(
         for h in handles {
             let _ = h.join();
         }
+        drop(prev_summaries);
 
         let was_cancelled = cancelled.load(Ordering::SeqCst);
         let write_err = if was_cancelled {
+            drop(sum_writer.lock().unwrap().take());
+            let _ = fs::remove_file(&summaries_part);
             None
         } else {
             let changed = std::mem::take(&mut *changed_entries.lock().unwrap());
-            let sums = std::mem::take(&mut *visited_summaries.lock().unwrap());
             let write_sums = || -> Result<(), String> {
-                let sf = File::create(&summaries_part).map_err(|e| e.to_string())?;
-                let mut sw = BufWriter::with_capacity(256 * 1024, sf);
-                for s in &sums {
-                    writeln!(sw, "{s}").map_err(|e| e.to_string())?;
+                if let Some(mut sw) = sum_writer.lock().unwrap().take() {
+                    sw.flush().map_err(|e| e.to_string())?;
                 }
-                sw.flush().map_err(|e| e.to_string())?;
-                fs::rename(&summaries_part, &summaries_path).map_err(|e| e.to_string())
+                if summaries_part.is_file() {
+                    fs::rename(&summaries_part, &summaries_path).map_err(|e| e.to_string())?;
+                }
+                Ok(())
             };
 
             let nothing_changed = have_full_cache && changed.is_empty() && changed_count.load(Ordering::Relaxed) == 0;

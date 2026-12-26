@@ -1988,12 +1988,22 @@
 					<div class="flex flex-col gap-3">
 						{#if isSearching}<span class="text-xs text-zinc-400">About</span>{/if}
 						{#if showAboutCard}
-							<div class="rounded-2xl bg-white/3 px-4 py-4 flex items-center gap-3.5">
-								<img src={`${API_BASE}/favicon.svg`} alt={PUBLIC_APP_NAME} class="size-10 rounded-xl shrink-0 object-contain" />
-								<div class="min-w-0">
-									<div class="text-sm font-medium text-white truncate">{PUBLIC_APP_NAME}</div>
-									<div class="text-xs text-zinc-400 mt-0.5">Just another random file explorer.</div>
+							<div class="rounded-2xl bg-white/3 px-4 py-4 flex items-center justify-between gap-3.5">
+								<div class="flex items-center gap-3.5 min-w-0">
+									<img src={`${API_BASE}/favicon.svg`} alt={PUBLIC_APP_NAME} class="size-10 rounded-xl shrink-0 object-contain" />
+									<div class="min-w-0">
+										<div class="text-sm font-medium text-white truncate">{PUBLIC_APP_NAME}</div>
+										<div class="text-xs text-zinc-400 mt-0.5">Desktop file explorer with archive browsing, ADB/MTP support, and drive management.</div>
+									</div>
 								</div>
+								<Button
+									variant="default"
+									size="sm"
+									onclick={() => updater.openUrl("https://github.com/CaviraOSS/Files").catch((e) => notifyError(e, "Failed to open GitHub"))}
+									class="shrink-0 inline-flex items-center gap-1.5">
+									{@html icons.get("urlLink", "size-3.5")}
+									<span>GitHub</span>
+								</Button>
 							</div>
 						{/if}
 
