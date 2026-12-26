@@ -564,8 +564,10 @@
 			const res = await updater.install();
 			if (res?.openedBrowser) {
 				showAlert("Opened download page in your browser", 3000);
+			} else if (res?.installed) {
+				showAlert(res.reused ? `Reused ${res.fileName} and updated /usr — restart app` : `Updated /usr from ${res.fileName} — restart app`, 5000);
 			} else if (res?.path) {
-				showAlert(`Downloaded ${res.fileName} to Downloads`, 4000);
+				showAlert(res.reused ? `Using existing ${res.fileName} in Downloads` : `Downloaded ${res.fileName} to Downloads`, 4000);
 			}
 		} catch (err) {
 			notifyError(err, "Failed to install update");

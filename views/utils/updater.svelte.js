@@ -41,8 +41,15 @@ function buildExpectedAsset(tag, platform) {
 		const name = `files-x86_64-${tag}.exe`;
 		return { name, url: `${WEB}/releases/download/${tag}/${name}`, size: 0 };
 	}
-	const name = `files-x86_64-${tag}.appimage`;
+	const name = `files-x86_64-${tag}.zst`;
 	return { name, url: `${WEB}/releases/download/${tag}/${name}`, size: 0 };
+}
+
+function parseChecksumFor(body, fileName) {
+	if (!body || !fileName) return "";
+	const esc = fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const m = new RegExp(`([0-9a-f]{64})\\s+${esc}`, "i").exec(body);
+	return m ? m[1].toLowerCase() : "";
 }
 
 function normalizeVer(raw) {
@@ -74,7 +81,7 @@ function pickReleaseAsset(assets, platform) {
 		return list.find((a) => /\.exe$/i.test(a.name)) || null;
 	}
 	if (platform === "linux") {
-		return list.find((a) => /\.appimage$/i.test(a.name)) || list.find((a) => /\.zst$/i.test(a.name)) || null;
+		return list.find((a) => /\.zst$/i.test(a.name)) || list.find((a) => /\.appimage$/i.test(a.name)) || null;
 	}
 	return list[0] || null;
 }
@@ -331,8 +338,8 @@ class UpdaterStore {
 				this.latest.asset ||
 				(this.latest.channel === "commits"
 					? {
-							name: platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.appimage",
-							url: `${WEB}/releases/download/nightly/${platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.appimage"}`,
+							name: platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.zst",
+							url: `${WEB}/releases/download/nightly/${platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.zst"}`,
 							size: 0,
 						}
 					: null);
@@ -340,7 +347,8 @@ class UpdaterStore {
 				window.open(this.latest.url, "_blank", "noopener");
 				return { openedBrowser: true, url: this.latest.url };
 			}
-			this.log(`Downloading ${chosen.name}...`);
+			const expectedHash = parseChecksumFor(this.latest.body, chosen.name);
+			this.log(`Checking/downloading ${chosen.name}...`);
 			if (!isTauri) {
 				window.open(chosen.url, "_blank", "noopener");
 				return { openedBrowser: true, url: chosen.url };
@@ -348,8 +356,12 @@ class UpdaterStore {
 			const res = await tauriInvoke("install_update", {
 				url: chosen.url,
 				fileName: chosen.name,
+				expectedSize: chosen.size || null,
+				expectedHash: expectedHash || null,
 			});
-			this.log(`Downloaded to ${res?.path || chosen.name}`);
+			if (res?.reused) this.log(`Existing ${chosen.name} matched; skipped download`);
+			else this.log(`Downloaded ${chosen.name} to ${res?.path || chosen.name}`);
+			if (res?.installed) this.log("Extracted and updated files in /usr");
 			if (this.latest.channel === "commits" && this.latest.sha) {
 				this.markCommitInstalled(this.latest.sha);
 			}

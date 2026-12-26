@@ -35,6 +35,10 @@ npm start
 
 * PWA features do not work properly in dev mode.
 
+## Disclaimer
+
+This software is provided **as is**, without warranty of any kind. Use it at your own risk, we are not responsible for any damage, data loss, or unintended system changes resulting from its use (including self-updates overwriting existing binaries such as `/usr/bin/files`).
+
 ## Acknowledgements
 
 * Icon inspiration/assets: [vscode-material-icon-theme](https://github.com/material-extensions/vscode-material-icon-theme)

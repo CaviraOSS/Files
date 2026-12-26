@@ -55,8 +55,20 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+fn file_sha256_hex(path: &PathBuf) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).ok()?;
+    let hash = Sha256::digest(&bytes);
+    Some(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 #[tauri::command]
-pub async fn install_update(url: String, file_name: String) -> Result<serde_json::Value, String> {
+pub async fn install_update(
+    url: String,
+    file_name: String,
+    expected_size: Option<u64>,
+    expected_hash: Option<String>,
+) -> Result<serde_json::Value, String> {
     if !allowed_update_url(&url) {
         return Err("Untrusted update download URL".to_string());
     }
@@ -75,46 +87,96 @@ pub async fn install_update(url: String, file_name: String) -> Result<serde_json
     let dest_s = dest.to_string_lossy().to_string();
 
     tokio::task::spawn_blocking(move || {
-        let ok = if cfg!(target_os = "windows") {
-            let script = format!(
-                "Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
-                url.replace('\'', "''"),
-                dest_s.replace('\'', "''")
-            );
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command", &script])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        } else {
-            Command::new("curl")
-                .args(["-fSL", "--retry", "2", "-o", &dest_s, &url])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-        if !ok || !dest.is_file() {
-            return Err("Failed to download update package".to_string());
-        }
-        let low = clean_name.to_ascii_lowercase();
-        #[cfg(unix)]
-        if low.ends_with(".appimage") {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = fs::metadata(&dest) {
-                let mut perms = meta.permissions();
-                perms.set_mode(0o755);
-                let _ = fs::set_permissions(&dest, perms);
+        let mut reused = false;
+        if let Ok(meta) = fs::metadata(&dest) {
+            if meta.is_file() && meta.len() > 0 {
+                let hash_match = expected_hash
+                    .as_deref()
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| h.len() == 64)
+                    .map(|want| file_sha256_hex(&dest).as_deref() == Some(want.as_str()))
+                    .unwrap_or(false);
+                let size_match = expected_size
+                    .filter(|&s| s > 0)
+                    .map(|want| meta.len() == want)
+                    .unwrap_or(false);
+                if hash_match || size_match {
+                    reused = true;
+                }
             }
         }
-        if low.ends_with(".exe") {
-            let _ = Command::new(&dest).spawn();
-        } else if cfg!(target_os = "linux") {
-            let _ = Command::new("xdg-open").arg(&dest_dir).spawn();
+
+        if !reused {
+            let ok = if cfg!(target_os = "windows") {
+                let script = format!(
+                    "Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
+                    url.replace('\'', "''"),
+                    dest_s.replace('\'', "''")
+                );
+                Command::new("powershell")
+                    .args(["-NoProfile", "-Command", &script])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else {
+                Command::new("curl")
+                    .args(["-fSL", "--retry", "2", "-o", &dest_s, &url])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            };
+            if !ok || !dest.is_file() {
+                return Err("Failed to download update package".to_string());
+            }
         }
+
+        let low = clean_name.to_ascii_lowercase();
+        let mut installed = false;
+        if low.ends_with(".zst") && cfg!(target_os = "linux") {
+            let esc = dest_s.replace('\'', "'\\''");
+            let sh = format!(
+                "if command -v bsdtar >/dev/null 2>&1; then bsdtar -xpf '{esc}' --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' -C / usr; else tar --zstd -xpf '{esc}' -C / usr; fi"
+            );
+            let out = Command::new("pkexec")
+                .args(["sh", "-c", &sh])
+                .output()
+                .map_err(|e| format!("Authorization failed: {e}"))?;
+            if !out.status.success() {
+                let code = out.status.code().unwrap_or(-1);
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let msg = if stderr.is_empty() && code == 126 {
+                    "Authorization cancelled".to_string()
+                } else if !stderr.is_empty() {
+                    stderr
+                } else {
+                    format!("Failed to extract update into /usr (status {code})")
+                };
+                return Err(msg);
+            }
+            installed = true;
+        } else if low.ends_with(".appimage") {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&dest) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = fs::set_permissions(&dest, perms);
+                }
+            }
+            if cfg!(target_os = "linux") {
+                let _ = Command::new("xdg-open").arg(&dest_dir).spawn();
+            }
+        } else if low.ends_with(".exe") {
+            let _ = Command::new(&dest).spawn();
+        }
+
         Ok(serde_json::json!({
             "ok": true,
             "path": dest_s,
             "fileName": clean_name,
+            "reused": reused,
+            "installed": installed,
         }))
     })
     .await
