@@ -51,21 +51,32 @@ jobs:
       - uses: actions/checkout@v4
       - name: Initialize environment
         run: cp .env.example .env
+      - name: Sync version from package.json
+        env:
+          PKGVER: ${{ needs.check-release.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const v = process.env.PKGVER;
+            const cfg = JSON.parse(fs.readFileSync("tauri/tauri.conf.json", "utf8"));
+            cfg.version = v;
+            fs.writeFileSync("tauri/tauri.conf.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
       - name: Install JavaScript dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
       - name: Build AppImage
         run: npm run tauri:build -- --target x86_64-unknown-linux-gnu --bundles appimage
-      - name: Build Arch pacman package
+      - name: Build Arch pacman package and collect Linux artifacts
         shell: bash
         env:
           PKGVER: ${{ needs.check-release.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist" /tmp/cavira-pkgbuild
-          appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -name '*.AppImage' -print -quit)
+          appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*' -print -quit)
           test -n "$appimage"
-          cp "$appimage" "$GITHUB_WORKSPACE/dist/"
+          cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.appimage"
 
           cp tauri/target/x86_64-unknown-linux-gnu/release/files /tmp/cavira-pkgbuild/files
           cp -a app/config /tmp/cavira-pkgbuild/config
@@ -105,9 +116,7 @@ jobs:
           runuser -u builder -- makepkg --noconfirm
           pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
           test -n "$pkg"
-          cp "$pkg" "$GITHUB_WORKSPACE/dist/"
-          cd "$GITHUB_WORKSPACE/dist"
-          sha256sum *.AppImage *.pkg.tar.zst > SHA256SUMS-linux.txt
+          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-linux-x86_64
@@ -127,20 +136,31 @@ jobs:
       - name: Initialize environment
         shell: pwsh
         run: Copy-Item .env.example .env
+      - name: Sync version from package.json
+        env:
+          PKGVER: ${{ needs.check-release.outputs.version }}
+        shell: pwsh
+        run: |
+          node -e "
+            const fs = require('fs');
+            const cfg = JSON.parse(fs.readFileSync('tauri/tauri.conf.json', 'utf8'));
+            cfg.version = process.env.PKGVER;
+            fs.writeFileSync('tauri/tauri.conf.json', JSON.stringify(cfg, null, 2) + '\n');
+          "
       - name: Install JavaScript dependencies
         run: |
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
       - name: Build Windows installer (.exe)
         run: npm run tauri:build -- --bundles nsis
       - name: Collect Windows artifacts
+        env:
+          PKGVER: ${{ needs.check-release.outputs.version }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = Get-ChildItem -Path "tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
           if (-not $exe) { throw "No NSIS .exe installer found" }
-          Copy-Item $exe.FullName -Destination "dist/"
-          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist/$($exe.Name)").Hash.ToLower()
-          "$hash  $($exe.Name)" | Out-File -FilePath "dist/SHA256SUMS-windows.txt" -Encoding ascii
+          Copy-Item $exe.FullName -Destination "dist/files-x86_64-v$($env:PKGVER).exe"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-windows-x86_64
@@ -169,4 +189,11 @@ jobs:
             echo "Release ${TAG} already exists. Exiting."
             exit 0
           fi
-          gh release create "$TAG" dist/* --title "Cavira Files ${TAG}" --generate-notes
+          gh release create "$TAG" dist/* --title "${TAG}" --generate-notes
+          notes=$(gh release view "$TAG" --json body -q .body)
+          {
+            printf '%s\n\n### SHA-256 Checksums\n```text\n' "$notes"
+            (cd dist && sha256sum files-x86_64-*)
+            printf '```\n'
+          } > /tmp/release-notes.md
+          gh release edit "$TAG" --notes-file /tmp/release-notes.md

@@ -34,8 +34,7 @@ provides=('cavira-files')
 conflicts=('cavira-files')
 options=('!strip' '!debug')
 
-_appimage="Cavira Files_${pkgver}_amd64.AppImage"
-source_x86_64=("${pkgname}-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/${_appimage// /%20}")
+source_x86_64=("${pkgname}-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/files-x86_64-v${pkgver}.appimage")
 # Run `updpkgsums` after publishing the GitHub release before pushing to AUR.
 sha256sums_x86_64=('SKIP')
 
