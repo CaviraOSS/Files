@@ -17,6 +17,7 @@
 		drives: [],
 		swaps: [],
 		mtp: [],
+		adb: [],
 		user: null,
 	});
 	let loading = $state(true);
@@ -133,6 +134,7 @@
 				drives: Array.isArray(json.drives) ? json.drives : [],
 				swaps: Array.isArray(json.swaps) ? json.swaps : [],
 				mtp: Array.isArray(json.mtp) ? json.mtp : [],
+				adb: Array.isArray(json.adb) ? json.adb : [],
 				user: json.user ?? null,
 			};
 		} catch (error) {
@@ -191,6 +193,7 @@
 				drives: externalData.drives,
 				swaps: Array.isArray(externalData.swaps) ? externalData.swaps : data.swaps,
 				mtp: Array.isArray(externalData.mtp) ? externalData.mtp : data.mtp,
+				adb: Array.isArray(externalData.adb) ? externalData.adb : data.adb,
 				user: externalData.user ?? data.user,
 			};
 		}
@@ -201,7 +204,8 @@
 		if (!target || loading) return;
 		const block = allDrives.find((d) => d.deviceNode === target);
 		const mtp = !block ? allMtp.find((d) => d.id === target) : null;
-		if (!block && !mtp) return;
+		const adb = !block && !mtp ? allAdb.find((d) => d.id === target) : null;
+		if (!block && !mtp && !adb) return;
 		if (block) {
 			const groupKey = block.parentDevice || block.deviceNode;
 			const next = new Set(expandedGroups);
@@ -234,6 +238,8 @@
 	const allDrives = $derived(data.drives ?? []);
 	const allSwaps = $derived(data.swaps ?? []);
 	const allMtp = $derived(data.mtp ?? []);
+	const allAdb = $derived(data.adb ?? []);
+	const readyAdbCount = $derived(allAdb.filter((d) => d.authorized).length);
 	const mountedMtpCount = $derived(allMtp.filter((d) => d.isMounted).length);
 	const swapTotalBytes = $derived(allSwaps.reduce((sum, s) => sum + (s.sizeBytes || 0), 0));
 	const swapUsedBytes = $derived(allSwaps.reduce((sum, s) => sum + (s.usedBytes || 0), 0));
@@ -489,6 +495,103 @@
 				</table>
 			</div>
 		{/if}
+
+		<div class="flex flex-col gap-2.5 pt-2 border-t border-white/5">
+			<div class="flex items-center justify-between gap-2 px-1">
+				<span class="text-xs font-medium text-zinc-300">ADB Devices</span>
+				<span class="text-xs text-zinc-400 tabular-nums">
+					{#if allAdb.length}
+						{allAdb.length} connected · {readyAdbCount} authorized
+					{:else}
+						None connected
+					{/if}
+				</span>
+			</div>
+
+			{#if allAdb.length === 0}
+				<div class="text-xs text-zinc-500 px-1 py-2">No ADB devices detected. Enable USB debugging on your Android device to browse via ADB.</div>
+			{:else}
+				<table class="w-full text-left border-collapse text-sm">
+					<thead class="bg-zinc-900/50 text-xs tracking-wider text-zinc-400">
+						<tr>
+							<th class="py-2 pl-4 pr-2 font-medium">Device</th>
+							<th class="py-2 px-3 font-medium hidden md:table-cell">Status</th>
+							<th class="py-2 px-3 font-medium hidden sm:table-cell w-40">Storage</th>
+							<th class="py-2 pl-3 pr-4 font-medium text-right">Actions</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y divide-white/5">
+						{#each allAdb as dev (dev.id)}
+							{@const isExpanded = expandedNode === dev.id}
+							{@const isHighlighted = activeHighlight === dev.id}
+							{@const pct = dev.sizeBytes > 0 ? Math.min(100, (dev.usedBytes / dev.sizeBytes) * 100) : 0}
+							<tr data-drive-row={dev.id} onclick={() => toggleExpand(dev.id)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!dev.authorized ? 'opacity-75 hover:opacity-100' : ''}">
+								<td class="py-2.5 pl-4 pr-2">
+									<div class="flex items-center gap-2 min-w-0">
+										<span class="shrink-0 text-zinc-400">{@html icons.get("android", "size-4")}</span>
+										<span class="text-xs text-zinc-200 truncate">{dev.display}</span>
+										<span class="text-xs px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 shrink-0">ADB</span>
+									</div>
+									<div class="text-xs text-zinc-500 truncate pl-6">
+										{[dev.manufacturer, dev.model].filter(Boolean).join(" ") || dev.serial}
+									</div>
+								</td>
+								<td class="py-2.5 px-3 text-xs hidden md:table-cell">
+									{#if dev.authorized}
+										<span class="text-zinc-300">Authorized</span>
+									{:else}
+										<span class="text-amber-300/90 capitalize">{dev.state} — allow USB debugging</span>
+									{/if}
+								</td>
+								<td class="py-2.5 px-3 hidden sm:table-cell">
+									{#if dev.sizeBytes > 0}
+										<div class="flex items-center gap-2">
+											<div class="grow h-1.5 rounded-full bg-white/5 overflow-hidden"><div class="h-full rounded-full bg-white/40" style:width={`${pct}%`}></div></div>
+											<span class="text-xs text-zinc-400 tabular-nums w-10 text-right">{pct.toFixed(0)}%</span>
+										</div>
+									{:else}
+										<span class="text-xs text-zinc-500">—</span>
+									{/if}
+								</td>
+								<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div class="inline-flex items-center gap-1.5" onclick={(e) => e.stopPropagation()}>
+										{#if dev.authorized && dev.path}
+											<Button variant="default" size="xs" onclick={() => onOpenPath(dev.path)} class="shrink-0 flex items-center gap-1.5">
+												<span>Open</span>
+												{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45 mt-0.5")}
+											</Button>
+										{/if}
+									</div>
+								</td>
+							</tr>
+							{#if isExpanded}
+								<tr class="bg-white/3">
+									<td colspan="4" class="pl-10 pr-4 py-3">
+										<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+											<div><span class="text-zinc-500 block">Backend</span><span class="text-zinc-300 uppercase">ADB</span></div>
+											<div><span class="text-zinc-500 block">Serial</span><span class="text-zinc-300 break-all">{dev.serial || "—"}</span></div>
+											<div><span class="text-zinc-500 block">State</span><span class="text-zinc-300 capitalize">{dev.state}</span></div>
+											<div><span class="text-zinc-500 block">Transport ID</span><span class="text-zinc-300">{dev.transportId || "—"}</span></div>
+											{#if dev.authorized && dev.sizeBytes > 0}
+												<div class="col-span-2 sm:col-span-4 flex items-center justify-between gap-3 pt-1">
+													<span class="text-zinc-300">Internal storage (/sdcard)</span>
+													<div class="flex items-center gap-2 shrink-0">
+														<div class="w-24 h-1.5 rounded-full bg-white/5 overflow-hidden"><div class="h-full rounded-full bg-white/40" style:width={`${pct}%`}></div></div>
+														<span class="text-zinc-400 tabular-nums">{dev.used} / {dev.size}</span>
+													</div>
+												</div>
+											{/if}
+										</div>
+									</td>
+								</tr>
+							{/if}
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+		</div>
 
 		<div class="flex flex-col gap-2.5 pt-2 border-t border-white/5">
 			<div class="flex items-center justify-between gap-2 px-1">

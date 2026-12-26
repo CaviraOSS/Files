@@ -8,11 +8,11 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isMtpPath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
 	let { item = null, directory = "/", defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
-	const inMtp = $derived(isMtpPath(directory));
+	const inMtp = $derived(isRemotePath(directory));
 
 	const HASH_ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
 

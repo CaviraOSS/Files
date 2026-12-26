@@ -9,6 +9,8 @@ export const CHROME_IMAGE_EXTS = new Set([
 const ARCHIVE_SUFFIXES = [".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar", ".gz", ".gzip", ".iso", ".zip", ".apk", ".jar", ".7z", ".rar"];
 
 export const isMtpPath = (val) => typeof val === "string" && /^\/mtp(?:\/|$)/.test(val);
+export const isAdbPath = (val) => typeof val === "string" && /^\/adb(?:\/|$)/.test(val);
+export const isRemotePath = (val) => isMtpPath(val) || isAdbPath(val);
 
 export async function apiOpenMtpFile(filePath, app = null) {
 	await apiFsAction({ action: "copy-temp", paths: [filePath] });

@@ -8,6 +8,9 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { extractArchiveEntries, getArchiveEntrySizes, isArchivePath, listArchiveEntries, parseArchivePath } from '../utils/archive.js';
 import { fetchMtpFile, isMtpPath, listMtpDir, summarizeMtp } from '../utils/mtp.js';
+import { fetchAdbFile, isAdbPath, listAdbDir, summarizeAdb } from '../utils/adb.js';
+const isRemote = (val) => isMtpPath(val) || isAdbPath(val);
+const fetchRemote = (val) => (isAdbPath(val) ? fetchAdbFile(val) : fetchMtpFile(val));
 import { CORS, SSE, cacheDir, fail, sha256 } from '../utils/shared.js';
 
 const exec = promisify(execFile);
@@ -58,7 +61,7 @@ app.post('/api/v1/files', async (req, res) => {
 
 async function serve(req, res, file) {
 	try {
-		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		if (isRemote(file)) file = await fetchRemote(file);
 		const stat = await fs.stat(file);
 		if (!stat.isFile()) return res.status(404).end();
 
@@ -94,7 +97,7 @@ async function hash(res, file, raw) {
 	try {
 		const algo = String(raw || 'sha256').toLowerCase();
 		if (!ALGOS.has(algo)) return fail(res, 400, 'Invalid path or algorithm');
-		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		if (isRemote(file)) file = await fetchRemote(file);
 		const digest = crypto.createHash(algo);
 		await pipeline(createReadStream(file), digest);
 		return res.json({ hash: digest.digest('hex') });
@@ -105,6 +108,7 @@ async function hash(res, file, raw) {
 
 async function list(res, dir) {
 	if (isMtpPath(dir)) return res.json(await listMtpDir(dir));
+	if (isAdbPath(dir)) return res.json(await listAdbDir(dir));
 	const archive = parseArchivePath(dir);
 	if (archive) {
 		const src = archive.archivePath;
@@ -139,7 +143,7 @@ async function list(res, dir) {
 }
 
 async function monitor(req, res, dir) {
-	if (isMtpPath(dir)) {
+	if (isRemote(dir)) {
 		res.writeHead(200, SSE);
 		res.write(': connected\n\n');
 		const ping = setInterval(() => { if (!res.writableEnded) res.write(': keep-alive\n\n'); }, 5000);
@@ -213,6 +217,7 @@ async function summary(res, body) {
 
 	const summaries = await Promise.all(targets.map(async (target) => {
 		if (isMtpPath(target)) return summarizeMtp(target);
+		if (isAdbPath(target)) return summarizeAdb(target);
 		if (!(await fs.stat(target)).isDirectory()) return { path: target, contents: 0, isDirectory: false };
 		let contents = 0;
 		const stack = [target];
@@ -246,7 +251,7 @@ function invalid(res, stat, headers) {
 
 async function thumbnail(res, file) {
 	try {
-		if (isMtpPath(file)) file = await fetchMtpFile(file);
+		if (isRemote(file)) file = await fetchRemote(file);
 		const src = path.resolve(file);
 		const stat = await fs.stat(src);
 		if (!stat.isFile()) return res.status(404).end();
@@ -351,7 +356,7 @@ async function search(res, body) {
 
 async function gitInfo(res, body) {
 	const { dir, cmd, branch: targetBranch } = body;
-	if (typeof dir !== 'string' || !dir || isMtpPath(dir) || parseArchivePath(dir)) return res.json({ isRepo: false });
+	if (typeof dir !== 'string' || !dir || isRemote(dir) || parseArchivePath(dir)) return res.json({ isRepo: false });
 	const stat = await fs.stat(dir).catch(() => null);
 	if (!stat?.isDirectory()) return res.json({ isRepo: false });
 

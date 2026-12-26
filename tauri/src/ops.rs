@@ -1,4 +1,8 @@
 use crate::{
+    adb::{
+        AdbStat, delete_adb, fetch_adb_file, get_cached_adb_file, is_adb_path, list_adb_dir,
+        measure_adb, mkdir_adb, new_file_adb, rename_adb, send_adb_file, stat_adb, unique_adb_name,
+    },
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path, safe_join, validate_archive_entries},
     mtp::{
         delete_mtp, fetch_mtp_file, get_cached_mtp_file, is_mtp_path, list_mtp_dir, measure_mtp,
@@ -7,6 +11,64 @@ use crate::{
     state::{AppState, OpGate, home_dir, now_ms},
     trash::{move_to_trash, restore_from_trash},
 };
+
+fn is_remote(val: &str) -> bool {
+    is_mtp_path(val) || is_adb_path(val)
+}
+
+fn cached_remote(val: &str, size: u64) -> Option<PathBuf> {
+    if is_adb_path(val) {
+        get_cached_adb_file(val, &AdbStat { is_dir: false, is_file: true, size })
+    } else {
+        get_cached_mtp_file(val, &crate::mtp::MtpStat { is_dir: false, is_file: true, size })
+    }
+}
+
+fn fetch_remote<F>(val: &str, gate: Option<&OpGate>, on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(u64, u64),
+{
+    if is_adb_path(val) {
+        fetch_adb_file(val, gate, on_progress)
+    } else {
+        fetch_mtp_file(val, gate, on_progress)
+    }
+}
+
+fn send_remote<F>(local: &Path, dst: &str, gate: Option<&OpGate>, on_progress: F) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
+    if is_adb_path(dst) {
+        send_adb_file(local, dst, gate, on_progress)
+    } else {
+        send_mtp_file(local, dst, gate, on_progress)
+    }
+}
+
+fn mkdir_remote(parent: &str, name: &str) -> Result<(), String> {
+    if is_adb_path(parent) { mkdir_adb(parent, name) } else { mkdir_mtp(parent, name) }
+}
+
+fn new_file_remote(parent: &str, name: &str) -> Result<(), String> {
+    if is_adb_path(parent) { new_file_adb(parent, name) } else { new_file_mtp(parent, name) }
+}
+
+fn rename_remote(target: &str, name: &str) -> Result<(), String> {
+    if is_adb_path(target) { rename_adb(target, name) } else { rename_mtp(target, name) }
+}
+
+fn delete_remote(target: &str) -> Result<(), String> {
+    if is_adb_path(target) { delete_adb(target) } else { delete_mtp(target) }
+}
+
+fn list_remote(dir: &str) -> Result<Vec<Value>, String> {
+    if is_adb_path(dir) { list_adb_dir(dir) } else { list_mtp_dir(dir) }
+}
+
+fn unique_remote_name(dir: &str, name: &str, is_dir: bool) -> Result<String, String> {
+    if is_adb_path(dir) { unique_adb_name(dir, name, is_dir) } else { unique_mtp_name(dir, name, is_dir) }
+}
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -136,7 +198,7 @@ fn unique_path(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
 }
 
 fn join_any(dir: &str, name: &str) -> String {
-    if is_mtp_path(dir) {
+    if is_remote(dir) {
         format!("{}/{}", dir.trim_end_matches('/'), name)
     } else {
         Path::new(dir).join(name).to_string_lossy().into_owned()
@@ -147,6 +209,9 @@ fn stat_any(target: &str) -> Result<Option<(bool, bool, u64)>, String> {
     if is_mtp_path(target) {
         return Ok(stat_mtp(target)?.map(|s| (s.is_dir, s.is_file, s.size)));
     }
+    if is_adb_path(target) {
+        return Ok(stat_adb(target)?.map(|s| (s.is_dir, s.is_file, s.size)));
+    }
     match fs::symlink_metadata(target) {
         Ok(m) => Ok(Some((m.is_dir(), m.is_file(), m.len()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -155,8 +220,8 @@ fn stat_any(target: &str) -> Result<Option<(bool, bool, u64)>, String> {
 }
 
 fn rm_any(target: &str) -> Result<(), String> {
-    if is_mtp_path(target) {
-        return delete_mtp(target);
+    if is_remote(target) {
+        return delete_remote(target);
     }
     let p = Path::new(target);
     match fs::symlink_metadata(p) {
@@ -168,8 +233,8 @@ fn rm_any(target: &str) -> Result<(), String> {
 }
 
 fn unique_any(dir: &str, name: &str, is_dir: bool) -> Result<String, String> {
-    if is_mtp_path(dir) {
-        Ok(join_any(dir, &unique_mtp_name(dir, name, is_dir)?))
+    if is_remote(dir) {
+        Ok(join_any(dir, &unique_remote_name(dir, name, is_dir)?))
     } else {
         Ok(unique_path(Path::new(dir), name, is_dir).to_string_lossy().into_owned())
     }
@@ -201,6 +266,8 @@ fn measure_local(src: &Path, total_bytes: &mut u64, total_items: &mut u64) -> Re
 fn measure_any(src: &str, total_bytes: &mut u64, total_items: &mut u64) -> Result<(), String> {
     if is_mtp_path(src) {
         measure_mtp(src, total_bytes, total_items)
+    } else if is_adb_path(src) {
+        measure_adb(src, total_bytes, total_items)
     } else {
         measure_local(Path::new(src), total_bytes, total_items)
     }
@@ -248,23 +315,23 @@ where
             return Err("Operation cancelled".to_string());
         }
     }
-    let src_mtp = is_mtp_path(src);
-    let dst_mtp = is_mtp_path(dst);
+    let src_rem = is_remote(src);
+    let dst_rem = is_remote(dst);
     let (is_dir, _is_file, size) = stat_any(src)?.ok_or_else(|| format!("ENOENT: no such file or directory, stat '{src}'"))?;
 
     if is_dir {
-        if dst_mtp {
-            if stat_mtp(dst)?.is_none() {
+        if dst_rem {
+            if stat_any(dst)?.is_none() {
                 let p = Path::new(dst);
-                let par = p.parent().and_then(|x| x.to_str()).unwrap_or("/mtp");
+                let par = p.parent().and_then(|x| x.to_str()).unwrap_or(if is_adb_path(dst) { "/adb" } else { "/mtp" });
                 let nm = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                mkdir_mtp(par, nm)?;
+                mkdir_remote(par, nm)?;
             }
         } else {
             fs::create_dir_all(dst).map_err(|e| e.to_string())?;
         }
-        let children: Vec<(String, String)> = if src_mtp {
-            list_mtp_dir(src)?
+        let children: Vec<(String, String)> = if src_rem {
+            list_remote(src)?
                 .into_iter()
                 .filter_map(|v| {
                     Some((
@@ -289,7 +356,7 @@ where
         return Ok(());
     }
 
-    if !src_mtp && !dst_mtp {
+    if !src_rem && !dst_rem {
         let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
         if overwrite {
             rm_any(dst)?;
@@ -316,8 +383,8 @@ where
     }
 
     let base_bytes = *bytes;
-    if src_mtp && !dst_mtp {
-        let local_tmp = fetch_mtp_file(src, gate, |sent, _| report(base_bytes + sent, *items, false))?;
+    if src_rem && !dst_rem {
+        let local_tmp = fetch_remote(src, gate, |sent, _| report(base_bytes + sent, *items, false))?;
         if overwrite {
             rm_any(dst)?;
         }
@@ -326,24 +393,23 @@ where
         }
         fs::copy(&local_tmp, dst).map_err(|e| e.to_string())?;
         *bytes = base_bytes + size;
-    } else if !src_mtp && dst_mtp {
-        if overwrite && stat_mtp(dst)?.is_some() {
-            delete_mtp(dst)?;
+    } else if !src_rem && dst_rem {
+        if overwrite && stat_any(dst)?.is_some() {
+            delete_remote(dst)?;
         }
-        send_mtp_file(Path::new(src), dst, gate, |sent, _| report(base_bytes + sent, *items, false))?;
+        send_remote(Path::new(src), dst, gate, |sent, _| report(base_bytes + sent, *items, false))?;
         *bytes = base_bytes + size;
     } else {
-        let st = crate::mtp::MtpStat { is_dir: false, is_file: true, size };
-        let cached = get_cached_mtp_file(src, &st);
+        let cached = cached_remote(src, size);
         let local_tmp = match &cached {
             Some(c) => c.clone(),
-            None => fetch_mtp_file(src, gate, |sent, _| report(base_bytes + sent / 2, *items, false))?,
+            None => fetch_remote(src, gate, |sent, _| report(base_bytes + sent / 2, *items, false))?,
         };
-        if overwrite && stat_mtp(dst)?.is_some() {
-            delete_mtp(dst)?;
+        if overwrite && stat_any(dst)?.is_some() {
+            delete_remote(dst)?;
         }
         let has_cache = cached.is_some();
-        send_mtp_file(&local_tmp, dst, gate, |sent, _| {
+        send_remote(&local_tmp, dst, gate, |sent, _| {
             let offset = if has_cache { sent } else { size / 2 + sent / 2 };
             report(base_bytes + offset, *items, false);
         })?;
@@ -487,12 +553,12 @@ pub fn fs_suggest(dir: String, name: String, directory: Option<bool>) -> Result<
         return Err("Invalid destination or name".to_string());
     }
     let is_dir = directory.unwrap_or(false);
-    if is_mtp_path(&dir) {
-        let st = stat_mtp(&dir)?.ok_or_else(|| "Destination is not a directory".to_string())?;
-        if !st.is_dir {
+    if is_remote(&dir) {
+        let st = stat_any(&dir)?.ok_or_else(|| "Destination is not a directory".to_string())?;
+        if !st.0 {
             return Err("Destination is not a directory".to_string());
         }
-        return Ok(json!({ "name": unique_mtp_name(&dir, &name, is_dir)? }));
+        return Ok(json!({ "name": unique_remote_name(&dir, &name, is_dir)? }));
     }
     let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
     if !st.is_dir() {
@@ -606,21 +672,21 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
 
             if action == "copy-temp" {
                 let p = &targets[0];
-                if !is_mtp_path(p) {
+                if !is_remote(p) {
                     return Ok(json!({ "ok": true, "tempPath": p }));
                 }
-                let mst = stat_mtp(p)?.ok_or_else(|| format!("ENOENT: {p}"))?;
-                if !mst.is_file {
+                let (is_dir, is_file, size) = stat_any(p)?.ok_or_else(|| format!("ENOENT: {p}"))?;
+                if is_dir || !is_file {
                     return Err("Item is not a file".to_string());
                 }
-                set_totals(Some(mst.size), 1);
+                set_totals(Some(size), 1);
                 report(0, 0, true);
-                if let Some(c) = get_cached_mtp_file(p, &mst) {
-                    report(mst.size, 1, true);
+                if let Some(c) = cached_remote(p, size) {
+                    report(size, 1, true);
                     return Ok(json!({ "ok": true, "tempPath": c.to_string_lossy(), "cached": true }));
                 }
-                let tmp = fetch_mtp_file(p, gate.as_deref(), |sent, _| report(sent, 0, false))?;
-                report(mst.size, 1, true);
+                let tmp = fetch_remote(p, gate.as_deref(), |sent, _| report(sent, 0, false))?;
+                report(size, 1, true);
                 return Ok(json!({ "ok": true, "tempPath": tmp.to_string_lossy(), "cached": false }));
             }
 
@@ -655,7 +721,7 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                 if !conflicts.is_empty() {
                     return Err(json!({ "status": 409, "error": "Destination name conflict", "conflicts": conflicts }).to_string());
                 }
-                if action == "copy" || (action == "move" && (is_mtp_path(&dest) || targets.iter().any(|t| is_mtp_path(t)))) {
+                if action == "copy" || (action == "move" && (is_remote(&dest) || targets.iter().any(|t| is_remote(t)))) {
                     let (mut tb, mut ti) = (0_u64, 0_u64);
                     for p in &targets {
                         if choice_for(p).map(|(r, _)| r == "skip").unwrap_or(false) {
@@ -671,7 +737,7 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
             if action == "compress" {
                 let mut staged = Vec::new();
                 for t in &targets {
-                    staged.push(if is_mtp_path(t) { fetch_mtp_file(t, gate.as_deref(), |_, _| {})? } else { PathBuf::from(t) });
+                    staged.push(if is_remote(t) { fetch_remote(t, gate.as_deref(), |_, _| {})? } else { PathBuf::from(t) });
                 }
                 let parent = Path::new(&targets[0]).parent().unwrap_or_else(|| Path::new("/"));
                 let out_name = if targets.len() == 1 {
@@ -698,7 +764,7 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     if !is_archive_path(src) {
                         return Err(format!("Unsupported archive format: {src}"));
                     }
-                    let local = if is_mtp_path(src) { fetch_mtp_file(src, gate.as_deref(), |_, _| {})? } else { PathBuf::from(src) };
+                    let local = if is_remote(src) { fetch_remote(src, gate.as_deref(), |_, _| {})? } else { PathBuf::from(src) };
                     let (entries, _) = list_archive(&local.to_string_lossy())?;
                     items.push((src.clone(), local, entries.len().max(1) as u64));
                 }
@@ -761,7 +827,7 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     if action == "copy" {
                         copy_any(p, &dst, false, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
                     } else if action == "move" {
-                        let cross = is_mtp_path(p) || is_mtp_path(&dest);
+                        let cross = is_remote(p) || is_remote(&dest);
                         if cross {
                             copy_any(p, &dst, false, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
                             rm_any(p)?;
@@ -782,19 +848,19 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                 }
                 match action.as_str() {
                     "new-folder" => {
-                        if is_mtp_path(p) { mkdir_mtp(p, &name)?; } else { fs::create_dir(Path::new(p).join(&name)).map_err(|e| e.to_string())?; }
+                        if is_remote(p) { mkdir_remote(p, &name)?; } else { fs::create_dir(Path::new(p).join(&name)).map_err(|e| e.to_string())?; }
                     }
                     "new-file" => {
-                        if is_mtp_path(p) { new_file_mtp(p, &name)?; } else { File::create_new(Path::new(p).join(&name)).map_err(|e| e.to_string())?; }
+                        if is_remote(p) { new_file_remote(p, &name)?; } else { File::create_new(Path::new(p).join(&name)).map_err(|e| e.to_string())?; }
                     }
                     "rename" => {
-                        if is_mtp_path(p) { rename_mtp(p, &name)?; } else {
+                        if is_remote(p) { rename_remote(p, &name)?; } else {
                             let par = Path::new(p).parent().unwrap_or_else(|| Path::new("/"));
                             fs::rename(p, par.join(&name)).map_err(|e| e.to_string())?;
                         }
                     }
                     "trash" => {
-                        if is_mtp_path(p) { delete_mtp(p)?; } else { move_to_trash(p)?; }
+                        if is_remote(p) { delete_remote(p)?; } else { move_to_trash(p)?; }
                     }
                     "restore" => { restore_from_trash(p)?; }
                     "delete-permanent" => { rm_any(p)?; }
@@ -999,25 +1065,6 @@ fn has_bin(bin: &str) -> bool {
     false
 }
 
-fn terminal_args(bin: &str, dir: &str) -> Vec<String> {
-    let name = Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin);
-    match name {
-        "kitty" => vec!["--directory".into(), dir.into()],
-        "konsole" => vec!["--workdir".into(), dir.into()],
-        "wezterm" => vec!["start".into(), "--cwd".into(), dir.into()],
-        "ghostty" | "gnome-terminal" | "xfce4-terminal" | "terminator" | "mate-terminal" | "lxterminal" => {
-            vec![format!("--working-directory={dir}")]
-        }
-        "ptyxis" => vec!["--new-window".into(), "--working-directory".into(), dir.into()],
-        "alacritty" | "foot" | "tilix" => vec!["--working-directory".into(), dir.into()],
-        "qterminal" => vec!["-w".into(), dir.into()],
-        "sakura" => vec!["-d".into(), dir.into()],
-        "rio" => vec!["--working-dir".into(), dir.into()],
-        "urxvt" | "rxvt-unicode" => vec!["-cd".into(), dir.into()],
-        _ => Vec::new(),
-    }
-}
-
 fn general_config(state: &AppState) -> (String, Vec<String>) {
     let cfg = state.db.get("config", "general").unwrap_or(Value::Null);
     let pref = cfg
@@ -1073,11 +1120,87 @@ pub fn list_terminals(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({ "terminals": terminals, "preferred": pref }))
 }
 
+fn terminal_exec_args(bin: &str, dir: &str, command: &[String]) -> Vec<String> {
+    let name = Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin);
+    let mut args = match name {
+        "kitty" => {
+            let mut v = vec!["--directory".into(), dir.into()];
+            v.extend(command.iter().cloned());
+            return v;
+        }
+        "konsole" => vec!["--workdir".into(), dir.into()],
+        "wezterm" => {
+            let mut v = vec!["start".into(), "--cwd".into(), dir.into()];
+            if !command.is_empty() {
+                v.push("--".into());
+                v.extend(command.iter().cloned());
+            }
+            return v;
+        }
+        "ghostty" | "gnome-terminal" | "xfce4-terminal" | "terminator" | "mate-terminal" | "lxterminal" => {
+            vec![format!("--working-directory={dir}")]
+        }
+        "ptyxis" => {
+            let mut v = vec!["--new-window".into(), "--working-directory".into(), dir.into()];
+            if !command.is_empty() {
+                v.push("-x".into());
+                v.extend(command.iter().cloned());
+            }
+            return v;
+        }
+        "alacritty" | "foot" | "tilix" => vec!["--working-directory".into(), dir.into()],
+        "qterminal" => vec!["-w".into(), dir.into()],
+        "sakura" => vec!["-d".into(), dir.into()],
+        "rio" => vec!["--working-dir".into(), dir.into()],
+        "urxvt" | "rxvt-unicode" => vec!["-cd".into(), dir.into()],
+        _ => Vec::new(),
+    };
+    if !command.is_empty() {
+        args.push("-e".into());
+        args.extend(command.iter().cloned());
+    }
+    args
+}
+
+fn resolve_terminal(state: &AppState, preferred: Option<&str>) -> Option<String> {
+    let (saved_pref, order) = general_config(state);
+    let list = installed_terminals(&order);
+    preferred
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && has_bin(s))
+        .map(String::from)
+        .or_else(|| {
+            let s = saved_pref.trim();
+            if !s.is_empty() && has_bin(s) {
+                Some(s.to_string())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            list.first()
+                .and_then(|v| v.get("bin").and_then(|b| b.as_str()).map(String::from))
+        })
+}
+
+fn is_terminal_editor(bin: &str, id: &str) -> bool {
+    let base = Path::new(bin)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(bin)
+        .to_ascii_lowercase();
+    let id_base = id.trim_end_matches(".desktop").to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "nvim" | "neovim" | "vim" | "vi" | "nano" | "micro" | "hx" | "helix" | "kak"
+    ) || matches!(id_base.as_str(), "nvim" | "neovim" | "vim" | "nano" | "micro" | "helix")
+}
+
 #[tauri::command]
-pub fn open_item(path: String, app: Option<Value>) -> Result<Value, String> {
+pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
     let mut target = path.clone();
-    if is_mtp_path(&path) {
-        target = fetch_mtp_file(&path, None, |_, _| {})?.to_string_lossy().into_owned();
+    if is_remote(&path) {
+        target = fetch_remote(&path, None, |_, _| {})?.to_string_lossy().into_owned();
     }
     if let Some(arch) = parse_archive_path(&path) {
         if arch.entry_path.is_empty() {
@@ -1113,14 +1236,40 @@ pub fn open_item(path: String, app: Option<Value>) -> Result<Value, String> {
     };
     let cmd = cfg.get("command").and_then(|v| v.as_str()).unwrap_or("").trim();
     let id = cfg.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if id.ends_with(".desktop") {
+    let parts: Vec<String> = cmd
+        .split_whitespace()
+        .filter(|p| !matches!(*p, "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%i" | "%c" | "%k"))
+        .map(String::from)
+        .collect();
+    let first_bin = parts.first().map(String::as_str).unwrap_or("");
+    if is_terminal_editor(first_bin, id) {
+        let term = resolve_terminal(&state, None)
+            .ok_or_else(|| "No supported terminal emulator is installed to launch this editor".to_string())?;
+        let dir = Path::new(&target)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/".to_string());
+        let mut launch_cmd = if !parts.is_empty() {
+            parts.clone()
+        } else {
+            vec![id.trim_end_matches(".desktop").to_string()]
+        };
+        launch_cmd.push(target.clone());
+        let args = terminal_exec_args(&term, &dir, &launch_cmd);
+        Command::new(&term)
+            .args(&args)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to launch {term}: {e}"))?;
+    } else if id.ends_with(".desktop") {
         let app_id = id.trim_end_matches(".desktop");
         Command::new("gtk-launch").args([app_id, &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-    } else if !cmd.is_empty() {
-        let parts: Vec<&str> = cmd.split_whitespace().collect();
-        if let Some((bin, args)) = parts.split_first() {
-            Command::new(bin).args(args).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-        }
+    } else if let Some((bin, args)) = parts.split_first() {
+        Command::new(bin).args(args).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     } else {
         Command::new("xdg-open").arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     }
@@ -1129,27 +1278,9 @@ pub fn open_item(path: String, app: Option<Value>) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option<String>) -> Result<Value, String> {
-    let (saved_pref, order) = general_config(&state);
-    let list = installed_terminals(&order);
-    let chosen = preferred
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && has_bin(s))
-        .map(String::from)
-        .or_else(|| {
-            let s = saved_pref.trim();
-            if !s.is_empty() && has_bin(s) {
-                Some(s.to_string())
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            list.first()
-                .and_then(|v| v.get("bin").and_then(|b| b.as_str()).map(String::from))
-        })
+    let chosen = resolve_terminal(&state, preferred.as_deref())
         .ok_or_else(|| "No supported terminal emulator is installed".to_string())?;
-    let args = terminal_args(&chosen, &path);
+    let args = terminal_exec_args(&chosen, &path, &[]);
     Command::new(&chosen)
         .args(&args)
         .current_dir(&path)
@@ -1189,11 +1320,11 @@ pub fn upload_file(dir: String, name: String, data: Vec<u8>) -> Result<Value, St
     if dir.is_empty() || !valid_name(&name) {
         return Err("Invalid directory or filename".to_string());
     }
-    if is_mtp_path(&dir) {
-        let tmp = std::env::temp_dir().join(format!("files-mtp-up-{}-{}", std::process::id(), now_ms()));
+    if is_remote(&dir) {
+        let tmp = std::env::temp_dir().join(format!("files-rem-up-{}-{}", std::process::id(), now_ms()));
         fs::write(&tmp, &data).map_err(|e| e.to_string())?;
         let dest = join_any(&dir, &name);
-        let res = send_mtp_file(&tmp, &dest, None, |_, _| {});
+        let res = send_remote(&tmp, &dest, None, |_, _| {});
         let _ = fs::remove_file(&tmp);
         res?;
         return Ok(json!({ "ok": true, "name": name }));

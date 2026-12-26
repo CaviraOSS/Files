@@ -59,6 +59,7 @@ export const CONFIG_DEFAULTS = {
 		modalsInNewWindow: false,
 		preferredTerminal: "",
 		terminalOrder: [],
+		preferAdb: true,
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...THEME_DEFAULTS },

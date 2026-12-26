@@ -42,6 +42,55 @@
 		deviceMenu = null;
 	}
 
+	const preferAdb = $derived(appConfig.values.general.preferAdb ?? true);
+	const normKey = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+	const androidDevices = $derived.by(() => {
+		const mtps = data.mtp ?? [];
+		const adbs = data.adb ?? [];
+		const usedAdb = new Set();
+		const rows = [];
+		for (const mtp of mtps) {
+			const mSerial = normKey(mtp.serial);
+			const mModel = normKey(mtp.model);
+			const adb = adbs.find((a) => {
+				if (usedAdb.has(a.id)) return false;
+				const aSerial = normKey(a.serial);
+				const aModel = normKey(a.model);
+				if (mSerial && aSerial && mSerial === aSerial) return true;
+				if (mModel && aModel && mModel.length >= 3 && (mModel === aModel || mModel.includes(aModel) || aModel.includes(mModel))) return true;
+				return false;
+			}) || null;
+			if (adb) usedAdb.add(adb.id);
+			const useAdb = Boolean(adb?.authorized && adb.path && (preferAdb || !mtp.path));
+			const openPath = useAdb ? adb.path : (mtp.path || (adb?.authorized ? adb.path : null));
+			rows.push({
+				id: mtp.id,
+				display: adb?.display || mtp.display,
+				mtp,
+				adb,
+				mode: useAdb ? "adb" : (mtp.path ? "mtp" : (adb ? "adb" : "mtp")),
+				openPath,
+				mounted: Boolean(openPath),
+				hint: useAdb ? adb.path : (mtp.path || (adb && !adb.authorized ? `ADB ${adb.state} — allow USB debugging` : "Not mounted")),
+			});
+		}
+		for (const adb of adbs) {
+			if (usedAdb.has(adb.id)) continue;
+			rows.push({
+				id: adb.id,
+				display: adb.display,
+				mtp: null,
+				adb,
+				mode: "adb",
+				openPath: adb.authorized ? adb.path : null,
+				mounted: Boolean(adb.authorized && adb.path),
+				hint: adb.authorized ? adb.path : `ADB ${adb.state} — allow USB debugging`,
+			});
+		}
+		return rows;
+	});
+
 	async function mtpToggle(dev) {
 		if (!dev || busyDrive) return;
 		busyDrive = dev.id;
@@ -381,27 +430,27 @@
 					<ErrorBanner compact title="" error={rowErr.message} raw={rowErr.raw} onDismiss={() => (driveError = null)} class="-mt-1 rounded-t-none rounded-b-xl py-2 hover:pr-4 bg-red-500/8" />
 				{/if}
 			{/each}
-			{#each data.mtp ?? [] as dev (dev.id)}
-				{@const active = tabManager.currentMode === "files" && dev.path && tabManager.currentTabPath.startsWith(dev.path)}
-				{@const mounted = Boolean(dev.isMounted && dev.path)}
-				{@const rowErr = driveError?.id === dev.id ? driveError : null}
+			{#each androidDevices as dev (dev.id)}
+				{@const active = tabManager.currentMode === "files" && ((dev.adb?.path && tabManager.currentTabPath.startsWith(dev.adb.path)) || (dev.mtp?.path && tabManager.currentTabPath.startsWith(dev.mtp.path)))}
+				{@const mounted = dev.mounted}
+				{@const rowErr = driveError?.id === dev.id || (dev.mtp && driveError?.id === dev.mtp.id) ? driveError : null}
 				<div class="group/card rounded-sm first:rounded-t-xl last:rounded-b-xl overflow-hidden flex flex-col">
 					<div
 						role="presentation"
-						oncontextmenu={(e) => openDeviceMenu(e, "mtp", dev)}
+						oncontextmenu={(e) => openDeviceMenu(e, "android", dev)}
 						class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 hover:bg-zinc-900'} transition-colors">
 						<Button
 							variant="raw"
 							size="none"
-							title={mounted ? dev.path : "Not mounted"}
-							onclick={(e) => tabManager.openSidebarItem(e, dev.path ? { path: dev.path } : { mode: "drives" }, data.user?.home || "/")}
+							title={dev.hint}
+							onclick={(e) => tabManager.openSidebarItem(e, dev.openPath ? { path: dev.openPath } : { mode: "drives" }, data.user?.home || "/")}
 							class="grow min-w-0 px-4 py-2 flex items-center gap-4 cursor-pointer">
 							<span class="shrink-0 transition-all {mounted ? '' : 'grayscale opacity-50 group-hover:grayscale-0 group-hover:opacity-100'}">
 								{@html icons.material("android", "size-5 -mt-0.5") || icons.get("android", "size-5")}
 							</span>
 							<span class="truncate transition-colors {mounted ? '' : 'text-zinc-500 group-hover:text-zinc-200'}">{busyDrive === dev.id ? "Working..." : dev.display}</span>
 						</Button>
-						{#if dev.isMounted && dev.uri && !dev.uri.startsWith("kmtp://")}
+						{#if dev.mtp?.isMounted && dev.mtp.uri && !dev.mtp.uri.startsWith("kmtp://")}
 							<Button
 								variant="raw"
 								size="none"
@@ -410,13 +459,15 @@
 								disabled={busyDrive !== null}
 								onclick={(e) => {
 									e.stopPropagation();
-									mtpToggle(dev);
+									mtpToggle(dev.mtp);
 								}}
 								class="mr-2 p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer disabled:opacity-40">
 								{@html icons.get("unmount", "size-4")}
 							</Button>
-						{:else if !mounted}
-							<span title="Not mounted" class="mr-3.5 size-1.5 rounded-full border border-zinc-500/80 shrink-0 group-hover:border-zinc-300 transition-colors"></span>
+						{:else if mounted}
+							<span class="mr-3 text-xs uppercase tracking-wide text-zinc-500 shrink-0">{dev.mode}</span>
+						{:else}
+							<span title={dev.hint} class="mr-3.5 size-1.5 rounded-full border border-zinc-500/80 shrink-0 group-hover:border-zinc-300 transition-colors"></span>
 						{/if}
 					</div>
 				</div>
@@ -468,10 +519,13 @@
 </div>
 
 {#if deviceMenu}
-	{@const isMtp = deviceMenu.kind === "mtp"}
+	{@const isAndroid = deviceMenu.kind === "android"}
 	{@const target = deviceMenu.item}
-	{@const canMountToggle = isMtp ? Boolean(target.uri && !target.uri.startsWith("kmtp://")) : canToggleBlock(target)}
-	{@const hasPath = Boolean(target.path)}
+	{@const mtpDev = isAndroid ? target.mtp : null}
+	{@const adbDev = isAndroid ? target.adb : null}
+	{@const canMountToggle = isAndroid ? Boolean(mtpDev?.uri && !mtpDev.uri.startsWith("kmtp://")) : canToggleBlock(target)}
+	{@const defaultPath = isAndroid ? target.openPath : target.path}
+	{@const hasPath = Boolean(defaultPath)}
 	<div
 		bind:this={deviceMenuEl}
 		role="menu"
@@ -479,7 +533,43 @@
 		oncontextmenu={(e) => e.preventDefault()}
 		style:left={`${deviceMenuPos.x}px`}
 		style:top={`${deviceMenuPos.y}px`}
-		class="fixed z-50 w-48 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl py-1.5 px-1.25 flex flex-col gap-0.5 text-xs select-none">
+		class="fixed z-50 w-52 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl py-1.5 px-1.25 flex flex-col gap-0.5 text-xs select-none">
+		{#if isAndroid}
+			{#if adbDev}
+				<Button
+					variant="menu"
+					size="none"
+					role="menuitem"
+					disabled={!adbDev.authorized || !adbDev.path}
+					title={adbDev.authorized ? adbDev.path : `ADB ${adbDev.state} — allow USB debugging on device`}
+					onclick={(e) => {
+						const p = adbDev.path;
+						closeDeviceMenu();
+						if (p) tabManager.openSidebarItem(e, { path: p }, data.user?.home || "/");
+					}}
+					class="px-2.5 py-1.5">
+					<span class="shrink-0 text-zinc-400">{@html icons.get("android", "size-3.5")}</span>
+					<span class="truncate">{adbDev.authorized ? "Open with ADB" : `ADB (${adbDev.state})`}</span>
+				</Button>
+			{/if}
+			{#if mtpDev}
+				<Button
+					variant="menu"
+					size="none"
+					role="menuitem"
+					disabled={!mtpDev.path}
+					onclick={(e) => {
+						const p = mtpDev.path;
+						closeDeviceMenu();
+						if (p) tabManager.openSidebarItem(e, { path: p }, data.user?.home || "/");
+					}}
+					class="px-2.5 py-1.5">
+					<span class="shrink-0 text-zinc-400">{@html icons.get("sdcard", "size-3.5")}</span>
+					<span class="truncate">Open with MTP</span>
+				</Button>
+			{/if}
+			<div class="my-1 border-t border-white/10"></div>
+		{/if}
 		{#if canMountToggle}
 			<Button
 				variant="menu"
@@ -487,15 +577,14 @@
 				role="menuitem"
 				disabled={busyDrive !== null}
 				onclick={(e) => {
-					const item = target;
-					const mtp = isMtp;
+					const item = isAndroid ? mtpDev : target;
 					closeDeviceMenu();
-					if (mtp) mtpToggle(item);
+					if (isAndroid) mtpToggle(item);
 					else driveAction(e, item, Boolean(item.isMounted), true);
 				}}
 				class="px-2.5 py-1.5">
-				<span class="shrink-0 text-zinc-400">{@html icons.get("unmount", target.isMounted ? "size-3.5" : "size-3.5 rotate-180")}</span>
-				<span class="truncate">{target.isMounted ? "Unmount" : "Mount"}</span>
+				<span class="shrink-0 text-zinc-400">{@html icons.get("unmount", (isAndroid ? mtpDev?.isMounted : target.isMounted) ? "size-3.5" : "size-3.5 rotate-180")}</span>
+				<span class="truncate">{(isAndroid ? mtpDev?.isMounted : target.isMounted) ? "Unmount" : "Mount"}</span>
 			</Button>
 		{/if}
 		<Button
@@ -505,7 +594,7 @@
 			disabled={!hasPath}
 			onclick={() => {
 				closeDeviceMenu();
-				if (target.path) tabManager.addTab(target.path);
+				if (defaultPath) tabManager.addTab(defaultPath);
 			}}
 			class="px-2.5 py-1.5">
 			<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>
@@ -517,7 +606,7 @@
 			size="none"
 			role="menuitem"
 			onclick={() => {
-				const id = isMtp ? target.id : target.deviceNode;
+				const id = isAndroid ? (mtpDev?.id || adbDev?.id || target.id) : target.deviceNode;
 				closeDeviceMenu();
 				onOpenDriveProperties(id);
 			}}

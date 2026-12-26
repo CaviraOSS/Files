@@ -11,6 +11,17 @@ import crypto from "node:crypto";
 import moveToTrash, { restoreFromTrash } from "../utils/trash.js";
 import { extractArchiveEntries, isArchivePath, listArchiveEntries, parseArchivePath, validateArchiveEntries } from "../utils/archive.js";
 import { deleteMtp, fetchMtpFile, getCachedMtpFile, isMtpPath, listMtpDir, measureMtp, mkdirMtp, newFileMtp, renameMtp, sendMtpFile, statMtp, uniqueMtpName } from "../utils/mtp.js";
+import { deleteAdb, fetchAdbFile, getCachedAdbFile, isAdbPath, listAdbDir, measureAdb, mkdirAdb, newFileAdb, renameAdb, sendAdbFile, statAdb, uniqueAdbName } from "../utils/adb.js";
+const isRemote = (val) => isMtpPath(val) || isAdbPath(val);
+const sameRemote = (a, b) => (isAdbPath(a) ? "adb" : isMtpPath(a) ? "mtp" : "fs") === (isAdbPath(b) ? "adb" : isMtpPath(b) ? "mtp" : "fs");
+const fetchRemote = (val, opts) => (isAdbPath(val) ? fetchAdbFile(val, opts) : fetchMtpFile(val, opts));
+const sendRemote = (local, dst, opts) => (isAdbPath(dst) ? sendAdbFile(local, dst, opts) : sendMtpFile(local, dst, opts));
+const cachedRemote = (val, st) => (isAdbPath(val) ? getCachedAdbFile(val, st) : getCachedMtpFile(val, st));
+const mkdirRemote = (p, name) => (isAdbPath(p) ? mkdirAdb(p, name) : mkdirMtp(p, name));
+const newFileRemote = (p, name) => (isAdbPath(p) ? newFileAdb(p, name) : newFileMtp(p, name));
+const renameRemote = (p, name) => (isAdbPath(p) ? renameAdb(p, name) : renameMtp(p, name));
+const deleteRemote = (p) => (isAdbPath(p) ? deleteAdb(p) : deleteMtp(p));
+const listRemote = (p) => (isAdbPath(p) ? listAdbDir(p) : listMtpDir(p));
 import { SSE } from "../utils/shared.js";
 
 const exec = promisify(execFile);
@@ -89,10 +100,10 @@ app.get("/api/v1/fs/suggest", async (req, res) => {
 	const { dir, name, directory } = req.query;
 	if (!dir || !name || !validName(name)) return res.status(400).json({ error: "Invalid destination or name" });
 	try {
-		if (isMtpPath(dir)) {
-			const st = await statMtp(dir);
+		if (isRemote(dir)) {
+			const st = await statAny(dir);
 			if (!st?.isDirectory) return res.status(400).json({ error: "Destination is not a directory" });
-			return res.json({ name: await uniqueMtpName(dir, name, directory === "true") });
+			return res.json({ name: isAdbPath(dir) ? await uniqueAdbName(dir, name, directory === "true") : await uniqueMtpName(dir, name, directory === "true") });
 		}
 		if (!(await fs.stat(dir)).isDirectory()) return res.status(400).json({ error: "Destination is not a directory" });
 		res.json({ name: path.basename(await uniquePath(dir, name, directory === "true")) });
@@ -215,8 +226,8 @@ app.post("/api/v1/open", async (req, res) => {
 	if (!rawTarget) return res.status(400).json({ error: "Missing path" });
 	let target = rawTarget;
 	try {
-		if (isMtpPath(rawTarget)) {
-			target = await fetchMtpFile(rawTarget);
+		if (isRemote(rawTarget)) {
+			target = await fetchRemote(rawTarget);
 		}
 		const archive = parseArchivePath(rawTarget);
 		if (archive) {
@@ -264,11 +275,19 @@ app.post("/api/v1/open", async (req, res) => {
 			else if (cmd) { const [bin, ...args] = tokenize(cmd); spawnDetached(bin, [...args, target]); }
 			else await exec("cmd", ["/c", "start", "", target]);
 		} else {
-			const [bin, ...args] = cmd ? tokenize(cmd) : [];
-			if (["nvim", "neovim"].includes(path.basename(bin || "").toLowerCase())) {
-				const term = terminal();
-				if (!term) throw new Error("No supported terminal emulator is installed to launch Neovim");
-				await spawnApplication(term, terminalArgs(term, path.dirname(target), [bin, ...args, target]));
+			const [bin, ...args] = (cmd ? tokenize(cmd) : []).filter((p) => !["%f", "%F", "%u", "%U", "%d", "%D", "%i", "%c", "%k"].includes(p));
+			const editorBase = path.basename(bin || "").toLowerCase();
+			const idBase = id.replace(/\.desktop$/i, "").toLowerCase();
+			const isTermEditor = ["nvim", "neovim", "vim", "vi", "nano", "micro", "hx", "helix", "kak"].includes(editorBase) || ["nvim", "neovim", "vim", "nano", "micro", "helix"].includes(idBase);
+			if (isTermEditor) {
+				const gen = db.get("config", "general") || {};
+				const pref = typeof gen.preferredTerminal === "string" ? gen.preferredTerminal.trim() : "";
+				const order = Array.isArray(gen.terminalOrder) ? gen.terminalOrder : [];
+				const term = terminal(pref, order);
+				if (!term) throw new Error("No supported terminal emulator is installed to launch this editor");
+				const dir = path.dirname(target);
+				const launch = bin ? [bin, ...args, target] : [idBase, target];
+				await spawnApplication(term, terminalArgs(term, dir, launch), { cwd: dir });
 			} else if (id.endsWith(".desktop")) {
 				const child = spawnDetached("gtk-launch", [id.replace(/\.desktop$/, ""), target]);
 				child.on("error", () => { if (cmd) { const [b, ...a] = tokenize(cmd); spawnDetached(b, [...a, target]); } });
@@ -333,11 +352,11 @@ app.post("/api/v1/fs", async (req, res) => {
 		await wait(gate);
 		if (action === "copy-temp") {
 			const p = targets[0];
-			if (!isMtpPath(p)) return res.json({ ok: true, tempPath: p });
-			const st = await statMtp(p);
+			if (!isRemote(p)) return res.json({ ok: true, tempPath: p });
+			const st = await statAny(p);
 			if (!st?.isFile) return res.status(400).json({ error: "Item is not a file" });
 			report({ totalBytes: st.size, totalItems: 1, bytesTransferred: 0, completedItems: 0 }, true);
-			const cached = await getCachedMtpFile(p, st);
+			const cached = await cachedRemote(p, st);
 			if (cached) {
 				report({ bytesTransferred: st.size, completedItems: 1 }, true);
 				return res.json({ ok: true, tempPath: cached, cached: true });
@@ -345,7 +364,7 @@ app.post("/api/v1/fs", async (req, res) => {
 			const ac = new AbortController();
 			if (gate) gate.abort = ac;
 			try {
-				const tempPath = await fetchMtpFile(p, {
+				const tempPath = await fetchRemote(p, {
 					signal: ac.signal,
 					onProgress: (sent, total) => report({ bytesTransferred: sent, totalBytes: total || st.size }),
 				});
@@ -360,7 +379,7 @@ app.post("/api/v1/fs", async (req, res) => {
 			if (!dest) return res.status(400).json({ error: "Missing destination path" });
 			if (resMode && !RESOLUTIONS.has(resMode)) return res.status(400).json({ error: "Invalid conflict resolution" });
 			if (choices !== undefined && (!choices || typeof choices !== "object" || Array.isArray(choices))) return res.status(400).json({ error: "Invalid conflict choices" });
-			if (action === "link" && (isMtpPath(dest) || targets.some(isMtpPath))) return res.status(400).json({ error: "Links are not supported on MTP devices" });
+			if (action === "link" && (isRemote(dest) || targets.some(isRemote))) return res.status(400).json({ error: "Links are not supported on remote devices" });
 			if (action === "link" && resMode === "write") return res.status(400).json({ error: "Links cannot be merged" });
 			for (const c of Object.values(choices ?? {})) {
 				if (!c || !RESOLUTIONS.has(c.resolution)) return res.status(400).json({ error: "Invalid conflict choice" });
@@ -373,7 +392,7 @@ app.post("/api/v1/fs", async (req, res) => {
 			const conflicts = [];
 			for (const p of targets) {
 				await wait(gate);
-				if (isMtpPath(p) === isMtpPath(dest)) {
+				if (sameRemote(p, dest)) {
 					const rel = path.relative(path.resolve(p), path.resolve(dest));
 					if (rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) return res.status(400).json({ error: "Cannot place an item inside itself" });
 				}
@@ -389,7 +408,7 @@ app.post("/api/v1/fs", async (req, res) => {
 			}
 			const open = conflicts.filter((c) => !choice(c.sourcePath));
 			if (open.length) { if (gate) gate.error = "Destination name conflict"; return res.status(409).json({ error: "Destination name conflict", conflicts: open }); }
-			if (action === "copy" || (action === "move" && (isMtpPath(dest) || targets.some(isMtpPath)))) {
+			if (action === "copy" || (action === "move" && (isRemote(dest) || targets.some(isRemote)))) {
 				const totals = { totalBytes: 0, totalItems: 0 };
 				for (const p of targets) if (choice(p)?.resolution !== "skip") await measureAny(p, totals, gate);
 				report({ ...totals }, true);
@@ -398,18 +417,18 @@ app.post("/api/v1/fs", async (req, res) => {
 
 		if (action === "compress") {
 			const staged = [];
-			for (const t of targets) staged.push(isMtpPath(t) ? await fetchMtpFile(t) : t);
+			for (const t of targets) staged.push(isRemote(t) ? await fetchRemote(t) : t);
 			const parentDir = path.dirname(targets[0]);
 			const outName = targets.length === 1 ? `${path.basename(targets[0])}.zip` : `Archive_${Date.now()}.zip`;
-			const localOut = isMtpPath(parentDir) ? path.join(os.tmpdir(), `files-mtp_zip-${Date.now()}-${outName}`) : path.join(parentDir, outName);
+			const localOut = isRemote(parentDir) ? path.join(os.tmpdir(), `files-rem_zip-${Date.now()}-${outName}`) : path.join(parentDir, outName);
 			try {
 				await zipArchive(staged, localOut, state, report, gate);
-				if (isMtpPath(parentDir)) {
+				if (isRemote(parentDir)) {
 					const finalDest = await availAny(parentDir, outName, false);
-					await sendMtpFile(localOut, finalDest);
+					await sendRemote(localOut, finalDest);
 				}
 			} catch (e) { await fs.rm(localOut, { force: true }); throw e; }
-			finally { if (isMtpPath(parentDir)) await fs.rm(localOut, { force: true }).catch(() => {}); }
+			finally { if (isRemote(parentDir)) await fs.rm(localOut, { force: true }).catch(() => {}); }
 			report({ completedItems: state.totalItems }, true);
 			return res.json({ ok: true });
 		}
@@ -418,7 +437,7 @@ app.post("/api/v1/fs", async (req, res) => {
 			const archives = [];
 			for (const src of targets) {
 				if (!isArchivePath(src)) throw new Error(`Unsupported archive format: ${path.basename(src)}`);
-				const localSrc = isMtpPath(src) ? await fetchMtpFile(src) : src;
+				const localSrc = isRemote(src) ? await fetchRemote(src) : src;
 				if (!(await fs.stat(localSrc)).isFile()) throw new Error(`Not a file: ${src}`);
 				archives.push({ src, localSrc, entries: await listArchiveEntries(localSrc) });
 			}
@@ -427,21 +446,21 @@ app.post("/api/v1/fs", async (req, res) => {
 				await wait(gate);
 				const before = state.completedItems;
 				const name = path.basename(a.src).replace(/\.(?:tar\.(?:gz|xz|bz2)|tgz|txz|tbz2|tar|gz|gzip|iso|zip|apk|jar|7z|rar)$/i, "") || "Extracted";
-				const mtpOut = isMtpPath(a.src);
-				const localDst = mtpOut ? path.join(os.tmpdir(), `files-mtp_ext-${Date.now()}-${name}`) : await availPath(path.dirname(a.src), name, true);
+				const remOut = isRemote(a.src);
+				const localDst = remOut ? path.join(os.tmpdir(), `files-rem_ext-${Date.now()}-${name}`) : await availPath(path.dirname(a.src), name, true);
 				await fs.mkdir(localDst, { recursive: true });
 				const ac = new AbortController();
 				if (gate) gate.abort = ac;
 				try {
 					await extractArchiveEntries(a.localSrc, null, localDst, ac.signal);
-					if (mtpOut) {
+					if (remOut) {
 						const finalDst = await availAny(path.dirname(a.src), name, true);
 						await copyAny(localDst, finalDst, state, report, true, gate);
 					}
 				} catch (e) { await fs.rm(localDst, { recursive: true, force: true }); throw e; }
 				finally {
 					if (gate?.abort === ac) gate.abort = null;
-					if (mtpOut) await fs.rm(localDst, { recursive: true, force: true }).catch(() => {});
+					if (remOut) await fs.rm(localDst, { recursive: true, force: true }).catch(() => {});
 				}
 				report({ completedItems: Math.min(state.totalItems, Math.max(state.completedItems, before + Math.max(a.entries.length, 1))) }, true);
 			}
@@ -458,7 +477,7 @@ app.post("/api/v1/fs", async (req, res) => {
 		for (const p of targets) {
 			await wait(gate);
 			if (ACTIONS.has(action)) {
-				const crossMtp = isMtpPath(p) || isMtpPath(dest);
+				const crossMtp = isRemote(p) || isRemote(dest);
 				let dst = joinAny(dest, path.basename(p));
 				if (action === "move" && path.resolve(p) === path.resolve(dst)) { skipped.push(p); continue; }
 				const ex = await statAny(dst);
@@ -489,8 +508,8 @@ app.post("/api/v1/fs", async (req, res) => {
 				if (action === "copy") await copyAny(p, dst, state, report, false, gate);
 				else if (action === "move") {
 					if (crossMtp) {
-						if (isMtpPath(p) && isMtpPath(dest) && path.dirname(p) === dest) {
-							await renameMtp(p, path.basename(dst));
+						if (isRemote(p) && isRemote(dest) && sameRemote(p, dest) && path.dirname(p) === dest) {
+							await renameRemote(p, path.basename(dst));
 							state.completedItems++; report();
 						} else {
 							await copyAny(p, dst, state, report, false, gate);
@@ -509,12 +528,12 @@ app.post("/api/v1/fs", async (req, res) => {
 				continue;
 			}
 			switch (action) {
-				case "new-folder": await (isMtpPath(p) ? mkdirMtp(p, name) : fs.mkdir(path.join(p, name), { recursive: false })); break;
-				case "new-file": await (isMtpPath(p) ? newFileMtp(p, name) : fs.writeFile(path.join(p, name), "", { flag: "wx" })); break;
-				case "rename": await (isMtpPath(p) ? renameMtp(p, name) : fs.rename(p, path.join(path.dirname(p), name))); break;
-				case "trash": await (isMtpPath(p) ? deleteMtp(p) : moveToTrash(p)); break;
+				case "new-folder": await (isRemote(p) ? mkdirRemote(p, name) : fs.mkdir(path.join(p, name), { recursive: false })); break;
+				case "new-file": await (isRemote(p) ? newFileRemote(p, name) : fs.writeFile(path.join(p, name), "", { flag: "wx" })); break;
+				case "rename": await (isRemote(p) ? renameRemote(p, name) : fs.rename(p, path.join(path.dirname(p), name))); break;
+				case "trash": await (isRemote(p) ? deleteRemote(p) : moveToTrash(p)); break;
 				case "restore": await restoreFromTrash(p); break;
-				case "delete-permanent": await (isMtpPath(p) ? deleteMtp(p) : fs.rm(p, { recursive: true, force: true })); break;
+				case "delete-permanent": await (isRemote(p) ? deleteRemote(p) : fs.rm(p, { recursive: true, force: true })); break;
 				case "duplicate": {
 					const ext = path.extname(p);
 					const copyDst = joinAny(path.dirname(p), `${path.basename(p, ext)} (copy)${ext}`);
@@ -537,19 +556,19 @@ app.post("/api/v1/upload", async (req, res) => {
 	req.setTimeout(0); res.setTimeout(0);
 	const { dir, name } = req.query;
 	if (!dir || !name || !validName(name)) return res.status(400).json({ error: "Invalid directory or filename" });
-	if (isMtpPath(dir)) {
-		const tmp = path.join(os.tmpdir(), `files-mtp_up-${process.pid}-${Date.now()}`);
+	if (isRemote(dir)) {
+		const tmp = path.join(os.tmpdir(), `files-rem_up-${process.pid}-${Date.now()}`);
 		try {
-			const st = await statMtp(dir);
+			const st = await statAny(dir);
 			if (!st?.isDirectory) return res.status(400).json({ error: "Upload destination is not a directory" });
 			const dest = joinAny(dir, name);
-			if (await statMtp(dest)) return res.status(409).json({ error: "A file with that name already exists" });
+			if (await statAny(dest)) return res.status(409).json({ error: "A file with that name already exists" });
 			const fh = await fs.open(tmp, "w");
 			await pipeline(req, fh.createWriteStream());
-			await sendMtpFile(tmp, dest);
+			await sendRemote(tmp, dest);
 			return res.status(201).json({ ok: true, name });
 		} catch (e) {
-			return res.status(500).json({ error: e.message || "Failed to upload file to MTP device" });
+			return res.status(500).json({ error: e.message || "Failed to upload file to device" });
 		} finally {
 			await fs.rm(tmp, { force: true }).catch(() => {});
 		}
@@ -1007,15 +1026,17 @@ async function readDefaults() {
 	return JSON.parse(await fs.readFile(DEFAULTS, "utf8"));
 }
 
-const joinAny = (dir, name) => (isMtpPath(dir) ? `${dir.replace(/\/+$/, "")}/${name}` : path.join(dir, name));
+const joinAny = (dir, name) => (isRemote(dir) ? `${dir.replace(/\/+$/, "")}/${name}` : path.join(dir, name));
 
 async function statAny(target) {
 	if (isMtpPath(target)) return statMtp(target);
+	if (isAdbPath(target)) return statAdb(target);
 	const st = await fs.lstat(target).catch((e) => { if (e.code !== "ENOENT") throw e; return null; });
 	return st ? { isDirectory: st.isDirectory(), isFile: st.isFile(), size: st.size } : null;
 }
 
 async function uniqueAny(dir, name, isDir = false) {
+	if (isAdbPath(dir)) return joinAny(dir, await uniqueAdbName(dir, name, isDir));
 	if (isMtpPath(dir)) return joinAny(dir, await uniqueMtpName(dir, name, isDir));
 	return uniquePath(dir, name, isDir);
 }
@@ -1027,19 +1048,20 @@ async function availAny(dir, name, isDir = false) {
 }
 
 async function rmAny(target) {
-	if (isMtpPath(target)) return deleteMtp(target);
+	if (isRemote(target)) return deleteRemote(target);
 	return fs.rm(target, { recursive: true, force: true });
 }
 
 async function measureAny(src, totals, gate = null) {
 	if (isMtpPath(src)) return measureMtp(src, totals, () => wait(gate));
+	if (isAdbPath(src)) return measureAdb(src, totals, () => wait(gate));
 	return measure(src, totals, gate);
 }
 
 async function copyAny(src, dst, state, report, overwrite = false, gate = null) {
-	const srcMtp = isMtpPath(src);
-	const dstMtp = isMtpPath(dst);
-	if (!srcMtp && !dstMtp) return copyItem(src, dst, state, report, overwrite, gate);
+	const srcRem = isRemote(src);
+	const dstRem = isRemote(dst);
+	if (!srcRem && !dstRem) return copyItem(src, dst, state, report, overwrite, gate);
 
 	await wait(gate);
 	const st = await statAny(src);
@@ -1048,13 +1070,13 @@ async function copyAny(src, dst, state, report, overwrite = false, gate = null) 
 	const done = () => { state.completedItems++; report({ ...state }); };
 
 	if (st.isDirectory) {
-		if (dstMtp) {
-			const ex = await statMtp(dst);
-			if (!ex) await mkdirMtp(path.dirname(dst), path.basename(dst));
+		if (dstRem) {
+			const ex = await statAny(dst);
+			if (!ex) await mkdirRemote(path.dirname(dst), path.basename(dst));
 		} else {
 			await fs.mkdir(dst, { recursive: true });
 		}
-		const children = srcMtp ? await listMtpDir(src) : (await fs.readdir(src)).map((name) => ({ name, path: path.join(src, name) }));
+		const children = srcRem ? await listRemote(src) : (await fs.readdir(src)).map((name) => ({ name, path: path.join(src, name) }));
 		for (const child of children) {
 			await copyAny(child.path, joinAny(dst, child.name), state, report, overwrite, gate);
 		}
@@ -1068,29 +1090,27 @@ async function copyAny(src, dst, state, report, overwrite = false, gate = null) 
 			state.bytesTransferred = baseBytes + sent;
 			report({ ...state });
 		};
-		if (srcMtp && !dstMtp) {
-			// Reuse /tmp cache if this MTP file was already copied to /tmp!
-			const localTmp = await fetchMtpFile(src, { onProgress, signal: ac.signal });
+		if (srcRem && !dstRem) {
+			const localTmp = await fetchRemote(src, { onProgress, signal: ac.signal });
 			if (overwrite) await fs.rm(dst, { recursive: true, force: true });
 			await fs.mkdir(path.dirname(dst), { recursive: true });
 			await fs.copyFile(localTmp, dst);
 			state.bytesTransferred = baseBytes + st.size;
 			return done();
 		}
-		if (!srcMtp && dstMtp) {
-			if (overwrite && (await statMtp(dst))) await deleteMtp(dst);
-			await sendMtpFile(src, dst, { onProgress, signal: ac.signal });
+		if (!srcRem && dstRem) {
+			if (overwrite && (await statAny(dst))) await deleteRemote(dst);
+			await sendRemote(src, dst, { onProgress, signal: ac.signal });
 			state.bytesTransferred = baseBytes + st.size;
 			return done();
 		}
-		// MTP -> MTP: reuse /tmp cache directly if present, otherwise fetch into /tmp cache then upload.
-		const cached = await getCachedMtpFile(src, st);
-		const localTmp = cached || (await fetchMtpFile(src, {
+		const cached = await cachedRemote(src, st);
+		const localTmp = cached || (await fetchRemote(src, {
 			signal: ac.signal,
 			onProgress: (sent) => { state.bytesTransferred = baseBytes + Math.floor(sent / 2); report({ ...state }); },
 		}));
-		if (overwrite && (await statMtp(dst))) await deleteMtp(dst);
-		await sendMtpFile(localTmp, dst, {
+		if (overwrite && (await statAny(dst))) await deleteRemote(dst);
+		await sendRemote(localTmp, dst, {
 			signal: ac.signal,
 			onProgress: (sent) => {
 				const offset = cached ? 0 : Math.floor(st.size / 2);

@@ -14,6 +14,7 @@
 	let {
 		open = $bindable(true),
 		value = "",
+		mode = "dir",
 		title = "Select folder",
 		subtitle = "Navigate to a folder and confirm your selection.",
 		confirmLabel = "Select folder",
@@ -22,6 +23,9 @@
 		onSelect = () => {},
 		onClose = () => {},
 	} = $props();
+
+	const isFileMode = $derived(mode === "file");
+	let selectedFile = $state("");
 
 	let current = $state("/");
 	let draft = $state("/");
@@ -53,8 +57,11 @@
 
 	const visible = $derived(
 		folders
-			.filter((item) => item.isDirectory && (showHidden || !(item.isHidden || item.name?.startsWith("."))))
-			.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })),
+			.filter((item) => (isFileMode || item.isDirectory) && (showHidden || !(item.isHidden || item.name?.startsWith("."))))
+			.sort((a, b) => {
+				if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+				return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+			}),
 	);
 
 	const crumbs = $derived.by(() => {
@@ -109,8 +116,9 @@
 			const entries = await apiFetchFiles(clean);
 			current = clean;
 			draft = clean === "/" ? "/" : `${clean}/`;
-			folders = Array.isArray(entries) ? entries.filter((item) => item.isDirectory) : [];
-			dirCache = { ...dirCache, [clean]: folders };
+			selectedFile = "";
+			folders = Array.isArray(entries) ? (isFileMode ? entries : entries.filter((item) => item.isDirectory)) : [];
+			dirCache = { ...dirCache, [clean]: folders.filter((item) => item.isDirectory) };
 			if (push && history[histIdx] !== clean) {
 				const next = history.slice(0, histIdx + 1);
 				next.push(clean);
@@ -286,7 +294,8 @@
 	}
 
 	function confirm() {
-		const chosen = normalizeDirPath(current);
+		const chosen = isFileMode ? selectedFile : normalizeDirPath(current);
+		if (!chosen) return;
 		onSelect(chosen);
 		if (!standalone) open = false;
 		onClose();
@@ -531,24 +540,33 @@
 					{/each}
 				</div>
 			{:else if visible.length === 0}
-				<div class="h-full flex items-center justify-center text-zinc-500 py-8">No subfolders here</div>
+				<div class="h-full flex items-center justify-center text-zinc-500 py-8">{isFileMode ? "Folder is empty" : "No subfolders here"}</div>
 			{:else}
-				{#each visible as folder (folder.path || folder.name)}
-					{@const target = folder.path || (current === "/" ? `/${folder.name}` : `${current}/${folder.name}`)}
+				{#each visible as entry (entry.path || entry.name)}
+					{@const target = entry.path || (current === "/" ? `/${entry.name}` : `${current}/${entry.name}`)}
+					{@const picked = !entry.isDirectory && selectedFile === target}
 					<Button
 						variant="raw"
 						size="none"
-						onclick={() => loadDir(target, true)}
-						class="w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-zinc-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer">
+						onclick={() => (entry.isDirectory ? loadDir(target, true) : (selectedFile = target))}
+						ondblclick={() => {
+							if (!entry.isDirectory) {
+								selectedFile = target;
+								confirm();
+							}
+						}}
+						class="w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer {picked ? 'bg-white/15 text-white' : 'text-zinc-300 hover:bg-white/10 hover:text-white'}">
 						<span class="flex items-center gap-2 min-w-0">
 							<span class="size-4 shrink-0 text-zinc-400 flex items-center justify-center">
-								{@html icons.material(folder.name, "size-4", true) || icons.get("folder", "size-4")}
+								{@html icons.material(entry.name, "size-4", entry.isDirectory) || icons.get(entry.isDirectory ? "folder" : "textFile", "size-4")}
 							</span>
-							<span class="truncate">{folder.name}</span>
+							<span class="truncate">{entry.name}</span>
 						</span>
-						<span class="text-zinc-500 shrink-0">
-							{@html icons.get("chevronRight", "size-3")}
-						</span>
+						{#if entry.isDirectory}
+							<span class="text-zinc-500 shrink-0">
+								{@html icons.get("chevronRight", "size-3")}
+							</span>
+						{/if}
 					</Button>
 				{/each}
 			{/if}
@@ -557,10 +575,10 @@
 {/snippet}
 
 {#snippet footerContent()}
-	<span class="text-zinc-400 truncate min-w-0">{current}</span>
+	<span class="text-zinc-400 truncate min-w-0">{isFileMode ? selectedFile || current : current}</span>
 	<div class="flex items-center gap-2 shrink-0">
 		<Button variant="pill" size="none" onclick={close} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
-		<Button variant="pill-primary" size="none" onclick={confirm} class="px-5 py-2 border border-white/15 text-xs">{confirmLabel}</Button>
+		<Button variant="pill-primary" size="none" disabled={isFileMode && !selectedFile} onclick={confirm} class="px-5 py-2 border border-white/15 text-xs">{confirmLabel}</Button>
 	</div>
 {/snippet}
 

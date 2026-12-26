@@ -2,7 +2,7 @@ Quickshare (LAN only)
 Disk analytics
 Easy space manager
 Tabs
-
+MTP & ADB
 
 Long:
 	Quickly find a file starting with the letter you press.

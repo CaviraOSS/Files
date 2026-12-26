@@ -1,6 +1,6 @@
 <script>
 	import { tick } from "svelte";
-	import { normalizeDirPath, apiFetchFiles, isMtpPath } from "#lib/utils/files.js";
+	import { normalizeDirPath, apiFetchFiles, isMtpPath, isAdbPath } from "#lib/utils/files.js";
 	import icons from "#lib/icons/index.js";
 	import Switch from "#lib/components/Switch.svelte";
 	import Dropdown from "#lib/components/Dropdown.svelte";
@@ -34,6 +34,7 @@
 		searchInNames = $bindable(true),
 		searchInContent = $bindable(false),
 		mtpDevices = [],
+		adbDevices = [],
 		files = [],
 		canGoBack = false,
 		canGoForward = false,
@@ -60,6 +61,7 @@
 	let currentTab = $state("General");
 
 	const mtpLabel = (id) => mtpDevices.find((d) => d.id === id)?.display || id;
+	const adbLabel = (serial) => adbDevices.find((d) => d.serial === serial)?.display || serial;
 
 	const crumbs = $derived.by(() => {
 		const clean = normalizeDirPath(directory);
@@ -73,6 +75,16 @@
 			}
 			return list;
 		}
+		if (isAdbPath(clean)) {
+			const parts = clean.slice("/adb".length).split("/").filter(Boolean);
+			const list = [{ label: "adb:", path: "/adb" }];
+			let acc = "/adb";
+			for (let i = 0; i < parts.length; i++) {
+				acc += `/${parts[i]}`;
+				list.push({ label: i === 0 ? adbLabel(parts[i]) : parts[i], path: acc });
+			}
+			return list;
+		}
 		const segs = ["/", ...directory.split("/").filter(Boolean)];
 		return segs.map((label, i) => ({
 			label,
@@ -82,6 +94,11 @@
 
 	function toDisplayPath(dir) {
 		const clean = normalizeDirPath(dir);
+		if (isAdbPath(clean)) {
+			const parts = clean.slice("/adb".length).split("/").filter(Boolean);
+			if (!parts.length) return "adb:/";
+			return `adb:/${[adbLabel(parts[0]), ...parts.slice(1)].join("/")}/`;
+		}
 		if (!isMtpPath(clean)) return clean === "/" ? "/" : `${clean}/`;
 		const parts = clean.slice("/mtp".length).split("/").filter(Boolean);
 		if (!parts.length) return "mtp:/";
@@ -90,6 +107,13 @@
 
 	function fromDisplayPath(raw) {
 		const text = String(raw || "").trim();
+		if (/^adb:\/?/i.test(text)) {
+			const parts = text.replace(/^adb:\/*/i, "").split("/").filter(Boolean);
+			if (!parts.length) return "/adb";
+			const hit = adbDevices.find((d) => d.display === parts[0] || d.serial === parts[0]);
+			parts[0] = hit?.serial || parts[0];
+			return normalizeDirPath(`/adb/${parts.join("/")}`);
+		}
 		if (/^mtp:\/?/i.test(text)) {
 			const parts = text.replace(/^mtp:\/*/i, "").split("/").filter(Boolean);
 			if (!parts.length) return "/mtp";
@@ -101,8 +125,8 @@
 	}
 
 	const parsedDraft = $derived.by(() => {
-		const isMtp = /^mtp:/i.test(pathDraft.trim());
-		const raw = isMtp ? fromDisplayPath(pathDraft) + (pathDraft.endsWith("/") ? "/" : "") : (pathDraft.startsWith("/") ? pathDraft : "/" + pathDraft);
+		const isRem = /^(?:mtp|adb):/i.test(pathDraft.trim());
+		const raw = isRem ? fromDisplayPath(pathDraft) + (pathDraft.endsWith("/") ? "/" : "") : (pathDraft.startsWith("/") ? pathDraft : "/" + pathDraft);
 		const lastSlash = raw.lastIndexOf("/");
 		return {
 			parent: lastSlash <= 0 ? "/" : raw.slice(0, lastSlash),

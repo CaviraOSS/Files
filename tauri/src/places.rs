@@ -1,4 +1,5 @@
 use crate::{
+    adb::list_adb_devices,
     mtp::{list_mtp_devices, mount_mtp, unmount_mtp},
     state::{AppState, fmt_short, home_dir, sha256_hex},
 };
@@ -573,12 +574,14 @@ pub fn places_snapshot() -> Value {
     let drives = read_drives(&smart);
     let swaps = read_swaps();
     let mtp = list_mtp_devices();
+    let adb = list_adb_devices();
     json!({
         "places": places,
         "user": { "home": home.to_string_lossy(), "name": user },
         "drives": drives,
         "swaps": swaps,
         "mtp": mtp,
+        "adb": adb,
     })
 }
 
@@ -643,6 +646,7 @@ pub fn boot_watch(app: AppHandle) {
             let sig = json!({
                 "drives": snap.get("drives"),
                 "mtp": snap.get("mtp"),
+                "adb": snap.get("adb"),
                 "swaps": snap.get("swaps"),
             })
             .to_string();

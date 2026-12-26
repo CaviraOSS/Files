@@ -61,7 +61,7 @@ export function startOperation(action, paths = [], name = "", progress = {}) {
 		etaSeconds: null,
 	};
 	operations.update((items) => [operation, ...items]);
-	latestOperationId.set(id);
+	if (action !== "copy-temp") latestOperationId.set(id);
 	return id;
 }
 

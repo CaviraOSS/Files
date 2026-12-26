@@ -21,7 +21,7 @@
 		getFileExtension,
 		getArchiveVirtualPath,
 		isArchiveFile,
-		isMtpPath,
+		isRemotePath,
 		formatSize,
 		formatDate,
 		compareItems,
@@ -46,7 +46,7 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
 
-	let { directory = $bindable("/"), filePath = $bindable(null), mtpDevices = [], onOpenInTab = () => {} } = $props();
+	let { directory = $bindable("/"), filePath = $bindable(null), mtpDevices = [], adbDevices = [], onOpenInTab = () => {} } = $props();
 
 	let files = $state([]);
 	let isLoading = $state(false);
@@ -167,7 +167,7 @@
 
 	$effect(() => {
 		const dir = normalizeDirPath(directory);
-		if (getArchiveVirtualPath(dir) || isMtpPath(dir)) {
+		if (getArchiveVirtualPath(dir) || isRemotePath(dir)) {
 			gitInfo = null;
 			showGitPopup = false;
 			return;
@@ -600,13 +600,13 @@
 	function openItem(item) {
 		if (!item) return;
 		const fullPath = getItemFullPath(item, directory);
-		if (!archiveDirectory && !isMtpPath(fullPath) && isArchiveFile(item)) {
+		if (!archiveDirectory && !isRemotePath(fullPath) && isArchiveFile(item)) {
 			directory = `${fullPath}!`;
 			filePath = null;
 		} else if (item.isDirectory) {
 			directory = fullPath;
 			filePath = null;
-		} else if (isMtpPath(fullPath)) {
+		} else if (isRemotePath(fullPath)) {
 			apiOpenMtpFile(fullPath, null).catch((e) => reportError(e.message));
 		} else apiOpenWithApp(fullPath, null).catch((e) => reportError(e.message));
 	}
@@ -1037,6 +1037,7 @@
 		bind:showSearch
 		bind:gridDisplaySize
 		{mtpDevices}
+		{adbDevices}
 		{files}
 		canGoBack={historyIndex > 0}
 		canGoForward={historyIndex < history.length - 1}

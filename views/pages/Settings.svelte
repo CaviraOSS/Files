@@ -208,6 +208,7 @@
 	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
 	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
+	const showPreferAdb = $derived(hit("general", "prefer adb over mtp android usb debugging"));
 	const showCacheTotal = $derived(hit("storage", "total cached data storage clear all"));
 	const showLocations = $derived(hit("storage", "locations cache directory database directory path"));
 	const showAboutCard = $derived(hit("about", PUBLIC_APP_NAME, "about app logo version"));
@@ -226,7 +227,7 @@
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showTerminalSection);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showPreferAdb || showTerminalSection);
 	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
 	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
 
@@ -1142,6 +1143,16 @@
 										<div class="text-xs text-zinc-500 mt-0.5">Pop out dialogs and the operations window. On web, all modals open in separate browser windows.</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.modalsInNewWindow, (v) => setGeneral({ modalsInNewWindow: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showPreferAdb}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Prefer ADB over MTP</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Open Android devices using ADB when authorized for faster browsing and transfers. Right-click a device to choose ADB or MTP.</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.general.preferAdb ?? true, (v) => setGeneral({ preferAdb: v }, { debounce: 0 })} />
 								</div>
 							{/if}
 

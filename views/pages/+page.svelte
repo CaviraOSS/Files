@@ -37,6 +37,7 @@
 		drives: [],
 		swaps: [],
 		mtp: [],
+		adb: [],
 	});
 
 	const OPS_LOCK_KEY = "files:config.persistOpsPopup";
@@ -724,7 +725,7 @@
 
 		{#if tabManager.currentMode === "files"}
 			{#if tabManager.activeTab}
-				<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
+				<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} adbDevices={data.adb} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
 			{/if}
 		{:else if tabManager.currentMode === "analytics"}
 			<Analytics />

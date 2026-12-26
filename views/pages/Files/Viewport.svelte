@@ -3,7 +3,7 @@
 	import icons from "#lib/icons";
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isMtpPath, getAudioCoverUrl, getFileType, formatSize, formatDate } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 
 	let {
@@ -469,7 +469,7 @@
 
 	onDestroy(endItemDrag);
 
-	const inMtp = $derived(isMtpPath(directory));
+	const inMtp = $derived(isRemotePath(directory));
 
 	async function loadVideoPreview(item, itemKey) {
 		if (inMtp || !showHoverPreviews || !showThumbnails || !isVideoFile(item) || hoveredVideoKey === itemKey) return;

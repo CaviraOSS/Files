@@ -6,7 +6,7 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
-	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isMtpPath, apiFsAction, apiOpenWithApp, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
+	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isRemotePath, apiFsAction, apiOpenWithApp, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
 
 	let {
 		menu = $bindable(null),
@@ -140,7 +140,7 @@
 				{ id: "copy-path", label: "Copy path", icon: "urlLink" },
 				{ id: "terminal", label: "Open in Terminal", icon: "terminal" },
 			];
-			if (!inTrash && !isMtpPath(folderPath)) {
+			if (!inTrash && !isRemotePath(folderPath)) {
 				actions.push({ id: "toggle-place", label: pinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 			}
 			return [
@@ -185,7 +185,7 @@
 			{ id: "select-all", label: "Select all", icon: "check", shortcut: "Ctrl+A" },
 			{ id: "copy-dir-path", label: "Copy directory path", icon: "urlLink" },
 		];
-		if (!inTrash && !isMtpPath(directory)) {
+		if (!inTrash && !isRemotePath(directory)) {
 			emptyExtras.push({ id: "toggle-place", label: dirPinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 		}
 		return [
@@ -212,7 +212,11 @@
 			return;
 		}
 		const ext = getFileExtension(menu.item);
-		openWithApps = getRecentApps(ext);
+		const pref = defaultAppsMap[ext];
+		const defs = Array.isArray(pref) ? pref : pref ? [pref] : [];
+		const recent = getRecentApps(ext);
+		const seen = new Set();
+		openWithApps = [...defs, ...recent].filter((a) => a && a.id && !seen.has(a.id) && seen.add(a.id));
 		loadingOpenWith = false;
 	});
 
@@ -397,14 +401,14 @@
 			switch (actionItem.id) {
 				case "open":
 					if (item?.isDirectory) directory = fullPath;
-					else if (!archiveDirectory && !isMtpPath(fullPath) && isArchiveFile(item)) directory = `${fullPath}!`;
-					else if (item && isMtpPath(fullPath)) await apiOpenMtpFile(fullPath, null);
+					else if (!archiveDirectory && !isRemotePath(fullPath) && isArchiveFile(item)) directory = `${fullPath}!`;
+					else if (item && isRemotePath(fullPath)) await apiOpenMtpFile(fullPath, null);
 					else if (item) await apiOpenWithApp(fullPath, null);
 					break;
 
 				case "open-with-app":
 					if (item && specificApp) recordRecentApp(getFileExtension(item), specificApp);
-					if (item && isMtpPath(fullPath)) await apiOpenMtpFile(fullPath, specificApp || null);
+					if (item && isRemotePath(fullPath)) await apiOpenMtpFile(fullPath, specificApp || null);
 					else if (item) await apiOpenWithApp(fullPath, specificApp || null);
 					break;
 				case "share":

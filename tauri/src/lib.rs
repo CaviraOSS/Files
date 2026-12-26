@@ -1,3 +1,4 @@
+mod adb;
 mod archive;
 mod config;
 mod files;

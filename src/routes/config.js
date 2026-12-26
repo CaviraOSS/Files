@@ -118,6 +118,7 @@ const DEFAULTS = {
 		modalsInNewWindow: false,
 		preferredTerminal: '',
 		terminalOrder: [],
+		preferAdb: true,
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...DEFAULT_THEME },
@@ -195,6 +196,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			terminalOrder: Array.isArray(src.terminalOrder)
 				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)
 				: [...(base.terminalOrder || [])],
+			preferAdb: bool(src.preferAdb, base.preferAdb),
 		};
 	}
 	if (key === 'keybinds') {

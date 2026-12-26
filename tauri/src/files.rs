@@ -1,4 +1,5 @@
 use crate::{
+    adb::{fetch_adb_file, is_adb_path, list_adb_dir, summarize_adb},
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path},
     mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, summarize_mtp},
     state::{
@@ -115,6 +116,9 @@ pub async fn files_list(dir: String) -> Result<Value, String> {
         if is_mtp_path(&dir) {
             return Ok(Value::Array(list_mtp_dir(&dir)?));
         }
+        if is_adb_path(&dir) {
+            return Ok(Value::Array(list_adb_dir(&dir)?));
+        }
         if let Some(arch) = parse_archive_path(&dir) {
             let src = &arch.archive_path;
             let st = fs::metadata(src).map_err(|e| e.to_string())?;
@@ -196,6 +200,8 @@ pub async fn files_hash(path: String, algo: Option<String>) -> Result<Value, Str
     tokio::task::spawn_blocking(move || {
         let target = if is_mtp_path(&path) {
             fetch_mtp_file(&path, None, |_, _| {})?
+        } else if is_adb_path(&path) {
+            fetch_adb_file(&path, None, |_, _| {})?
         } else {
             PathBuf::from(&path)
         };
@@ -246,6 +252,10 @@ pub async fn files_summary(paths: Vec<String>) -> Result<Value, String> {
         for target in paths {
             if is_mtp_path(&target) {
                 summaries.push(summarize_mtp(&target));
+                continue;
+            }
+            if is_adb_path(&target) {
+                summaries.push(summarize_adb(&target));
                 continue;
             }
             let st = fs::metadata(&target).map_err(|e| e.to_string())?;
@@ -380,7 +390,7 @@ pub async fn files_git(
     branch: Option<String>,
 ) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
-        if dir.is_empty() || is_mtp_path(&dir) || parse_archive_path(&dir).is_some() {
+        if dir.is_empty() || is_mtp_path(&dir) || is_adb_path(&dir) || parse_archive_path(&dir).is_some() {
             return Ok(json!({ "isRepo": false }));
         }
         let Ok(st) = fs::metadata(&dir) else {
@@ -559,7 +569,7 @@ pub fn files_watch_start(
     id: String,
     dir: String,
 ) -> Result<(), String> {
-    if is_mtp_path(&dir) || parse_archive_path(&dir).is_some() {
+    if is_mtp_path(&dir) || is_adb_path(&dir) || parse_archive_path(&dir).is_some() {
         return Ok(());
     }
     let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
@@ -723,6 +733,11 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 Ok(p) => p,
                 Err(_) => return empty_resp(StatusCode::NOT_FOUND),
             }
+        } else if is_adb_path(raw_file) {
+            match fetch_adb_file(raw_file, None, |_, _| {}) {
+                Ok(p) => p,
+                Err(_) => return empty_resp(StatusCode::NOT_FOUND),
+            }
         } else {
             PathBuf::from(raw_file)
         };
@@ -741,6 +756,11 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
 
     let local = if is_mtp_path(raw_file) {
         match fetch_mtp_file(raw_file, None, |_, _| {}) {
+            Ok(p) => p,
+            Err(_) => return empty_resp(StatusCode::NOT_FOUND),
+        }
+    } else if is_adb_path(raw_file) {
+        match fetch_adb_file(raw_file, None, |_, _| {}) {
             Ok(p) => p,
             Err(_) => return empty_resp(StatusCode::NOT_FOUND),
         }

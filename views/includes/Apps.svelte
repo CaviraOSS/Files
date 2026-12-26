@@ -3,8 +3,10 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import Switch from "#lib/components/Switch.svelte";
+	import DirPicker from "#lib/components/DirPicker.svelte";
+	import { hoverScroll } from "#lib/utils/scroll.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
-	import { apiFetchAllApps, apiSetDefaultAppsList, apiOpenWithApp, apiOpenMtpFile, isMtpPath } from "#lib/utils/files.js";
+	import { apiFetchAllApps, apiSetDefaultAppsList, apiOpenWithApp, apiOpenMtpFile, isRemotePath } from "#lib/utils/files.js";
 
 	let {
 		open = $bindable(false),
@@ -23,6 +25,7 @@
 	let openingId = $state(null);
 	let setAsDefault = $state(false);
 	let manageMode = $state(false);
+	let showBinPicker = $state(false);
 	let recentIds = $state(new Set());
 
 	const canOpenFile = $derived(Boolean(filePath));
@@ -32,6 +35,7 @@
 		workingList = [...associatedApps];
 		search = "";
 		setAsDefault = false;
+		showBinPicker = false;
 		manageMode = !filePath;
 		recentIds = new Set(getRecentApps(ext).map((a) => a.id));
 		if (installedApps.length === 0) {
@@ -95,7 +99,7 @@
 				const updated = await apiSetDefaultAppsList(ext, nextList);
 				onSaved(updated);
 			}
-			if (isMtpPath(filePath)) await apiOpenMtpFile(filePath, app);
+			if (isRemotePath(filePath)) await apiOpenMtpFile(filePath, app);
 			else await apiOpenWithApp(filePath, app);
 			open = false;
 		} catch (err) {
@@ -122,46 +126,60 @@
 	size="lg"
 	z="z-[120]"
 	title={manageMode ? `Default apps & order (.${ext || "file"})` : `Open with${ext ? ` (.${ext})` : ""}`}
-	subtitle={manageMode ? `Top application is used as the default when opening .${ext || "file"} files` : "Choose an application to open this file"}
+	subtitle={manageMode ? `Top application opens .${ext || "file"} files by default` : "Pick an application to open this file"}
+	closeOnEsc={!showBinPicker}
 	class="max-h-[82vh] text-xs"
-	footerClass="justify-between gap-3">
+	headerClass="px-5 pt-5 pb-4 border-b border-white/5"
+	footerClass="px-5 py-3.5 justify-between gap-3">
 	{#if manageMode}
-		<div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/5 min-h-0 grow overflow-hidden">
-			<div class="flex flex-col p-4 gap-2.5 min-h-0 overflow-hidden">
-				<span class="text-xs font-medium text-zinc-400">
-					Preferred order ({workingList.length})
-				</span>
-				<div class="overflow-y-auto flex flex-col gap-1.5 grow pr-1">
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-1 p-3 min-h-0 grow overflow-hidden">
+			<div class="flex flex-col gap-2 min-h-0 overflow-hidden bg-zinc-950/40 rounded-xl p-3">
+				<div class="flex items-center justify-between px-1">
+					<span class="text-xs text-zinc-400">Preferred order</span>
+					<span class="text-xs text-zinc-500 tabular-nums">{workingList.length}</span>
+				</div>
+				<div use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
 					{#if workingList.length === 0}
-						<div class="m-auto text-zinc-500 text-center py-8">Using system default.<br />Add apps from the right panel.</div>
+						<div class="m-auto text-zinc-500 text-center py-8">Using system default<br />Add apps from the right</div>
 					{/if}
 					{#each workingList as app, idx (app.id)}
-						<div class="flex items-center justify-between gap-2 bg-white/5 px-3 py-2 rounded-xl">
-							<div class="flex flex-col min-w-0">
-								<span class="text-zinc-200 font-medium truncate">
-									{#if idx === 0}<span class="text-xs px-1.5 py-0.5 rounded bg-white/15 text-white mr-1.5">Default</span>{/if}
-									{app.name}
-								</span>
-								<span class="text-xs text-zinc-500 truncate">{app.command}</span>
+						<div class="flex items-center justify-between gap-2 bg-white/5 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl">
+							<div class="flex items-center gap-2.5 min-w-0">
+								<span class="text-xs text-zinc-500 tabular-nums w-3.5 shrink-0">{idx + 1}</span>
+								<div class="flex flex-col min-w-0">
+									<span class="text-zinc-200 font-medium truncate flex items-center gap-1.5">
+										<span class="truncate">{app.name}</span>
+										{#if idx === 0}
+											<span class="text-[11px] px-1.5 py-0.5 rounded-full bg-white/15 text-white shrink-0">Default</span>
+										{/if}
+									</span>
+									<span class="text-xs text-zinc-500 truncate">{app.command}</span>
+								</div>
 							</div>
-							<div class="flex items-center gap-1 shrink-0">
-								<Button variant="default" size="none" title="Move up" disabled={idx === 0} onclick={() => moveUp(idx)} class="p-1 rounded hover:bg-white/15 disabled:opacity-30">↑</Button>
-								<Button variant="default" size="none" title="Move down" disabled={idx === workingList.length - 1} onclick={() => moveDown(idx)} class="p-1 rounded hover:bg-white/15 disabled:opacity-30">↓</Button>
-								<Button variant="default" size="none" title="Remove" onclick={() => removeApp(app.id)} class="p-1 rounded hover:bg-red-500/20 text-zinc-400 hover:text-red-400">✕</Button>
+							<div class="flex items-center gap-0.5 shrink-0">
+								<Button variant="icon-ghost" size="icon-xs" title="Move up" disabled={idx === 0} onclick={() => moveUp(idx)}>
+									{@html icons.get("arrowTop", "size-3")}
+								</Button>
+								<Button variant="icon-ghost" size="icon-xs" title="Move down" disabled={idx === workingList.length - 1} onclick={() => moveDown(idx)}>
+									{@html icons.get("arrowTop", "size-3 rotate-180")}
+								</Button>
+								<Button variant="danger-ghost" size="icon-xs" title="Remove" onclick={() => removeApp(app.id)}>
+									{@html icons.get("x", "size-3")}
+								</Button>
 							</div>
 						</div>
 					{/each}
 				</div>
 			</div>
 
-			<div class="flex flex-col p-4 gap-2.5 min-h-0 overflow-hidden">
-				<span class="text-xs font-medium text-zinc-400">Installed applications</span>
+			<div class="flex flex-col gap-2 min-h-0 overflow-hidden bg-zinc-950/40 rounded-xl p-3">
+				<span class="text-xs text-zinc-400 px-1">Installed applications</span>
 				<input
 					type="text"
-					placeholder="Search installed apps…"
+					placeholder="Search apps…"
 					bind:value={search}
-					class="w-full px-3 py-1.5 rounded-xl bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 transition-colors" />
-				<div class="overflow-y-auto flex flex-col gap-1 grow pr-1">
+					class="w-full px-3 py-2 rounded-lg bg-white/5 text-xs text-zinc-200 placeholder:text-zinc-500 outline-none focus:bg-white/10 transition-colors" />
+				<div use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
 					{#if loading}
 						<div class="m-auto text-zinc-500 py-8">Scanning installed apps…</div>
 					{:else if filteredInstalled.length === 0}
@@ -172,12 +190,12 @@
 								variant="raw"
 								size="none"
 								onclick={() => addApp(app)}
-								class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/3 hover:bg-white/10 text-left transition-colors cursor-pointer">
+								class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/8 text-left transition-colors cursor-pointer">
 								<div class="flex flex-col min-w-0">
 									<span class="text-zinc-200 truncate">{app.name}</span>
 									<span class="text-xs text-zinc-500 truncate">{app.command}</span>
 								</div>
-								<span class="text-zinc-400 shrink-0">+ Add</span>
+								<span class="text-zinc-500 group-hover:text-zinc-200 shrink-0 transition-colors">{@html icons.get("add", "size-3.5")}</span>
 							</Button>
 						{/each}
 					{/if}
@@ -185,13 +203,13 @@
 			</div>
 		</div>
 	{:else}
-		<div class="flex flex-col p-4 gap-2.5 min-h-0 grow overflow-hidden">
+		<div class="flex flex-col p-3 gap-2 min-h-0 grow overflow-hidden">
 			<input
 				type="text"
 				placeholder="Search installed apps…"
 				bind:value={search}
-				class="w-full px-3 py-2 rounded-xl bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 transition-colors" />
-			<div class="overflow-y-auto flex flex-col gap-1 grow pr-1">
+				class="w-full px-3 py-2 rounded-lg bg-white/5 text-xs text-zinc-200 placeholder:text-zinc-500 outline-none focus:bg-white/10 transition-colors" />
+			<div use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
 				{#if loading}
 					<div class="m-auto text-zinc-500 py-8">Scanning installed apps…</div>
 				{:else if filteredPicker.length === 0}
@@ -205,22 +223,25 @@
 							size="none"
 							disabled={openingId !== null}
 							onclick={() => openWith(app)}
-							class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/3 hover:bg-white/10 text-left transition-colors cursor-pointer disabled:opacity-50">
+							class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/8 text-left transition-colors cursor-pointer disabled:opacity-50">
 							<div class="flex items-center gap-2.5 min-w-0">
 								<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>
 								<div class="flex flex-col min-w-0">
 									<span class="text-zinc-200 truncate flex items-center gap-1.5">
-										<span>{app.name}</span>
+										<span class="truncate">{app.name}</span>
 										{#if isDefault}
-											<span class="text-[11px] px-1.5 py-0.5 rounded bg-white/15 text-white shrink-0">Default</span>
+											<span class="text-[11px] px-1.5 py-0.5 rounded-full bg-white/15 text-white shrink-0">Default</span>
 										{:else if isRecent}
-											<span class="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 shrink-0">Recent</span>
+											<span class="text-[11px] px-1.5 py-0.5 rounded-full bg-white/5 text-zinc-400 shrink-0">Recent</span>
 										{/if}
 									</span>
 									<span class="text-xs text-zinc-500 truncate">{app.command}</span>
 								</div>
 							</div>
-							<span class="text-zinc-400 shrink-0">{openingId === app.id ? "Opening…" : "Open"}</span>
+							<span class="text-zinc-500 group-hover:text-zinc-200 shrink-0 flex items-center gap-1 transition-colors">
+								<span>{openingId === app.id ? "Opening…" : "Open"}</span>
+								{@html icons.get("arrowTop", "size-3 rotate-45")}
+							</span>
 						</Button>
 					{/each}
 				{/if}
@@ -230,26 +251,43 @@
 
 	{#snippet footer()}
 		{#if manageMode}
+			<Button variant="pill" size="none" onclick={() => (open = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
 			<div class="flex items-center gap-2">
 				{#if canOpenFile}
-					<Button variant="pill" size="none" onclick={() => (manageMode = false)} class="px-4 py-2 border border-white/10 text-xs text-zinc-200">Back</Button>
+					<Button variant="pill" size="none" onclick={() => (manageMode = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Back</Button>
 				{/if}
-			</div>
-			<div class="flex items-center gap-2">
-				<Button variant="pill" size="none" onclick={() => (open = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
 				<Button variant="pill-primary" size="none" disabled={saving} onclick={save} class="px-5 py-2 border border-white/15 text-xs">
 					{saving ? "Saving…" : "Save changes"}
 				</Button>
 			</div>
 		{:else}
-			<div class="flex items-center gap-2.5">
+			<div class="flex items-center gap-2.5 flex-wrap">
 				<Switch bind:checked={setAsDefault} disabled={!ext} />
 				<span class="text-xs text-zinc-300">Use as default</span>
+				<Button variant="pill" size="none" onclick={() => (showBinPicker = true)} class="px-3.5 py-1.5 border border-white/10 text-xs text-zinc-200">
+					Browse binary…
+				</Button>
 			</div>
 			<div class="flex items-center gap-2">
-				<Button variant="default" size="sm" disabled={!ext} onclick={() => (manageMode = true)}>Manage defaults</Button>
+				<Button variant="pill" size="none" disabled={!ext} onclick={() => (manageMode = true)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Manage defaults</Button>
 				<Button variant="pill" size="none" onclick={() => (open = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
 			</div>
 		{/if}
 	{/snippet}
 </Modal>
+
+{#if showBinPicker}
+	<DirPicker
+		mode="file"
+		z="z-[140]"
+		value="/usr/bin"
+		title="Select application binary"
+		subtitle="Choose an executable to run with this file"
+		confirmLabel="Run"
+		onSelect={(chosen) => {
+			if (!chosen) return;
+			const name = chosen.split(/[\\/]/).at(-1) || chosen;
+			openWith({ id: `bin:${chosen}`, name, command: chosen, binary: true });
+		}}
+		onClose={() => (showBinPicker = false)} />
+{/if}

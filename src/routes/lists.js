@@ -5,6 +5,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { listMtpDevices, mountMtp, unmountMtp } from '../utils/mtp.js';
+import { listAdbDevices } from '../utils/adb.js';
 import { cacheDir, fmtShort, sha256 } from '../utils/shared.js';
 
 const SMART_CACHE = cacheDir('smart');
@@ -340,8 +341,8 @@ app.get('/api/v1/places', async (_req, res) => {
     try {
         if (!LINUX) return res.json({});
         const smart = await smartDevices();
-        const [raw, list, swap, mtp] = await Promise.all([fs.readFile(CONFIG, 'utf8'), drives(smart), swaps(), listMtpDevices()]);
-        return res.json({ places: await places(JSON.parse(raw)), user: { home: HOME, name: USER }, drives: list, swaps: swap, mtp });
+        const [raw, list, swap, mtp, adb] = await Promise.all([fs.readFile(CONFIG, 'utf8'), drives(smart), swaps(), listMtpDevices(), listAdbDevices()]);
+        return res.json({ places: await places(JSON.parse(raw)), user: { home: HOME, name: USER }, drives: list, swaps: swap, mtp, adb });
     } catch (err) {
         console.error('Places API error:', err.message);
         return res.status(500).json({ error: 'Invalid or missing configuration file' });

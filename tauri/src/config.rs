@@ -61,7 +61,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [] },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -213,6 +213,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default(),
+                "preferAdb": get_bool(get_s("preferAdb"), fb_b("preferAdb")),
             })
         }
         "keybinds" => {
