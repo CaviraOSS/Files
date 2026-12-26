@@ -1,5 +1,7 @@
 <script>
+	import { onMount } from "svelte";
 	import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
+	import { appConfig } from "#lib/utils/config.svelte.js";
 	import icons from "#lib/icons";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import Dropdown from "#lib/components/Dropdown.svelte";
@@ -22,6 +24,77 @@
 	let showExpandedPreview = $state(false);
 	let imageZoom = $state(1);
 	let lastItemKey = "";
+
+	const DEF_W = 320;
+	const MIN_W = 220;
+	const MAX_W = 640;
+	const GAP_W = 360;
+
+	let width = $state(DEF_W);
+	let maxW = $state(MAX_W);
+	let dragging = $state(false);
+	let dragStart = { x: 0, width: DEF_W };
+
+	const clampW = (val) => Math.round(Math.min(maxW, Math.max(MIN_W, Number(val) || DEF_W)));
+	const syncMaxW = () => {
+		maxW = Math.max(MIN_W, Math.min(MAX_W, window.innerWidth - GAP_W));
+		width = clampW(width);
+	};
+	const saveW = () => appConfig.set("appearance", { detailsWidth: width }, { debounce: 180 });
+	const setW = (next, persist = false) => {
+		width = clampW(next);
+		if (persist) saveW();
+	};
+	const resetW = () => setW(DEF_W, true);
+
+	function releaseW() {
+		if (!dragging) return;
+		dragging = false;
+		document.body.style.cursor = "";
+		document.body.style.userSelect = "";
+		saveW();
+	}
+
+	function onDownW(e) {
+		if (e.button !== 0) return;
+		e.preventDefault();
+		syncMaxW();
+		dragging = true;
+		dragStart = { x: e.clientX, width };
+		document.body.style.cursor = "col-resize";
+		document.body.style.userSelect = "none";
+		e.currentTarget.setPointerCapture(e.pointerId);
+	}
+
+	function onMoveW(e) {
+		if (dragging) width = clampW(dragStart.width - (e.clientX - dragStart.x));
+	}
+
+	function onKeyW(e) {
+		const step = e.shiftKey ? 48 : 16;
+		if (e.key === "ArrowLeft") setW(width + step, true);
+		else if (e.key === "ArrowRight") setW(width - step, true);
+		else if (e.key === "Home") setW(MIN_W, true);
+		else if (e.key === "End") setW(maxW, true);
+		else return;
+		e.preventDefault();
+	}
+
+	$effect(() => {
+		const target = appConfig.values.appearance?.detailsWidth;
+		if (!dragging && Number.isFinite(target)) width = clampW(target);
+	});
+
+	onMount(() => {
+		syncMaxW();
+		appConfig.hydrateLocal();
+		width = clampW(appConfig.values.appearance?.detailsWidth);
+		window.addEventListener("resize", syncMaxW);
+		return () => {
+			window.removeEventListener("resize", syncMaxW);
+			releaseW();
+		};
+	});
 
 	let videoMetadata = $state(null);
 	let videoDetailsElement = $state(null);
@@ -232,8 +305,29 @@
 </script>
 
 {#if item}
-	<div class="pt-0 p-4 pr-1 bg-zinc-950/50 rounded-sm relative">
-		<aside use:hoverScroll pr="3" class="relative isolate w-80 h-full shrink-0 overflow-y-auto flex flex-col gap-5 text-sm">
+	<div class="flex items-stretch shrink-0 min-h-0">
+		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div
+			role="separator"
+			aria-orientation="vertical"
+			aria-label="Resize details sidebar"
+			aria-valuemin={MIN_W}
+			aria-valuemax={maxW}
+			aria-valuenow={width}
+			tabindex="0"
+			title="Drag to resize · Double-click to reset"
+			onpointerdown={onDownW}
+			onpointermove={onMoveW}
+			onpointerup={releaseW}
+			onpointercancel={releaseW}
+			ondblclick={resetW}
+			onkeydown={onKeyW}
+			class="group w-2 -ml-2 shrink-0 self-stretch flex items-center justify-center cursor-col-resize touch-none select-none outline-none">
+			<div class="h-full w-0.5 rounded-full transition-colors duration-150 {dragging ? 'bg-zinc-400' : 'bg-transparent group-hover:bg-zinc-600/80 group-focus-visible:bg-zinc-400'}"></div>
+		</div>
+		<div class="pt-0 p-4 pr-1 bg-zinc-950/50 rounded-sm relative">
+			<aside style:width={`${width}px`} class="relative isolate h-full shrink-0 overflow-y-auto overflow-x-hidden pr-3 flex flex-col gap-5 text-sm">
 			<div
 				class="h-px -mb-px"
 				{@attach (el) => {
@@ -445,6 +539,7 @@
 				</div>
 			{/if}
 		</aside>
+		</div>
 	</div>
 {/if}
 

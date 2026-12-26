@@ -960,23 +960,117 @@ pub async fn open_with_list(path: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 
-fn find_terminal() -> Option<String> {
-    let has = |bin: &str| {
-        if let Some(paths) = std::env::var_os("PATH") {
-            for p in std::env::split_paths(&paths) {
-                if p.join(bin).is_file() {
-                    return true;
-                }
+const TERMINALS: [(&str, &str); 22] = [
+    ("kitty", "Kitty"),
+    ("ghostty", "Ghostty"),
+    ("alacritty", "Alacritty"),
+    ("wezterm", "WezTerm"),
+    ("foot", "Foot"),
+    ("rio", "Rio"),
+    ("warp-terminal", "Warp"),
+    ("ptyxis", "Ptyxis"),
+    ("gnome-terminal", "GNOME Terminal"),
+    ("konsole", "Konsole"),
+    ("xfce4-terminal", "Xfce Terminal"),
+    ("tilix", "Tilix"),
+    ("terminator", "Terminator"),
+    ("mate-terminal", "MATE Terminal"),
+    ("lxterminal", "LXTerminal"),
+    ("qterminal", "QTerminal"),
+    ("sakura", "Sakura"),
+    ("urxvt", "rxvt-unicode"),
+    ("rxvt-unicode", "rxvt-unicode"),
+    ("st", "st"),
+    ("xterm", "XTerm"),
+    ("xdg-terminal-exec", "System Default (xdg-terminal-exec)"),
+];
+
+fn has_bin(bin: &str) -> bool {
+    if bin.is_empty() {
+        return false;
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&paths) {
+            if p.join(bin).is_file() {
+                return true;
             }
         }
-        false
-    };
-    for cand in ["kitty", "alacritty", "wezterm", "foot", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
-        if has(cand) {
-            return Some(cand.to_string());
+    }
+    false
+}
+
+fn terminal_args(bin: &str, dir: &str) -> Vec<String> {
+    let name = Path::new(bin).file_name().and_then(|n| n.to_str()).unwrap_or(bin);
+    match name {
+        "kitty" => vec!["--directory".into(), dir.into()],
+        "konsole" => vec!["--workdir".into(), dir.into()],
+        "wezterm" => vec!["start".into(), "--cwd".into(), dir.into()],
+        "ghostty" | "gnome-terminal" | "xfce4-terminal" | "terminator" | "mate-terminal" | "lxterminal" => {
+            vec![format!("--working-directory={dir}")]
+        }
+        "ptyxis" => vec!["--new-window".into(), "--working-directory".into(), dir.into()],
+        "alacritty" | "foot" | "tilix" => vec!["--working-directory".into(), dir.into()],
+        "qterminal" => vec!["-w".into(), dir.into()],
+        "sakura" => vec!["-d".into(), dir.into()],
+        "rio" => vec!["--working-dir".into(), dir.into()],
+        "urxvt" | "rxvt-unicode" => vec!["-cd".into(), dir.into()],
+        _ => Vec::new(),
+    }
+}
+
+fn general_config(state: &AppState) -> (String, Vec<String>) {
+    let cfg = state.db.get("config", "general").unwrap_or(Value::Null);
+    let pref = cfg
+        .get("preferredTerminal")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let order = cfg
+        .get("terminalOrder")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    (pref, order)
+}
+
+fn installed_terminals(order: &[String]) -> Vec<Value> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for id in order {
+        if has_bin(id) && seen.insert(id.clone()) {
+            let name = TERMINALS
+                .iter()
+                .find(|(b, _)| b == id)
+                .map(|(_, n)| *n)
+                .unwrap_or(id.as_str());
+            found.push(json!({ "id": id, "name": name, "bin": id }));
         }
     }
-    None
+    for (bin, name) in TERMINALS {
+        if has_bin(bin) && seen.insert(bin.to_string()) {
+            found.push(json!({ "id": bin, "name": name, "bin": bin }));
+        }
+    }
+    if let Ok(env_term) = std::env::var("TERMINAL") {
+        let bin = env_term.trim().to_string();
+        if !bin.is_empty() && has_bin(&bin) && seen.insert(bin.clone()) {
+            found.push(json!({ "id": bin, "name": bin, "bin": bin }));
+        }
+    }
+    found
+}
+
+#[tauri::command]
+pub fn list_terminals(state: State<'_, AppState>) -> Result<Value, String> {
+    let (pref, order) = general_config(&state);
+    let terminals = installed_terminals(&order);
+    Ok(json!({ "terminals": terminals, "preferred": pref }))
 }
 
 #[tauri::command]
@@ -1034,16 +1128,37 @@ pub fn open_item(path: String, app: Option<Value>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn open_terminal(path: String) -> Result<Value, String> {
-    let term = find_terminal().ok_or_else(|| "No supported terminal emulator is installed".to_string())?;
-    Command::new(&term)
-        .args(["--working-directory", &path])
+pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option<String>) -> Result<Value, String> {
+    let (saved_pref, order) = general_config(&state);
+    let list = installed_terminals(&order);
+    let chosen = preferred
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && has_bin(s))
+        .map(String::from)
+        .or_else(|| {
+            let s = saved_pref.trim();
+            if !s.is_empty() && has_bin(s) {
+                Some(s.to_string())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            list.first()
+                .and_then(|v| v.get("bin").and_then(|b| b.as_str()).map(String::from))
+        })
+        .ok_or_else(|| "No supported terminal emulator is installed".to_string())?;
+    let args = terminal_args(&chosen, &path);
+    Command::new(&chosen)
+        .args(&args)
+        .current_dir(&path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(json!({ "ok": true }))
+        .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
+    Ok(json!({ "ok": true, "terminal": chosen }))
 }
 
 #[tauri::command]

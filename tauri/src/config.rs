@@ -53,7 +53,7 @@ fn color_re() -> &'static Regex {
 
 pub fn defaults() -> Value {
     json!({
-        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "windowOpacity": 0.9, "brightness": 100 },
+        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 0.9, "modalOpacity": 0.5, "brightness": 100 },
         "files": {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
@@ -61,7 +61,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [] },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -73,14 +73,14 @@ pub fn defaults() -> Value {
             "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R"
         },
         "theme": {
-            "bgWindow": "#000000", "bgCanvas": "#09090b", "bgSurface": "#18181b",
+            "bgWindow": "#000000", "bgModal": "#000000", "bgCanvas": "#09090b", "bgSurface": "#18181b",
             "bgRaised": "#27272a", "bgBorder": "#3f3f46", "bgOverlay": "#ffffff",
             "textBright": "#f4f4f5", "textStrong": "#e4e4e7", "textPrimary": "#d4d4d8",
             "textSecondary": "#a1a1aa", "textMuted": "#71717a", "textFaint": "#52525b",
             "accentDanger": "#f87171", "accentWarning": "#fbbf24",
             "accentSuccess": "#34d399", "accentInfo": "#38bdf8"
         },
-        "blur": { "enabled": true, "windowEnabled": false, "window": 16, "md": 12, "lg": 16, "xl": 24 },
+        "blur": { "enabled": true, "windowEnabled": false, "window": 16, "modal": 24, "md": 12, "lg": 16, "xl": 24 },
         "animations": { "enabled": true, "pulse": true, "scale": 1.0, "fast": 100, "normal": 150, "slow": 200, "slower": 300 },
         "places": { "order": [], "custom": [] }
     })
@@ -136,7 +136,9 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
         "appearance" => json!({
             "zoom": clamp_f64(get_s("zoom"), 0.7, 1.5, fb_f("zoom"), 2),
             "sidebarWidth": clamp_i64(get_s("sidebarWidth"), 160, 600, fb_i("sidebarWidth")),
+            "detailsWidth": clamp_i64(get_s("detailsWidth"), 220, 640, fb_i("detailsWidth")),
             "windowOpacity": clamp_f64(get_s("windowOpacity"), 0.0, 1.0, fb_f("windowOpacity"), 2),
+            "modalOpacity": clamp_f64(get_s("modalOpacity"), 0.0, 1.0, fb_f("modalOpacity"), 2),
             "brightness": clamp_i64(get_s("brightness"), 50, 150, fb_i("brightness")),
         }),
         "files" => {
@@ -196,6 +198,21 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "confirmPermanentDelete": get_bool(get_s("confirmPermanentDelete"), fb_b("confirmPermanentDelete")),
                 "restoreTabs": get_bool(get_s("restoreTabs"), fb_b("restoreTabs")),
                 "modalsInNewWindow": get_bool(get_s("modalsInNewWindow"), fb_b("modalsInNewWindow")),
+                "preferredTerminal": get_s("preferredTerminal")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().chars().take(64).collect::<String>())
+                    .unwrap_or_else(|| fb_str("preferredTerminal").to_string()),
+                "terminalOrder": get_s("terminalOrder")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        let mut seen = HashSet::new();
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().chars().take(64).collect::<String>()))
+                            .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                            .take(50)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
             })
         }
         "keybinds" => {
@@ -245,6 +262,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             "enabled": get_bool(get_s("enabled"), fb_b("enabled")),
             "windowEnabled": get_bool(get_s("windowEnabled"), fb_b("windowEnabled")),
             "window": clamp_i64(get_s("window"), 0, 48, fb_i("window")),
+            "modal": clamp_i64(get_s("modal"), 0, 48, fb_i("modal")),
             "md": clamp_i64(get_s("md"), 0, 32, fb_i("md")),
             "lg": clamp_i64(get_s("lg"), 0, 40, fb_i("lg")),
             "xl": clamp_i64(get_s("xl"), 0, 48, fb_i("xl")),

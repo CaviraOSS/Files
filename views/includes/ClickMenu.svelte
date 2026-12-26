@@ -5,7 +5,8 @@
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
-	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isMtpPath, apiFsAction, apiOpenWithApp, apiOpenMtpFile, apiOpenWithTerminal, apiFetchOpenWithApps, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
+	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
+	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isMtpPath, apiFsAction, apiOpenWithApp, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
 
 	let {
 		menu = $bindable(null),
@@ -210,30 +211,9 @@
 			loadingOpenWith = false;
 			return;
 		}
-		const fullPath = getItemFullPath(menu.item, directory);
 		const ext = getFileExtension(menu.item);
-		const preferred = defaultAppsMap[ext];
-		const preferredApps = Array.isArray(preferred) ? preferred : preferred ? [preferred] : [];
-		const mergeApps = (apps) => [...preferredApps, ...apps.filter((app) => !preferredApps.some((preferredApp) => preferredApp.id === app.id))];
-		openWithApps = mergeApps(openWithCache[fullPath] ?? []);
-		if (openWithCache[fullPath]) {
-			loadingOpenWith = false;
-			return;
-		}
-		const controller = new AbortController();
-		loadingOpenWith = true;
-		apiFetchOpenWithApps(fullPath, controller.signal)
-			.then((apps) => {
-				openWithCache[fullPath] = apps;
-				openWithApps = mergeApps(apps);
-			})
-			.catch((err) => {
-				if (!controller.signal.aborted) onError(err.message);
-			})
-			.finally(() => {
-				if (!controller.signal.aborted) loadingOpenWith = false;
-			});
-		return () => controller.abort();
+		openWithApps = getRecentApps(ext);
+		loadingOpenWith = false;
 	});
 
 	$effect(() => {
@@ -423,6 +403,7 @@
 					break;
 
 				case "open-with-app":
+					if (item && specificApp) recordRecentApp(getFileExtension(item), specificApp);
 					if (item && isMtpPath(fullPath)) await apiOpenMtpFile(fullPath, specificApp || null);
 					else if (item) await apiOpenWithApp(fullPath, specificApp || null);
 					break;
@@ -670,6 +651,8 @@
 		class="fixed text-xs w-52 max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] overflow-y-auto bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl py-1.5 px-1.25 flex flex-col gap-0.5 z-[60]">
 		{#if loadingOpenWith}
 			<div class="px-2.5 py-1.5 text-zinc-500">Finding apps...</div>
+		{:else if openWithApps.length === 0}
+			<div class="px-2.5 py-1.5 text-zinc-500">No recent apps</div>
 		{/if}
 		{#each openWithApps as app (app.id)}
 			<Button variant="menu" size="none" onclick={() => trigger({ id: "open-with-app" }, app)} class="px-2.5 py-1.5 gap-2">
@@ -681,20 +664,6 @@
 		{/each}
 		<div class="my-1 border-t border-white/10"></div>
 		<Button variant="menu" size="none" onclick={() => trigger({ id: "open-with-app" }, null)} class="px-2.5 py-1.5 text-zinc-400">System Default</Button>
-		<div class="my-1 border-t border-white/10"></div>
-		<Button
-			variant="menu"
-			size="none"
-			onclick={() => {
-				const item = menu?.item;
-				if (!item) return;
-				binaryApp = { path: getItemFullPath(item, directory), ext: getFileExtension(item) };
-				binaryAppPath = "";
-				close();
-			}}
-			class="px-2.5 py-1.5">
-			Use a binary file...
-		</Button>
 		<Button
 			variant="menu"
 			size="none"
@@ -704,7 +673,7 @@
 				if (target) onOpenAppAssociations(target);
 			}}
 			class="px-2.5 py-1.5">
-			Add other app...
+			Other app...
 		</Button>
 	</div>
 {/if}

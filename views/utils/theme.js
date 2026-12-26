@@ -1,5 +1,6 @@
 export const THEME_DEFAULTS = {
 	bgWindow: '#000000',
+	bgModal: '#000000',
 	bgCanvas: '#09090b',
 	bgSurface: '#18181b',
 	bgRaised: '#27272a',
@@ -19,6 +20,7 @@ export const THEME_DEFAULTS = {
 
 export const THEME_FIELDS = [
 	{ key: 'bgWindow', group: 'Background', label: 'Window', desc: 'Outer app frame and modal glass base' },
+	{ key: 'bgModal', group: 'Background', label: 'Modal', desc: 'Background tint for modals, popups, and floating dialogs' },
 	{ key: 'bgCanvas', group: 'Background', label: 'Canvas', desc: 'Headers, sidebars, and main panels' },
 	{ key: 'bgSurface', group: 'Background', label: 'Surface', desc: 'Active navigation pills and cards' },
 	{ key: 'bgRaised', group: 'Background', label: 'Raised', desc: 'Tracks, toggles, and elevated controls' },
@@ -40,6 +42,7 @@ export const BLUR_DEFAULTS = {
 	enabled: true,
 	windowEnabled: false,
 	window: 16,
+	modal: 24,
 	md: 12,
 	lg: 16,
 	xl: 24,
@@ -47,6 +50,7 @@ export const BLUR_DEFAULTS = {
 
 export const BLUR_FIELDS = [
 	{ key: 'window', label: 'Window blur', desc: 'Backdrop blur applied to the app window frame', min: 0, max: 48, step: 2 },
+	{ key: 'modal', label: 'Modal blur', desc: 'Backdrop blur applied to modals, popups, and floating dialogs', min: 0, max: 48, step: 2 },
 	{ key: 'md', label: 'Medium blur', desc: 'Dropdowns, context menus, and lightboxes', min: 0, max: 32, step: 1 },
 	{ key: 'lg', label: 'Large blur', desc: 'Alerts and floating notifications', min: 0, max: 40, step: 1 },
 	{ key: 'xl', label: 'Extra-large blur', desc: 'Modals, popups, and toolbar overlays', min: 0, max: 48, step: 2 },
@@ -182,6 +186,7 @@ export function normalizeBlur(raw = {}) {
 		enabled: typeof src.enabled === 'boolean' ? src.enabled : BLUR_DEFAULTS.enabled,
 		windowEnabled: typeof src.windowEnabled === 'boolean' ? src.windowEnabled : BLUR_DEFAULTS.windowEnabled,
 		window: clampNum(src.window, 0, 48, BLUR_DEFAULTS.window),
+		modal: clampNum(src.modal, 0, 48, BLUR_DEFAULTS.modal),
 		md: clampNum(src.md, 0, 32, BLUR_DEFAULTS.md),
 		lg: clampNum(src.lg, 0, 40, BLUR_DEFAULTS.lg),
 		xl: clampNum(src.xl, 0, 48, BLUR_DEFAULTS.xl),
@@ -208,6 +213,7 @@ export function themeVariables(raw = {}, blurRaw = BLUR_DEFAULTS) {
 	const black = '#000000';
 	return {
 		'--color-black': c.bgWindow,
+		'--color-modal-bg': c.bgModal,
 		'--color-white': c.bgOverlay,
 		'--color-zinc-950': c.bgCanvas,
 		'--color-zinc-900': c.bgSurface,
@@ -232,6 +238,7 @@ export function themeVariables(raw = {}, blurRaw = BLUR_DEFAULTS) {
 		'--color-emerald-300': mix(c.accentSuccess, white, 0.34),
 		'--color-emerald-400': c.accentSuccess,
 		'--color-sky-400': c.accentInfo,
+		'--blur-modal': b.enabled ? `${b.modal}px` : '0px',
 		'--blur-md': b.enabled ? `${b.md}px` : '0px',
 		'--blur-lg': b.enabled ? `${b.lg}px` : '0px',
 		'--blur-xl': b.enabled ? `${b.xl}px` : '0px',

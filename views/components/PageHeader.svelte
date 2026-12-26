@@ -2,7 +2,7 @@
 	import icons from "#lib/icons";
 	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 
-	let { title, icon = "folder", badge = "", error = "", onDismissError = null, class: classes = "", children } = $props();
+	let { title, icon = "folder", badge = "", error = "", errorRaw = "", onDismissError = null, class: classes = "", children } = $props();
 
 	
 	if (!classes.match(/p-|px-|py-|pt-|pb-|pl-|pr-/)) {
@@ -22,4 +22,4 @@
 		{@render children?.()}
 	</div>
 </div>
-<ErrorBanner {error} onDismiss={onDismissError} />
+<ErrorBanner {error} raw={errorRaw} onDismiss={onDismissError} />

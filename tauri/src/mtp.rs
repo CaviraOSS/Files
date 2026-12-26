@@ -5,7 +5,8 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::Ordering,
+    sync::{Mutex, OnceLock, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 const KMTP_DEST: &str = "org.kde.kmtpd5";
@@ -17,29 +18,36 @@ const KMTP_STORAGE_IFACE: &str = "org.kde.kmtp.Storage";
 const PY_DOWNLOAD: &str = r#"
 import json, os, sys
 from gi.repository import Gio, GLib
-storage_path, rel_path, out_path, total = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+storage_path, rel_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
-state = {"err": None}
-def emit(sent):
+state = {"rc": None, "err": None}
+
+def on_progress(_conn, _sender, _path, _iface, _sig, params):
+    sent, total = params.unpack()
     print(json.dumps({"sent": sent, "total": total}), flush=True)
-def on_prog(_c, _s, _p, _i, _sig, params):
-    sp, sent, tot = params.unpack()
-    if sp == rel_path:
-        print(json.dumps({"sent": sent, "total": tot or total}), flush=True)
-sub = bus.signal_subscribe("org.kde.kmtpd5", "org.kde.kmtp.Storage", "dataReady", storage_path, None, Gio.DBusSignalFlags.NONE, on_prog)
+
+sub = bus.signal_subscribe(
+    "org.kde.kmtpd5", "org.kde.kmtp.Storage", "copyProgress", storage_path,
+    None, Gio.DBusSignalFlags.NONE, on_progress
+)
 part_path = out_path + ".part"
 fd = os.open(part_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
 try:
     fd_list = Gio.UnixFDList.new_from_array([fd])
     def on_done(_b, res):
         try:
-            bus.call_with_unix_fd_list_finish(res)
+            out, _ = bus.call_with_unix_fd_list_finish(res)
+            state["rc"] = out.unpack()[0]
         except Exception as e:
             state["err"] = str(e)
         finally:
             loop.quit()
-    bus.call_with_unix_fd_list("org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage", "getFileToFileDescriptor", GLib.Variant("(hs)", (0, rel_path)), None, Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done)
+    bus.call_with_unix_fd_list(
+        "org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage",
+        "getFileToFileDescriptor", GLib.Variant("(hs)", (0, rel_path)),
+        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done
+    )
     loop.run()
 finally:
     bus.signal_unsubscribe(sub)
@@ -48,22 +56,30 @@ if state["err"]:
     try: os.unlink(part_path)
     except OSError: pass
     raise SystemExit(state["err"])
+if state["rc"] != 0:
+    try: os.unlink(part_path)
+    except OSError: pass
+    raise SystemExit(f"MTP transfer failed (code {state['rc']})")
 os.replace(part_path, out_path)
-emit(total or os.path.getsize(out_path))
+print(json.dumps({"sent": os.path.getsize(out_path), "total": os.path.getsize(out_path)}), flush=True)
 "#;
 
 const PY_UPLOAD: &str = r#"
 import json, os, sys
 from gi.repository import Gio, GLib
-storage_path, src_path, rel_path, total = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+storage_path, src_path, rel_path = sys.argv[1], sys.argv[2], sys.argv[3]
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
-state = {"err": None, "rc": 0}
-def on_prog(_c, _s, _p, _i, _sig, params):
-    sp, sent, tot = params.unpack()
-    if sp == rel_path:
-        print(json.dumps({"sent": sent, "total": tot or total}), flush=True)
-sub = bus.signal_subscribe("org.kde.kmtpd5", "org.kde.kmtp.Storage", "dataReady", storage_path, None, Gio.DBusSignalFlags.NONE, on_prog)
+state = {"rc": None, "err": None}
+
+def on_progress(_conn, _sender, _path, _iface, _sig, params):
+    sent, total = params.unpack()
+    print(json.dumps({"sent": sent, "total": total}), flush=True)
+
+sub = bus.signal_subscribe(
+    "org.kde.kmtpd5", "org.kde.kmtp.Storage", "copyProgress", storage_path,
+    None, Gio.DBusSignalFlags.NONE, on_progress
+)
 fd = os.open(src_path, os.O_RDONLY)
 try:
     fd_list = Gio.UnixFDList.new_from_array([fd])
@@ -75,7 +91,11 @@ try:
             state["err"] = str(e)
         finally:
             loop.quit()
-    bus.call_with_unix_fd_list("org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage", "sendFileFromFileDescriptor", GLib.Variant("(hs)", (0, rel_path)), GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done)
+    bus.call_with_unix_fd_list(
+        "org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage",
+        "sendFileFromFileDescriptor", GLib.Variant("(hs)", (0, rel_path)),
+        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done
+    )
     loop.run()
 finally:
     bus.signal_unsubscribe(sub)
@@ -84,6 +104,7 @@ if state["err"]:
     raise SystemExit(state["err"])
 if state["rc"] != 0:
     raise SystemExit(f"MTP upload failed (code {state['rc']})")
+total = os.path.getsize(src_path)
 print(json.dumps({"sent": total, "total": total}), flush=True)
 "#;
 
@@ -145,7 +166,18 @@ struct KmtpDevice {
     storages: Vec<KmtpStorage>,
 }
 
-fn list_kmtp() -> Vec<KmtpDevice> {
+fn kmtp_cache() -> &'static Mutex<Option<(Instant, Vec<KmtpDevice>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<KmtpDevice>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_kmtp_cache() {
+    if let Ok(mut guard) = kmtp_cache().lock() {
+        *guard = None;
+    }
+}
+
+fn list_kmtp_fresh() -> Vec<KmtpDevice> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
@@ -178,8 +210,9 @@ fn list_kmtp() -> Vec<KmtpDevice> {
                     let Some(sp) = sitem.as_str() else { continue };
                     let sname = bus_prop(sp, KMTP_STORAGE_IFACE, "description")
                         .ok()
-                        .and_then(|v| v.as_str().map(String::from))
-                        .unwrap_or_else(|| "Storage".to_string());
+                        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| sp.rsplit('/').next().unwrap_or("Storage").to_string());
                     let max = bus_prop(sp, KMTP_STORAGE_IFACE, "maxCapacity")
                         .ok()
                         .and_then(|v| v.as_u64())
@@ -209,12 +242,33 @@ fn list_kmtp() -> Vec<KmtpDevice> {
     devices
 }
 
+fn list_kmtp() -> Vec<KmtpDevice> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    if let Ok(guard) = kmtp_cache().lock() {
+        if let Some((at, ref devs)) = *guard {
+            if at.elapsed() < Duration::from_secs(4) {
+                return devs.clone();
+            }
+        }
+    }
+    let devs = list_kmtp_fresh();
+    if let Ok(mut guard) = kmtp_cache().lock() {
+        *guard = Some((Instant::now(), devs.clone()));
+    }
+    devs
+}
+
 pub fn list_mtp_devices() -> Vec<Value> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    list_kmtp()
-        .into_iter()
+    let devs = list_kmtp_fresh();
+    if let Ok(mut guard) = kmtp_cache().lock() {
+        *guard = Some((Instant::now(), devs.clone()));
+    }
+    devs.into_iter()
         .map(|d| {
             let total: u64 = d.storages.iter().map(|s| s.max).sum();
             let free: u64 = d.storages.iter().map(|s| s.free).sum();
@@ -245,13 +299,15 @@ pub fn list_mtp_devices() -> Vec<Value> {
             };
             json!({
                 "id": d.id,
-                "uri": format!("kmtp://{}", d.id),
+                "uri": format!("kmtp://{}", d.obj),
                 "display": display,
                 "name": display,
                 "model": d.model,
                 "manufacturer": d.manufacturer,
-                "backend": "KMTPD5",
+                "backend": "kmtpd",
                 "isMounted": true,
+                "canMount": false,
+                "canUnmount": false,
                 "path": format!("/mtp/{}", d.id),
                 "sizeBytes": total,
                 "usedBytes": used,
@@ -266,6 +322,7 @@ pub fn list_mtp_devices() -> Vec<Value> {
 }
 
 pub fn mount_mtp(uri: &str) -> Result<Value, String> {
+    invalidate_kmtp_cache();
     if uri.starts_with("kmtp://") {
         return Ok(json!({ "mtp": list_mtp_devices() }));
     }
@@ -280,6 +337,7 @@ pub fn mount_mtp(uri: &str) -> Result<Value, String> {
 }
 
 pub fn unmount_mtp(target: &str) -> Result<Value, String> {
+    invalidate_kmtp_cache();
     if target.starts_with("kmtp://") || is_mtp_path(target) {
         return Ok(json!({ "mtp": list_mtp_devices() }));
     }
@@ -293,19 +351,28 @@ pub fn unmount_mtp(target: &str) -> Result<Value, String> {
     Ok(json!({ "mtp": list_mtp_devices() }))
 }
 
+fn norm_rel(raw: &str) -> String {
+    let clean = raw.trim_matches('/');
+    if clean.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{clean}")
+    }
+}
+
 fn resolve_mtp(raw: &str) -> Result<(KmtpDevice, Option<KmtpStorage>, String), String> {
     let trimmed = raw.trim_start_matches("/mtp").trim_matches('/');
     let mut parts = trimmed.splitn(3, '/');
     let dev_id = parts.next().unwrap_or("");
     let stor_name = parts.next().unwrap_or("");
-    let rel = parts.next().unwrap_or("").trim_matches('/').to_string();
+    let rel = norm_rel(parts.next().unwrap_or(""));
     let devs = list_kmtp();
     let dev = devs
         .into_iter()
         .find(|d| d.id == dev_id)
         .ok_or_else(|| format!("ENOENT: MTP device not found: {dev_id}"))?;
     if stor_name.is_empty() {
-        return Ok((dev, None, String::new()));
+        return Ok((dev, None, "/".to_string()));
     }
     let stor = dev
         .storages
@@ -316,24 +383,24 @@ fn resolve_mtp(raw: &str) -> Result<(KmtpDevice, Option<KmtpStorage>, String), S
     Ok((dev, Some(stor), rel))
 }
 
-fn list_kmtp_files(storage: &str, rel: &str) -> Result<Vec<(String, bool, u64, u64)>, String> {
-    let arg = if rel.is_empty() { "" } else { rel };
-    let data = bus_call(storage, KMTP_STORAGE_IFACE, "getFilesAndFolders", &["s", arg])?;
+fn list_kmtp_files(storage: &str, rel: &str) -> Result<Vec<(String, bool, u64, u64, String)>, String> {
+    let arg = norm_rel(rel);
+    let data = bus_call(storage, KMTP_STORAGE_IFACE, "getFilesAndFolders", &["s", &arg])?;
     let Some(arr) = data.get(0).and_then(|v| v.as_array()) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for item in arr {
         let Some(row) = item.as_array() else { continue };
-        let name = row.get(5).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string();
         if name.is_empty() {
             continue;
         }
-        let size = row.get(2).and_then(|v| v.as_u64()).unwrap_or(0);
-        let mtime = row.get(3).and_then(|v| v.as_u64()).unwrap_or(0);
-        let ftype = row.get(4).and_then(|v| v.as_str()).unwrap_or("");
-        let is_dir = ftype == "inode/directory";
-        out.push((name, is_dir, size, mtime));
+        let size = row.get(4).and_then(|v| v.as_u64()).unwrap_or(0);
+        let mtime = row.get(5).and_then(|v| v.as_u64()).unwrap_or(0);
+        let mime = row.get(6).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let is_dir = mime == "inode/directory";
+        out.push((name, is_dir, size, mtime, mime));
     }
     Ok(out)
 }
@@ -375,14 +442,15 @@ pub fn list_mtp_dir(raw: &str) -> Result<Vec<Value>, String> {
             .collect());
     };
     let rows = list_kmtp_files(&stor.path, &rel)?;
+    let base = if rel == "/" {
+        format!("/mtp/{}/{}", dev.id, stor.name)
+    } else {
+        format!("/mtp/{}/{}{}", dev.id, stor.name, rel)
+    };
     Ok(rows
         .into_iter()
-        .map(|(name, is_dir, size, mtime)| {
-            let full = if rel.is_empty() {
-                format!("/mtp/{}/{}/{}", dev.id, stor.name, name)
-            } else {
-                format!("/mtp/{}/{}/{}/{}", dev.id, stor.name, rel, name)
-            };
+        .map(|(name, is_dir, size, mtime, mime)| {
+            let full = format!("{base}/{name}");
             let ext = if is_dir {
                 String::new()
             } else {
@@ -398,7 +466,7 @@ pub fn list_mtp_dir(raw: &str) -> Result<Vec<Value>, String> {
             } else {
                 None
             };
-            json!({
+            let mut obj = json!({
                 "name": name,
                 "path": full,
                 "isDirectory": is_dir,
@@ -414,7 +482,13 @@ pub fn list_mtp_dir(raw: &str) -> Result<Vec<Value>, String> {
                 "uid": null,
                 "gid": null,
                 "inode": null,
-            })
+            });
+            if !is_dir && !mime.is_empty() {
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("mime".into(), json!(mime));
+                }
+            }
+            obj
         })
         .collect())
 }
@@ -437,21 +511,36 @@ pub fn stat_mtp(raw: &str) -> Result<Option<MtpStat>, String> {
     let Some(stor) = stor_opt else {
         return Ok(Some(MtpStat { is_dir: true, is_file: false, size: 0 }));
     };
-    if rel.is_empty() {
+    if rel == "/" {
         return Ok(Some(MtpStat { is_dir: true, is_file: false, size: 0 }));
     }
-    let (parent, name) = match rel.rsplit_once('/') {
-        Some((p, n)) => (p, n),
-        None => ("", rel.as_str()),
+    if let Ok(data) = bus_call(&stor.path, KMTP_STORAGE_IFACE, "getFileMetadata", &["s", &rel]) {
+        if let Some(row) = data.get(0).and_then(|v| v.as_array()) {
+            let name = row.get(3).and_then(|v| v.as_str()).unwrap_or("");
+            if !name.is_empty() {
+                let size = row.get(4).and_then(|v| v.as_u64()).unwrap_or(0);
+                let mime = row.get(6).and_then(|v| v.as_str()).unwrap_or("");
+                let is_dir = mime == "inode/directory";
+                return Ok(Some(MtpStat {
+                    is_dir,
+                    is_file: !is_dir,
+                    size: if is_dir { 0 } else { size },
+                }));
+            }
+        }
+    }
+    let (parent, name) = match rel.trim_start_matches('/').rsplit_once('/') {
+        Some((p, n)) => (format!("/{p}"), n),
+        None => ("/".to_string(), rel.trim_start_matches('/')),
     };
-    let rows = list_kmtp_files(&stor.path, parent)?;
+    let rows = list_kmtp_files(&stor.path, &parent)?;
     Ok(rows
         .into_iter()
-        .find(|(n, _, _, _)| n == name)
-        .map(|(_, is_dir, size, _)| MtpStat {
+        .find(|(n, _, _, _, _)| n == name)
+        .map(|(_, is_dir, size, _, _)| MtpStat {
             is_dir,
             is_file: !is_dir,
-            size,
+            size: if is_dir { 0 } else { size },
         }))
 }
 
@@ -483,7 +572,7 @@ where
     fs::create_dir_all(mtp_cache_dir()).map_err(|e| e.to_string())?;
     run_py_transfer(
         PY_DOWNLOAD,
-        &[&stor.path, &rel, &out_path.to_string_lossy(), &st.size.to_string()],
+        &[&stor.path, &rel, &out_path.to_string_lossy()],
         gate,
         &mut on_progress,
     )?;
@@ -496,10 +585,9 @@ where
 {
     let (_, stor_opt, rel) = resolve_mtp(dst)?;
     let stor = stor_opt.ok_or_else(|| "Invalid MTP destination".to_string())?;
-    let total = fs::metadata(local).map_err(|e| e.to_string())?.len();
     run_py_transfer(
         PY_UPLOAD,
-        &[&stor.path, &local.to_string_lossy(), &rel, &total.to_string()],
+        &[&stor.path, &local.to_string_lossy(), &rel],
         gate,
         &mut on_progress,
     )
@@ -543,7 +631,11 @@ where
 pub fn mkdir_mtp(parent: &str, name: &str) -> Result<(), String> {
     let (_, stor_opt, rel) = resolve_mtp(parent)?;
     let stor = stor_opt.ok_or_else(|| "Invalid MTP folder".to_string())?;
-    let target = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
+    let target = if rel == "/" {
+        format!("/{name}")
+    } else {
+        format!("{rel}/{name}")
+    };
     bus_call(&stor.path, KMTP_STORAGE_IFACE, "createFolder", &["s", &target])?;
     Ok(())
 }

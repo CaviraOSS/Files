@@ -5,9 +5,10 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import Input from "#lib/components/Input.svelte";
-	import { apiPlacesGet } from "#lib/utils/api.js";
+	import { apiPlacesGet, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
 	import { apiFetchFiles, apiFsAction, normalizeDirPath } from "#lib/utils/files.js";
 
 	let {
@@ -17,6 +18,7 @@
 		subtitle = "Navigate to a folder and confirm your selection.",
 		confirmLabel = "Select folder",
 		z = "z-140",
+		standalone = false,
 		onSelect = () => {},
 		onClose = () => {},
 	} = $props();
@@ -26,6 +28,9 @@
 	let showAsPills = $state(true);
 	let pathBarEl = $state(null);
 	let pathInputEl = $state(null);
+	let dropdownEl = $state(null);
+	let suggestionIndex = $state(0);
+	let dirCache = $state({});
 	let folders = $state([]);
 	let loading = $state(false);
 	let error = $state("");
@@ -40,6 +45,11 @@
 	let menuPos = $state({ x: 0, y: 0 });
 	let history = $state(["/"]);
 	let histIdx = $state(0);
+	let lastPointer = { x: -1, y: -1 };
+
+	const useNativeWindow = $derived(!standalone && isTauri && Boolean(appConfig.values.general?.modalsInNewWindow));
+	const modalBg = $derived(`color-mix(in oklab, var(--color-modal-bg, #000000) ${Math.round((appConfig.values.appearance?.modalOpacity ?? 0.5) * 100)}%, transparent)`);
+	const modalBlur = $derived(`blur(var(--blur-modal, 24px))`);
 
 	const visible = $derived(
 		folders
@@ -56,6 +66,28 @@
 			list.push({ label: part, path: acc });
 		}
 		return list;
+	});
+
+	const parsedDraft = $derived.by(() => {
+		const raw = draft.startsWith("/") ? draft : `/${draft}`;
+		const slash = raw.lastIndexOf("/");
+		return {
+			parent: slash <= 0 ? "/" : raw.slice(0, slash),
+			query: raw.slice(slash + 1).toLowerCase(),
+		};
+	});
+
+	const pathSuggestions = $derived.by(() => {
+		if (showAsPills) return [];
+		const { parent, query } = parsedDraft;
+		const entries = dirCache[parent] ?? (parent === current ? folders : []);
+		return entries
+			.filter((item) => item.isDirectory && item.name.toLowerCase().startsWith(query))
+			.sort((a, b) => a.name.localeCompare(b.name))
+			.map((item) => ({
+				name: item.name,
+				fullPath: parent === "/" ? `/${item.name}` : `${parent}/${item.name}`,
+			}));
 	});
 
 	const quickPlaces = $derived.by(() => {
@@ -76,8 +108,9 @@
 		try {
 			const entries = await apiFetchFiles(clean);
 			current = clean;
-			draft = clean;
+			draft = clean === "/" ? "/" : `${clean}/`;
 			folders = Array.isArray(entries) ? entries.filter((item) => item.isDirectory) : [];
+			dirCache = { ...dirCache, [clean]: folders };
 			if (push && history[histIdx] !== clean) {
 				const next = history.slice(0, histIdx + 1);
 				next.push(clean);
@@ -140,26 +173,90 @@
 		pathInputEl?.setSelectionRange(draft.length, draft.length);
 	}
 
+	function onSuggestionMove(e, idx) {
+		if (e.clientX === lastPointer.x && e.clientY === lastPointer.y) return;
+		lastPointer = { x: e.clientX, y: e.clientY };
+		suggestionIndex = idx;
+	}
+
+	async function scrollSuggestionIntoView(index) {
+		await tick();
+		if (!dropdownEl) return;
+		const el = dropdownEl.querySelector(`[data-suggestion-index="${index}"]`);
+		if (!el) return;
+		const pad = 4;
+		const box = dropdownEl.getBoundingClientRect();
+		const row = el.getBoundingClientRect();
+		let next = dropdownEl.scrollTop;
+		if (row.top < box.top + pad) next += row.top - (box.top + pad);
+		else if (row.bottom > box.bottom - pad) next += row.bottom - (box.bottom - pad);
+		else return;
+		dropdownEl.scrollTop = Math.max(0, next);
+	}
+
 	function handlePathKeydown(e) {
 		if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
 			showAsPills = true;
+		} else if (e.key === "ArrowDown" && pathSuggestions.length) {
+			e.preventDefault();
+			suggestionIndex = (suggestionIndex + 1) % pathSuggestions.length;
+			scrollSuggestionIntoView(suggestionIndex);
+		} else if (e.key === "ArrowUp" && pathSuggestions.length) {
+			e.preventDefault();
+			suggestionIndex = (suggestionIndex - 1 + pathSuggestions.length) % pathSuggestions.length;
+			scrollSuggestionIntoView(suggestionIndex);
+		} else if (e.key === "Tab" && pathSuggestions.length) {
+			e.preventDefault();
+			draft = `${pathSuggestions[suggestionIndex].fullPath}/`;
 		} else if (e.key === "Enter") {
 			e.preventDefault();
+			const active = pathSuggestions[suggestionIndex];
+			const target = active && !draft.endsWith("/") ? active.fullPath : draft;
 			showAsPills = true;
-			loadDir(draft, true);
+			loadDir(target, true);
 		}
 	}
 
-	$effect(() => {
-		if (showAsPills) return;
-		function onDown(e) {
-			if (pathBarEl && !pathBarEl.contains(e.target)) showAsPills = true;
+	function handleKeydown(e) {
+		if (!open && !standalone) return;
+		const binds = { ...DEFAULT_KEYBINDS, ...(appConfig.values.keybinds || {}) };
+		const inInput = Boolean(e.target?.closest?.("input, textarea, select, [contenteditable='true']"));
+		const hit = (id) => Boolean(binds[id] && matchesKeybind(e, binds[id]));
+
+		if (hit("editPath") || hit("focusPath")) {
+			e.preventDefault();
+			e.stopPropagation();
+			openPathEditor();
+			return;
 		}
-		document.addEventListener("pointerdown", onDown);
-		return () => document.removeEventListener("pointerdown", onDown);
-	});
+		if (hit("refresh")) {
+			e.preventDefault();
+			e.stopPropagation();
+			loadDir(current, false);
+			return;
+		}
+		if (hit("toggleHidden")) {
+			e.preventDefault();
+			e.stopPropagation();
+			showHidden = !showHidden;
+			return;
+		}
+		if (inInput) return;
+		if (hit("navBack")) {
+			e.preventDefault();
+			e.stopPropagation();
+			goBack();
+		} else if (hit("navUp")) {
+			e.preventDefault();
+			e.stopPropagation();
+			goUp();
+		} else if (standalone && e.key === "Escape") {
+			e.preventDefault();
+			close();
+		}
+	}
 
 	function openMenu(e) {
 		e.preventDefault();
@@ -188,6 +285,56 @@
 		newNameEl?.focus();
 	}
 
+	function confirm() {
+		const chosen = normalizeDirPath(current);
+		onSelect(chosen);
+		if (!standalone) open = false;
+		onClose();
+	}
+
+	function close() {
+		if (!standalone) open = false;
+		onClose();
+	}
+
+	function startDrag(e) {
+		if (!standalone || !isTauri || e.button !== 0 || e.target.closest("button, input")) return;
+		window.__TAURI__?.window?.getCurrentWindow?.()?.startDragging?.().catch(() => {});
+	}
+
+	$effect(() => {
+		pathSuggestions.length;
+		suggestionIndex = 0;
+	});
+
+	$effect(() => {
+		if (showAsPills || useNativeWindow) return;
+		const { parent } = parsedDraft;
+		if (dirCache[parent]) return;
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			try {
+				const list = await apiFetchFiles(parent, controller.signal);
+				dirCache = { ...dirCache, [parent]: Array.isArray(list) ? list : [] };
+			} catch {
+				if (!controller.signal.aborted) dirCache = { ...dirCache, [parent]: [] };
+			}
+		}, 120);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	});
+
+	$effect(() => {
+		if (showAsPills) return;
+		function onDown(e) {
+			if (pathBarEl && !pathBarEl.contains(e.target)) showAsPills = true;
+		}
+		document.addEventListener("pointerdown", onDown);
+		return () => document.removeEventListener("pointerdown", onDown);
+	});
+
 	$effect(() => {
 		if (!menu) return;
 		function onDown(e) {
@@ -210,43 +357,79 @@
 		};
 	});
 
-	function confirm() {
-		const chosen = normalizeDirPath(current);
-		onSelect(chosen);
-		open = false;
-		onClose();
-	}
+	$effect(() => {
+		if (!useNativeWindow || !open) return;
+		let active = true;
+		let unReady = null;
+		let unSelect = null;
+		let unClose = null;
+		const sendInit = () => {
+			window.__TAURI__?.event?.emit("picker:init", { value, title, subtitle, confirmLabel }).catch(() => {});
+		};
+		(async () => {
+			unReady = await tauriListen("picker:ready", sendInit);
+			unSelect = await tauriListen("picker:select", (ev) => {
+				if (!active) return;
+				const chosen = ev.payload?.path;
+				if (typeof chosen === "string" && chosen) onSelect(chosen);
+				open = false;
+				tauriInvoke("close_sub_window", { label: "dirpicker-window" }).catch(() => {});
+				onClose();
+			});
+			unClose = await tauriListen("picker:close", () => {
+				if (!active) return;
+				open = false;
+				tauriInvoke("close_sub_window", { label: "dirpicker-window" }).catch(() => {});
+				onClose();
+			});
+			await tauriInvoke("open_sub_window", {
+				label: "dirpicker-window",
+				url: "/?win=dirpicker",
+				title,
+				width: 740,
+				height: 540,
+			}).catch(() => {});
+			sendInit();
+		})();
+		return () => {
+			active = false;
+			unReady?.();
+			unSelect?.();
+			unClose?.();
+		};
+	});
 
-	function close() {
-		open = false;
-		onClose();
-	}
+	$effect(() => {
+		if (useNativeWindow) return;
+		const init = normalizeDirPath(value || "/");
+		if (standalone) {
+			current = init;
+			draft = init === "/" ? "/" : `${init}/`;
+			history = [init];
+			histIdx = 0;
+			loadDir(init, false);
+		}
+	});
 
 	onMount(() => {
+		if (useNativeWindow) return;
 		const init = normalizeDirPath(value || "/");
 		current = init;
-		draft = init;
+		draft = init === "/" ? "/" : `${init}/`;
 		history = [init];
 		loadPlaces();
 		loadDir(init, false);
 	});
 </script>
 
-<Modal
-	bind:open
-	size="lg"
-	{z}
-	{title}
-	{subtitle}
-	ariaLabel={title}
-	onClose={close}
-	bodyClass="px-5 pb-4 flex flex-col gap-3 min-h-0"
-	footerClass="justify-between gap-3 text-xs">
-	<div class="flex items-center gap-1.5">
-		<Button variant="icon-ghost" size="icon-sm" title="Back" disabled={histIdx <= 0} onclick={goBack}>
+<svelte:window onkeydown={handleKeydown} />
+
+{#snippet content()}
+	<div class="flex items-center gap-1.5 relative z-20">
+		<Button variant="icon-ghost" size="icon-sm" title="Back (Alt+←)" disabled={histIdx <= 0} onclick={goBack}>
 			{@html icons.get("arrowTop", "size-3.5 -rotate-90")}
 		</Button>
-		<Button variant="icon-ghost" size="icon-sm" title="Up" disabled={current === "/"} onclick={goUp}>
+		<Button variant="icon-ghost" size="icon-sm" title="Up (Backspace)" disabled={current === "/"} onclick={goUp}>
 			{@html icons.get("arrowTop", "size-3.5")}
 		</Button>
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -254,7 +437,7 @@
 		<div
 			bind:this={pathBarEl}
 			onclick={() => showAsPills && openPathEditor()}
-			class="relative grow min-w-0 bg-zinc-950/50 rounded-sm flex items-center justify-between gap-2 p-1.5 text-xs transition-colors border {showAsPills ? 'border-transparent cursor-text hover:bg-zinc-950/70' : 'border-white/10 rounded-xl bg-zinc-950/80'}">
+			class="relative grow min-w-0 bg-zinc-950/50 rounded-sm flex items-center justify-between gap-2 p-1.5 text-xs transition-colors border {showAsPills ? 'border-transparent cursor-text hover:bg-zinc-950/70' : 'border-white/10 rounded-t-xl bg-zinc-950/80'}">
 			{#if showAsPills}
 				<div use:scrollHorizontal class="flex items-center gap-0.5 overflow-x-auto scrollbar-none">
 					{#each crumbs as crumb, idx (crumb.path)}
@@ -279,9 +462,30 @@
 					bind:value={draft}
 					onkeydown={handlePathKeydown}
 					class="w-full bg-transparent border-none focus:outline-none text-zinc-100 text-xs py-1 px-1.5" />
+
+				{#if pathSuggestions.length > 0}
+					<div bind:this={dropdownEl} class="absolute scale-x-[100.12%] -mt-0.5 left-0 right-0 top-full p-1 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl rounded-t-none shadow-2xl max-h-52 overflow-y-auto z-30">
+						{#each pathSuggestions as s, idx (s.fullPath)}
+							<Button
+								variant="raw"
+								size="none"
+								data-suggestion-index={idx}
+								onpointermove={(e) => onSuggestionMove(e, idx)}
+								onmousedown={(e) => {
+									e.preventDefault();
+									showAsPills = true;
+									loadDir(s.fullPath, true);
+								}}
+								class="w-full px-3 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs cursor-pointer {idx === suggestionIndex ? 'bg-white/10 text-white' : 'text-zinc-300'}">
+								<span class="truncate">{s.name}/</span>
+								<span class="text-xs text-zinc-500 truncate">{s.fullPath}</span>
+							</Button>
+						{/each}
+					</div>
+				{/if}
 			{/if}
 		</div>
-		<Button variant="icon-ghost" size="icon-sm" title="Refresh" onclick={() => loadDir(current, false)}>
+		<Button variant="icon-ghost" size="icon-sm" title="Refresh (F5)" onclick={() => loadDir(current, false)}>
 			{@html icons.get("rotate", "size-3.5")}
 		</Button>
 	</div>
@@ -299,7 +503,7 @@
 		</form>
 	{/if}
 
-	<div class="grid grid-cols-[10rem_1fr] gap-2 h-72 min-h-0">
+	<div class="grid grid-cols-[10rem_1fr] gap-2 {standalone ? 'grow min-h-0' : 'h-72 min-h-0'}">
 		<div use:hoverScroll class="overflow-y-auto rounded-xl bg-white/[0.03] p-1.5 flex flex-col gap-0.5 text-xs">
 			{#each quickPlaces as place (place.key)}
 				<Button
@@ -350,15 +554,58 @@
 			{/if}
 		</div>
 	</div>
+{/snippet}
 
-	{#snippet footer()}
-		<span class="text-zinc-400 truncate min-w-0" title={current}>{current}</span>
-		<div class="flex items-center gap-2 shrink-0">
-			<Button variant="pill" size="none" onclick={close} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
-			<Button variant="pill-primary" size="none" onclick={confirm} class="px-5 py-2 border border-white/15 text-xs">{confirmLabel}</Button>
+{#snippet footerContent()}
+	<span class="text-zinc-400 truncate min-w-0">{current}</span>
+	<div class="flex items-center gap-2 shrink-0">
+		<Button variant="pill" size="none" onclick={close} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
+		<Button variant="pill-primary" size="none" onclick={confirm} class="px-5 py-2 border border-white/15 text-xs">{confirmLabel}</Button>
+	</div>
+{/snippet}
+
+{#if standalone}
+	<div
+		style:background-color={modalBg}
+		style:backdrop-filter={modalBlur}
+		style:-webkit-backdrop-filter={modalBlur}
+		class="h-svh w-screen rounded-2xl border border-white/10 flex flex-col overflow-hidden text-zinc-100 select-none">
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div onmousedown={startDrag} class="px-5 pt-4 pb-3 flex items-start justify-between gap-3 shrink-0 cursor-move">
+			<div class="min-w-0 flex flex-col gap-0.5">
+				<h2 class="text-sm font-medium text-zinc-100 truncate">{title}</h2>
+				{#if subtitle}
+					<span class="text-xs text-zinc-500 truncate">{subtitle}</span>
+				{/if}
+			</div>
+			<Button variant="icon" size="icon-sm" aria-label="Close" title="Close" onclick={close}>
+				{@html icons.get("x", "size-3.5")}
+			</Button>
 		</div>
-	{/snippet}
-</Modal>
+		<div class="px-5 pb-4 flex flex-col gap-3 min-h-0 grow">
+			{@render content()}
+		</div>
+		<div class="px-5 py-3 border-t border-white/5 flex items-center justify-between gap-3 shrink-0 text-xs">
+			{@render footerContent()}
+		</div>
+	</div>
+{:else if !useNativeWindow}
+	<Modal
+		bind:open
+		size="lg"
+		{z}
+		{title}
+		{subtitle}
+		ariaLabel={title}
+		onClose={close}
+		bodyClass="px-5 pb-4 flex flex-col gap-3 min-h-0"
+		footerClass="justify-between gap-3 text-xs">
+		{@render content()}
+		{#snippet footer()}
+			{@render footerContent()}
+		{/snippet}
+	</Modal>
+{/if}
 
 {#if menu}
 	<div
@@ -381,11 +628,9 @@
 				showHidden = !showHidden;
 				closeMenu();
 			}}
-			class="px-2.5 py-1.5 justify-between">
-			<span class="flex items-center gap-2.5 min-w-0">
-				<span class="shrink-0 text-zinc-400 {showHidden ? 'opacity-100' : 'opacity-0'}">{@html icons.get("check", "size-3.5")}</span>
-				<span class="truncate">Hidden files</span>
-			</span>
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400 {showHidden ? 'opacity-100' : 'opacity-0'}">{@html icons.get("check", "size-3.5")}</span>
+			<span class="truncate">Hidden files</span>
 		</Button>
 	</div>
 {/if}

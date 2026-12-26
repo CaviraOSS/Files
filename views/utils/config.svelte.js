@@ -7,7 +7,9 @@ const API = `${PUBLIC_APP_HOST || ""}/api/v1/config`;
 const LOCAL_KEYS = {
 	zoom: "files:config.zoom",
 	sidebarWidth: "files:config.sidebarWidth",
+	detailsWidth: "files:config.detailsWidth",
 	windowOpacity: "files:config.windowOpacity",
+	modalOpacity: "files:config.modalOpacity",
 	brightness: "files:config.brightness",
 	view: "files:config.view",
 	general: "files:config.general",
@@ -24,7 +26,9 @@ export const CONFIG_DEFAULTS = {
 	appearance: {
 		zoom: 1,
 		sidebarWidth: 256,
+		detailsWidth: 320,
 		windowOpacity: 0.9,
+		modalOpacity: 0.5,
 		brightness: 100,
 	},
 	files: {
@@ -53,6 +57,8 @@ export const CONFIG_DEFAULTS = {
 		confirmPermanentDelete: true,
 		restoreTabs: true,
 		modalsInNewWindow: false,
+		preferredTerminal: "",
+		terminalOrder: [],
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...THEME_DEFAULTS },
@@ -110,6 +116,39 @@ class ConfigStore {
 	#timers = new Map();
 	#loadPromise = null;
 	#localReady = false;
+	#winId = Math.random().toString(36).slice(2);
+	#unSync = null;
+
+	#emitSync(key = null) {
+		if (!isTauri || typeof window === "undefined") return;
+		const payload = key
+			? { from: this.#winId, key, value: $state.snapshot(this.values[key]) }
+			: { from: this.#winId, key: null, values: $state.snapshot(this.values) };
+		window.__TAURI__?.event?.emit("config:sync", payload).catch(() => {});
+	}
+
+	async initSync() {
+		if (!isTauri || this.#unSync) return this.#unSync;
+		this.#unSync = await tauriListen("config:sync", (ev) => {
+			const msg = ev.payload;
+			if (!msg || msg.from === this.#winId) return;
+			if (msg.key && msg.value && typeof msg.value === "object" && this.values[msg.key]) {
+				this.values[msg.key] = { ...CONFIG_DEFAULTS[msg.key], ...msg.value };
+				this.#mirrorLocal(msg.key);
+			} else if (msg.values && typeof msg.values === "object") {
+				for (const sec of SECTIONS) {
+					if (msg.values[sec] && typeof msg.values[sec] === "object") {
+						this.values[sec] = { ...CONFIG_DEFAULTS[sec], ...msg.values[sec] };
+						this.#mirrorLocal(sec);
+					}
+				}
+			}
+			applyTheme(this.values.theme, this.values.blur, this.values.animations);
+			applyZoomStyle(this.values.appearance.zoom);
+			this.version += 1;
+		});
+		return this.#unSync;
+	}
 
 	hydrateLocal() {
 		if (this.#localReady || typeof localStorage === "undefined") return;
@@ -124,9 +163,17 @@ class ConfigStore {
 			if (w !== null && Number.isFinite(Number(w))) {
 				this.values.appearance.sidebarWidth = Math.round(Math.min(600, Math.max(160, Number(w))));
 			}
+			const dw = localStorage.getItem(LOCAL_KEYS.detailsWidth);
+			if (dw !== null && Number.isFinite(Number(dw))) {
+				this.values.appearance.detailsWidth = Math.round(Math.min(640, Math.max(220, Number(dw))));
+			}
 			const o = localStorage.getItem(LOCAL_KEYS.windowOpacity);
 			if (o !== null && Number.isFinite(Number(o))) {
 				this.values.appearance.windowOpacity = Math.min(1, Math.max(0, Number(Number(o).toFixed(2))));
+			}
+			const mo = localStorage.getItem(LOCAL_KEYS.modalOpacity);
+			if (mo !== null && Number.isFinite(Number(mo))) {
+				this.values.appearance.modalOpacity = Math.min(1, Math.max(0, Number(Number(mo).toFixed(2))));
 			}
 			const br = localStorage.getItem(LOCAL_KEYS.brightness);
 			if (br !== null && Number.isFinite(Number(br))) {
@@ -175,7 +222,9 @@ class ConfigStore {
 			if (key === "appearance") {
 				localStorage.setItem(LOCAL_KEYS.zoom, String(this.values.appearance.zoom));
 				localStorage.setItem(LOCAL_KEYS.sidebarWidth, String(this.values.appearance.sidebarWidth));
+				localStorage.setItem(LOCAL_KEYS.detailsWidth, String(this.values.appearance.detailsWidth));
 				localStorage.setItem(LOCAL_KEYS.windowOpacity, String(this.values.appearance.windowOpacity));
+				localStorage.setItem(LOCAL_KEYS.modalOpacity, String(this.values.appearance.modalOpacity));
 				localStorage.setItem(LOCAL_KEYS.brightness, String(this.values.appearance.brightness));
 			} else if (key === "files") {
 				writeJson(LOCAL_KEYS.view, this.values.files);
@@ -276,6 +325,10 @@ class ConfigStore {
 				const raw = Number(normalized.windowOpacity);
 				normalized.windowOpacity = Math.min(1, Math.max(0, Number.isFinite(raw) ? Number(raw.toFixed(2)) : CONFIG_DEFAULTS.appearance.windowOpacity));
 			}
+			if (Object.hasOwn(normalized, "modalOpacity")) {
+				const raw = Number(normalized.modalOpacity);
+				normalized.modalOpacity = Math.min(1, Math.max(0, Number.isFinite(raw) ? Number(raw.toFixed(2)) : CONFIG_DEFAULTS.appearance.modalOpacity));
+			}
 			if (Object.hasOwn(normalized, "brightness")) {
 				const raw = Number(normalized.brightness);
 				normalized.brightness = Math.round(Math.min(150, Math.max(50, Number.isFinite(raw) ? raw : CONFIG_DEFAULTS.appearance.brightness)));
@@ -293,6 +346,7 @@ class ConfigStore {
 			applyTheme(this.values.theme, this.values.blur, this.values.animations);
 		}
 		this.#mirrorLocal(key);
+		this.#emitSync(key);
 		if (bumpVersion) this.version += 1;
 
 		clearTimeout(this.#timers.get(key));
@@ -331,6 +385,7 @@ class ConfigStore {
 				if (!res.ok) throw new Error(data.error || `Failed to reset settings (${res.status})`);
 			}
 			this.#applyRemote(data);
+			this.#emitSync();
 			return data;
 		} finally {
 			this.saving = false;

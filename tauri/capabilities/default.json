@@ -4,7 +4,8 @@
   "description": "enables the default permissions",
   "windows": [
     "main",
-    "ops-window"
+    "ops-window",
+    "dirpicker-window"
   ],
   "permissions": [
     "core:default",

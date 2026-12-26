@@ -51,6 +51,8 @@
 	const iconBtnSize = $derived(isPopup ? "size-3.5" : "size-4");
 	const panelSize = $derived(isPopup ? "" : SIZE_CLS[size] || SIZE_CLS.md);
 	const hasHeader = $derived(showHeader && (header || title || eyebrow || subtitle || icon || headerActions || showClose));
+	const modalBg = $derived(`color-mix(in oklab, var(--color-modal-bg, #000000) ${Math.round((appConfig.values.appearance?.modalOpacity ?? 0.5) * 100)}%, transparent)`);
+	const modalBlur = $derived(`blur(var(--blur-modal, 24px))`);
 
 	const usePopout = $derived(open && !isTauri && !disablePopout && Boolean(appConfig.values.general?.modalsInNewWindow));
 	const POP_DIMS = {
@@ -116,6 +118,7 @@
 			if (win && !win.closed) syncPopStyles(win.document);
 		});
 		popObs.observe(document.head, { childList: true, subtree: true, characterData: true });
+		popObs.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
 		const onUnload = () => {
 			if (popWin === win) {
 				popWin = null;
@@ -158,7 +161,10 @@
 		aria-label={ariaLabel || title || undefined}
 		tabindex="-1"
 		onclick={(e) => !isPopup && e.stopPropagation()}
-		class="rounded-2xl bg-black/50 backdrop-blur-xl border border-white/5 shadow-2xl flex flex-col overflow-hidden text-zinc-100 {isPopup ? 'text-xs' : 'relative z-10 select-none'} {panelSize} {cls}">
+		style:background-color={modalBg}
+		style:backdrop-filter={modalBlur}
+		style:-webkit-backdrop-filter={modalBlur}
+		class="rounded-2xl border border-white/5 shadow-2xl flex flex-col overflow-hidden text-zinc-100 {isPopup ? 'text-xs' : 'relative z-10 select-none'} {panelSize} {cls}">
 		{#if hasHeader}
 			<div class="{isPopup ? 'px-4 pt-4 pb-3 gap-3' : 'px-6 pt-5 pb-4 gap-4'} flex items-start justify-between shrink-0 {headerClass}">
 				{#if header}
@@ -234,8 +240,11 @@
 				aria-modal="false"
 				aria-label={ariaLabel || title || undefined}
 				tabindex="-1"
-				class="w-full h-full bg-zinc-950 flex flex-col overflow-hidden text-zinc-100 text-xs">
-				{#if hasHeader}
+				style:background-color={modalBg}
+				style:backdrop-filter={modalBlur}
+				style:-webkit-backdrop-filter={modalBlur}
+				class="w-full h-full flex flex-col overflow-hidden text-zinc-100 text-xs">
+				{#if hasHeader || usePopout}
 					<div class="px-5 pt-4 pb-3 gap-3 flex items-start justify-between shrink-0 border-b border-white/5 {headerClass}">
 						{#if header}
 							<div class="min-w-0 flex-1">{@render header()}</div>
@@ -256,12 +265,10 @@
 								</div>
 							</div>
 						{/if}
-						{#if headerActions || showClose}
+						{#if headerActions || showClose || usePopout}
 							<div class="flex items-center gap-1.5 shrink-0">
 								{@render headerActions?.()}
-								{#if showClose}
-									<Button variant="icon" size="icon-sm" aria-label="Close" title="Close" onclick={close}>{@html icons.get("x", "size-3.5")}</Button>
-								{/if}
+								<Button variant="icon" size="icon-sm" aria-label="Close" title="Close" onclick={close}>{@html icons.get("x", "size-3.5")}</Button>
 							</div>
 						{/if}
 					</div>

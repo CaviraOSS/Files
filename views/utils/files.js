@@ -590,12 +590,20 @@ export async function apiOpenWithApp(filePath, app = null) {
 	return data;
 }
 
-export async function apiOpenWithTerminal(filePath) {
-	if (isTauri) return tauriInvoke("open_terminal", { path: filePath });
+export async function apiListTerminals() {
+	if (isTauri) return tauriInvoke("list_terminals");
+	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/terminals`);
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || "Failed to list terminals");
+	return data;
+}
+
+export async function apiOpenWithTerminal(filePath, preferred = "") {
+	if (isTauri) return tauriInvoke("open_terminal", { path: filePath, preferred: preferred || null });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/open/terminal`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ path: filePath }),
+		body: JSON.stringify({ path: filePath, preferred: preferred || undefined }),
 	});
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || "Failed to open terminal");

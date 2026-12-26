@@ -70,3 +70,45 @@ export async function copyText(val) {
 		return false;
 	}
 }
+
+export function errorText(err, fallback = 'Something went wrong') {
+	if (!err) return fallback;
+	if (typeof err === 'string') return err.trim() || fallback;
+	if (typeof err.message === 'string' && err.message.trim()) return err.message.trim();
+	return fallback;
+}
+
+export function formatDriveError(err, mounting = true) {
+	const raw = errorText(err, mounting ? 'Failed to mount drive' : 'Failed to unmount drive');
+	const lower = raw.toLowerCase();
+	if (/wrong fs type|bad superblock|bad option|missing codepage|dirty|hibernat/.test(lower)) {
+		return {
+			message: 'Filesystem needs repair or is hibernated (e.g. Windows Fast Startup).',
+			raw,
+		};
+	}
+	if (/not authorized|authentication|dismissed|cancelled|canceled|polkit/.test(lower)) {
+		return { message: 'Authentication cancelled.', raw };
+	}
+	if (/target is busy|device is busy|busy/.test(lower)) {
+		return { message: 'Drive is busy — close open files and retry.', raw };
+	}
+	if (/already mounted/.test(lower)) {
+		return { message: 'Drive is already mounted.', raw };
+	}
+	if (/not mounted/.test(lower)) {
+		return { message: 'Drive is not mounted.', raw };
+	}
+	if (/no medium/.test(lower)) {
+		return { message: 'No media inserted.', raw };
+	}
+	const clean = raw
+		.replace(/^Error (?:un)?mounting [^:]+:\s*/i, '')
+		.replace(/^GDBus\.Error:[^:]+:\s*/i, '')
+		.replace(/^Error (?:un)?mounting [^:]+:\s*/i, '')
+		.trim();
+	return {
+		message: clean.length > 140 ? `${clean.slice(0, 137)}…` : clean || raw,
+		raw,
+	};
+}

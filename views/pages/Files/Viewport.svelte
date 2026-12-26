@@ -52,6 +52,68 @@
 	let audioCoverErrors = $state({});
 	let imageThumbErrors = $state({});
 	let videoThumbErrors = $state({});
+	let mtpImgAllowed = $state(new Set());
+	let mtpImgLoaded = new Set();
+	let mtpImgQueue = [];
+	let mtpActiveKey = null;
+	let mtpQueueTimer = null;
+	let mtpStallTimer = null;
+	let mtpToken = 0;
+
+	function stopMtpImages() {
+		mtpToken += 1;
+		clearTimeout(mtpQueueTimer);
+		clearTimeout(mtpStallTimer);
+		mtpQueueTimer = null;
+		mtpStallTimer = null;
+		if (mtpActiveKey && !mtpImgLoaded.has(mtpActiveKey)) {
+			const next = new Set(mtpImgAllowed);
+			next.delete(mtpActiveKey);
+			mtpImgAllowed = next;
+		}
+		mtpImgQueue = [];
+		mtpActiveKey = null;
+	}
+
+	function pumpMtpQueue(token) {
+		if (token !== mtpToken) return;
+		if (mtpActiveKey || !mtpImgQueue.length) return;
+		const key = mtpImgQueue.shift();
+		mtpActiveKey = key;
+		const next = new Set(mtpImgAllowed);
+		next.add(key);
+		mtpImgAllowed = next;
+		clearTimeout(mtpStallTimer);
+		mtpStallTimer = setTimeout(() => finishMtpImage(key, false), 2500);
+	}
+
+	function finishMtpImage(key, ok = true) {
+		if (ok) mtpImgLoaded.add(key);
+		if (mtpActiveKey !== key) return;
+		clearTimeout(mtpStallTimer);
+		mtpStallTimer = null;
+		mtpActiveKey = null;
+		pumpMtpQueue(mtpToken);
+	}
+
+	$effect(() => {
+		const isMtp = inMtp;
+		const loading = isLoading;
+		const items = allItems;
+		const mode = viewMode;
+		const thumbs = showThumbnails;
+		stopMtpImages();
+		if (!isMtp || loading || !thumbs || mode !== "grid") return;
+		const token = mtpToken;
+		const pending = items
+			.filter((it) => !it.isDirectory && isSupportedImage(it))
+			.map((it) => it.path || it.name)
+			.filter((k) => !mtpImgLoaded.has(k) && imageThumbErrors[k] !== "both");
+		if (!pending.length) return;
+		mtpImgQueue = pending;
+		mtpQueueTimer = setTimeout(() => pumpMtpQueue(token), 120);
+		return () => stopMtpImages();
+	});
 	let videoFrames = $state({});
 	let videoFrameIndices = $state({});
 	let hoveredVideoKey = null;
@@ -518,8 +580,14 @@
 							ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
 							ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
 							ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
-							onclick={(e) => onItemClick(e, item, itemKey)}
-							ondblclick={(e) => onItemDoubleClick(e, item)}
+							onclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemClick(e, item, itemKey);
+							}}
+							ondblclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemDoubleClick(e, item);
+							}}
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							onmouseenter={() => !item.isDirectory && loadVideoPreview(item, itemKey)}
 							onmouseleave={() => !item.isDirectory && stopVideoPreview(itemKey)}
@@ -545,7 +613,7 @@
 										{@html icons.get("play", "size-6 fill-current shadow-md")}
 									</span>
 								{:else if isAudioFile(item)}
-									{#if showThumbnails && !audioCoverErrors[itemKey]}
+									{#if !inMtp && showThumbnails && !audioCoverErrors[itemKey]}
 										<img src={getAudioCoverUrl(item, directory)} alt={item.name} loading="lazy" onerror={() => (audioCoverErrors = { ...audioCoverErrors, [itemKey]: true })} class="w-full h-full object-cover object-center" />
 									{:else}
 										<span class="text-zinc-400">{@html icons.get("music", "size-10")}</span>
@@ -554,14 +622,17 @@
 										{@html icons.get("play", "size-6 fill-current shadow-md")}
 									</span>
 								{:else if isSupportedImage(item)}
-									{#if showThumbnails && imageThumbErrors[itemKey] !== "both"}
+									{@const allowImg = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
+									{#if showThumbnails && allowImg && imageThumbErrors[itemKey] !== "both"}
 										{@const rawGif = loopGifs && isGifFile(item)}
 										<img
 											src={rawGif || imageThumbErrors[itemKey] === "thumb" ? getRawFileUrl(item, directory) : getThumbnailUrl(item, directory)}
 											alt={item.name}
 											loading="lazy"
+											onload={() => inMtp && finishMtpImage(itemKey, true)}
 											onerror={() => {
 												imageThumbErrors = { ...imageThumbErrors, [itemKey]: rawGif || imageThumbErrors[itemKey] === "thumb" ? "both" : "thumb" };
+												if (inMtp) finishMtpImage(itemKey, false);
 											}}
 											class="w-full h-full object-cover object-center" />
 									{:else}
@@ -603,8 +674,14 @@
 							ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
 							ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
 							ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
-							onclick={(e) => onItemClick(e, item, itemKey)}
-							ondblclick={(e) => onItemDoubleClick(e, item)}
+							onclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemClick(e, item, itemKey);
+							}}
+							ondblclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemDoubleClick(e, item);
+							}}
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							class="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left text-xs transition-colors outline-none {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
 							<span class="shrink-0 text-zinc-400">
@@ -660,8 +737,14 @@
 							ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
 							ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
 							ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
-							onclick={(e) => onItemClick(e, item, itemKey)}
-							ondblclick={(e) => onItemDoubleClick(e, item)}
+							onclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemClick(e, item, itemKey);
+							}}
+							ondblclick={(e) => {
+								if (inMtp) stopMtpImages();
+								onItemDoubleClick(e, item);
+							}}
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							class="cursor-pointer transition-colors {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'bg-sky-400/15 text-white' : ''}">
 							<td class="py-2 pl-4 pr-2 max-w-0 w-2/5">

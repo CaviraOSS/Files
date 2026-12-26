@@ -17,6 +17,7 @@ const DEFAULT_BLUR = {
 	enabled: true,
 	windowEnabled: false,
 	window: 16,
+	modal: 24,
 	md: 12,
 	lg: 16,
 	xl: 24,
@@ -34,6 +35,7 @@ const DEFAULT_ANIM = {
 
 const DEFAULT_THEME = {
 	bgWindow: '#000000',
+	bgModal: '#000000',
 	bgCanvas: '#09090b',
 	bgSurface: '#18181b',
 	bgRaised: '#27272a',
@@ -83,7 +85,9 @@ const DEFAULTS = {
 	appearance: {
 		zoom: 1,
 		sidebarWidth: 256,
+		detailsWidth: 320,
 		windowOpacity: 0.9,
+		modalOpacity: 0.5,
 		brightness: 100,
 	},
 	files: {
@@ -112,6 +116,8 @@ const DEFAULTS = {
 		confirmPermanentDelete: true,
 		restoreTabs: true,
 		modalsInNewWindow: false,
+		preferredTerminal: '',
+		terminalOrder: [],
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...DEFAULT_THEME },
@@ -148,7 +154,9 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 		return {
 			zoom: clamp(src.zoom ?? base.zoom, 0.7, 1.5, base.zoom, 2),
 			sidebarWidth: clamp(src.sidebarWidth ?? base.sidebarWidth, 160, 600, base.sidebarWidth),
+			detailsWidth: clamp(src.detailsWidth ?? base.detailsWidth, 220, 640, base.detailsWidth),
 			windowOpacity: clamp(src.windowOpacity ?? base.windowOpacity, 0, 1, base.windowOpacity, 2),
+			modalOpacity: clamp(src.modalOpacity ?? base.modalOpacity, 0, 1, base.modalOpacity, 2),
 			brightness: clamp(src.brightness ?? base.brightness, 50, 150, base.brightness),
 		};
 	}
@@ -183,6 +191,10 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			confirmPermanentDelete: bool(src.confirmPermanentDelete, base.confirmPermanentDelete),
 			restoreTabs: bool(src.restoreTabs, base.restoreTabs),
 			modalsInNewWindow: bool(src.modalsInNewWindow, base.modalsInNewWindow),
+			preferredTerminal: typeof src.preferredTerminal === 'string' ? src.preferredTerminal.trim().slice(0, 64) : (base.preferredTerminal ?? ''),
+			terminalOrder: Array.isArray(src.terminalOrder)
+				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)
+				: [...(base.terminalOrder || [])],
 		};
 	}
 	if (key === 'keybinds') {
@@ -206,6 +218,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			enabled: bool(src.enabled, base.enabled),
 			windowEnabled: bool(src.windowEnabled, base.windowEnabled),
 			window: clamp(src.window ?? base.window, 0, 48, base.window),
+			modal: clamp(src.modal ?? base.modal, 0, 48, base.modal),
 			md: clamp(src.md ?? base.md, 0, 32, base.md),
 			lg: clamp(src.lg ?? base.lg, 0, 40, base.lg),
 			xl: clamp(src.xl ?? base.xl, 0, 48, base.xl),

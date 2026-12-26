@@ -1,12 +1,8 @@
-import { isTauri } from "#lib/utils/api";
-
 export function hoverScroll(node) {
-	if (isTauri) return;
-
 	const hasOverflow = () => node.scrollHeight > node.clientHeight;
 	const isTouchDevice = () => window.matchMedia("(pointer: coarse)").matches;
 
-	let isHovered = false;
+	let isHovered = node.matches(":hover");
 
 	const apply = () => {
 		const overflowing = hasOverflow();

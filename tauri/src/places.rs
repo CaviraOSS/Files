@@ -7,11 +7,13 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::{BufRead, BufReader},
     path::Path,
-    process::Command,
-    sync::OnceLock,
+    process::{Command, Stdio},
+    sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_PLACES_JSON: &str = include_str!("../../app/config/places.json");
 const LSBLK_COLS: &str = "NAME,KNAME,PATH,FSTYPE,FSVER,SIZE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINT,MOUNTPOINTS,LABEL,PARTLABEL,UUID,PARTUUID,PTTYPE,PARTTYPE,PARTTYPENAME,PARTFLAGS,RO,RM,HOTPLUG,ROTA,MODEL,VENDOR,SERIAL,TRAN,TYPE,STATE,PKNAME";
@@ -552,37 +554,114 @@ fn read_places(user: &str) -> Value {
     Value::Object(out)
 }
 
+pub fn places_snapshot() -> Value {
+    if !cfg!(target_os = "linux") {
+        return json!({});
+    }
+    let home = home_dir();
+    let user = std::env::var("USER")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            home.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("user")
+                .to_string()
+        });
+    let smart = smart_devices();
+    let places = read_places(&user);
+    let drives = read_drives(&smart);
+    let swaps = read_swaps();
+    let mtp = list_mtp_devices();
+    json!({
+        "places": places,
+        "user": { "home": home.to_string_lossy(), "name": user },
+        "drives": drives,
+        "swaps": swaps,
+        "mtp": mtp,
+    })
+}
+
+pub fn boot_watch(app: AppHandle) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel::<()>();
+        let tx_udev = tx.clone();
+        std::thread::spawn(move || {
+            loop {
+                let child = Command::new("udevadm")
+                    .args(["monitor", "--udev", "--subsystem-match=block", "--subsystem-match=usb"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn();
+                let Ok(mut proc) = child else {
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                };
+                if let Some(out) = proc.stdout.take() {
+                    let reader = BufReader::new(out);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if line.starts_with("UDEV") {
+                            let _ = tx_udev.send(());
+                        }
+                    }
+                }
+                let _ = proc.wait();
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+
+        let mut last_mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let mut last_sig = String::new();
+        let mut last_mtp_poll = Instant::now();
+
+        loop {
+            let mut dirty = match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(()) => {
+                    while rx.recv_timeout(Duration::from_millis(600)).is_ok() {}
+                    true
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+
+            let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+            if mounts != last_mounts {
+                last_mounts = mounts;
+                dirty = true;
+            }
+            if !dirty && last_mtp_poll.elapsed() >= Duration::from_secs(6) {
+                dirty = true;
+            }
+            if !dirty {
+                continue;
+            }
+            last_mtp_poll = Instant::now();
+            let snap = places_snapshot();
+            let sig = json!({
+                "drives": snap.get("drives"),
+                "mtp": snap.get("mtp"),
+                "swaps": snap.get("swaps"),
+            })
+            .to_string();
+            if sig != last_sig {
+                let first = last_sig.is_empty();
+                last_sig = sig;
+                if !first {
+                    let _ = app.emit("places:changed", snap);
+                }
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn places_get() -> Result<Value, String> {
-    tokio::task::spawn_blocking(|| {
-        if !cfg!(target_os = "linux") {
-            return Ok(json!({}));
-        }
-        let home = home_dir();
-        let user = std::env::var("USER")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                home.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("user")
-                    .to_string()
-            });
-        let smart = smart_devices();
-        let places = read_places(&user);
-        let drives = read_drives(&smart);
-        let swaps = read_swaps();
-        let mtp = list_mtp_devices();
-        Ok(json!({
-            "places": places,
-            "user": { "home": home.to_string_lossy(), "name": user },
-            "drives": drives,
-            "swaps": swaps,
-            "mtp": mtp,
-        }))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(|| Ok(places_snapshot()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -604,7 +683,10 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
             }
             if let Some(mps) = drive.get("mountpoints").and_then(|v| v.as_array()) {
                 for mp in mps {
-                    let s = mp.as_str().unwrap_or("");
+                    let s = mp.as_str().unwrap_or("").trim();
+                    if s.is_empty() {
+                        continue;
+                    }
                     if s == "/" || (!s.starts_with("/run/media/") && !s.starts_with("/media/") && !s.starts_with("/mnt/")) {
                         return Err("Invalid or protected drive".to_string());
                     }
@@ -619,12 +701,28 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
                 .args([if mounting { "mount" } else { "unmount" }, "-b", device])
                 .output()
                 .map_err(|e| e.to_string())?;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                return Err(if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err });
+                let msg = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    format!("Failed to {} drive", if mounting { "mount" } else { "unmount" })
+                };
+                return Err(msg);
             }
+            let mounted_path = if mounting {
+                stdout
+                    .split_once(" at ")
+                    .map(|(_, p)| p.trim().trim_end_matches('.').to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
             let smart = smart_devices();
-            return Ok(json!({ "ok": true, "drives": read_drives(&smart) }));
+            return Ok(json!({ "ok": true, "drives": read_drives(&smart), "mountedPath": mounted_path }));
         }
         if action == "mount" {
             let uri = body.get("uri").and_then(|v| v.as_str()).unwrap_or("");

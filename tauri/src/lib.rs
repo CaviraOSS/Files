@@ -20,6 +20,93 @@ fn close_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[cfg(target_os = "linux")]
+fn lua_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' | '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn regex_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if "\\.^$|?*+()[]{}".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn register_hyprland_float(label: &str, title: &str, width: f64, height: f64, pin: bool) {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    let rule_name = lua_escape(&format!("aye-sub-{label}"));
+    let title_re = lua_escape(&format!("^{}$", regex_escape(title)));
+    let size = format!("{} {}", width.round() as i64, height.round() as i64);
+    let lua = format!(
+        "hl.window_rule({{ name = \"{rule_name}\", match = {{ title = \"{title_re}\" }}, float = true, center = true, pin = {pin}, size = \"{size}\" }})"
+    );
+    let eval_res = std::process::Command::new("hyprctl")
+        .args(["eval", &lua])
+        .output();
+    if let Ok(out) = eval_res {
+        if out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("error:") {
+            return;
+        }
+    }
+    let pid = std::process::id() as u64;
+    let mut addr = None;
+    for _ in 0..15 {
+        if let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    addr = clients
+                        .as_array()
+                        .and_then(|list| {
+                            list.iter().find(|c| {
+                                c.get("pid").and_then(|v| v.as_u64()) == Some(pid)
+                                    && c.get("title").and_then(|v| v.as_str()) == Some(title)
+                            })
+                        })
+                        .and_then(|c| c.get("address").and_then(|v| v.as_str()).map(String::from));
+                }
+            }
+        }
+        if addr.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    let Some(addr) = addr else { return };
+    let target = format!("address:{addr}");
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", "setfloating", &target])
+        .output();
+    let sz = format!("exact {} {},{}", width.round() as i64, height.round() as i64, target);
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", "resizewindowpixel", &sz])
+        .output();
+    let _ = std::process::Command::new("hyprctl")
+        .args(["dispatch", "centerwindow"])
+        .output();
+}
+
 #[tauri::command]
 fn open_sub_window(
     app: tauri::AppHandle,
@@ -29,22 +116,30 @@ fn open_sub_window(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    let w = width.max(320.0);
+    let h = height.max(200.0);
+    let pin = label == "ops-window";
+    #[cfg(target_os = "linux")]
+    register_hyprland_float(&label, &title, w, h, pin);
     if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.set_title(&title);
         let _ = existing.show();
         let _ = existing.unminimize();
         let _ = existing.set_focus();
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(url.into()))
-        .title(title)
-        .inner_size(width.max(320.0), height.max(200.0))
+    let win = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(url.into()))
+        .title(&title)
+        .inner_size(w, h)
         .min_inner_size(320.0, 200.0)
         .transparent(true)
-        .decorations(true)
+        .decorations(false)
+        .always_on_top(pin)
         .resizable(true)
         .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = win.center();
+    Ok(())
 }
 
 #[tauri::command]
@@ -180,6 +275,7 @@ pub fn run() {
             ops::apps_list,
             ops::open_with_list,
             ops::open_item,
+            ops::list_terminals,
             ops::open_terminal,
             ops::clipboard_copy,
             ops::upload_file,
@@ -200,6 +296,7 @@ pub fn run() {
             let cache_dir = app.path().app_cache_dir()?;
             let state = AppState::new(app_data, cache_dir)?;
             quickshare::boot(app.handle().clone(), &state);
+            places::boot_watch(app.handle().clone());
             app.manage(state);
 
             let win = app

@@ -6,7 +6,7 @@
 	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
 	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
-	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, normalizeDirPath } from "#lib/utils/files.js";
+	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, normalizeDirPath } from "#lib/utils/files.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -148,6 +148,7 @@
 	const showZoom = $derived(hit("appearance", "interface scale zoom text size ctrl"));
 	const showSidebarWidth = $derived(hit("appearance", "sidebar width resize divider aside"));
 	const showWindowOpacity = $derived(hit("appearance", "window opacity transparency alpha tauri desktop"));
+	const showModalOpacity = $derived(hit("appearance", "modal opacity transparency alpha dialog popup"));
 	const showBrightness = $derived(hit("appearance", "brightness filter dim light exposure"));
 	const showViewMode = $derived(hit("files", "default view mode layout list grid columns"));
 	const showGridSize = $derived(hit("files", "grid item size thumbnail width card"));
@@ -169,9 +170,44 @@
 	const showSearchBarOpt = $derived(hit("files", "show search bar toolbar expanded"));
 	const showSearchScope = $derived(hit("files", "default search scope current folder subfolders"));
 	const showStartupFolder = $derived(hit("general", "startup folder default home directory"));
+	const showTerminalSection = $derived(hit("general", "terminal kitty alacritty konsole gnome foot wezterm ghostty xterm shell priority"));
+	let terminalsList = $state([]);
+	let terminalsLoaded = $state(false);
+
+	const orderedTerminals = $derived.by(() => {
+		const order = appConfig.values.general.terminalOrder || [];
+		const rank = new Map(order.map((id, i) => [id, i]));
+		return [...terminalsList].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
+	});
+
+	async function loadTerminals() {
+		try {
+			const res = await apiListTerminals();
+			terminalsList = Array.isArray(res?.terminals) ? res.terminals : [];
+		} catch {
+			terminalsList = [];
+		} finally {
+			terminalsLoaded = true;
+		}
+	}
+
+	function setPreferredTerminal(id) {
+		const nextOrder = [id, ...orderedTerminals.map((t) => t.id).filter((x) => x !== id)];
+		setGeneral({ preferredTerminal: id, terminalOrder: nextOrder }, { debounce: 0 });
+		showAlert(id ? `Default terminal set to ${id}` : "Default terminal set to automatic", 2000);
+	}
+
+	function moveTerminal(id, dir) {
+		const ids = orderedTerminals.map((t) => t.id);
+		const idx = ids.indexOf(id);
+		const target = idx + dir;
+		if (idx < 0 || target < 0 || target >= ids.length) return;
+		[ids[idx], ids[target]] = [ids[target], ids[idx]];
+		setGeneral({ terminalOrder: ids, preferredTerminal: ids[0] || "" }, { debounce: 0 });
+	}
 	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
-	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate dolphin operations"));
+	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
 	const showCacheTotal = $derived(hit("storage", "total cached data storage clear all"));
 	const showLocations = $derived(hit("storage", "locations cache directory database directory path"));
 	const showAboutCard = $derived(hit("about", PUBLIC_APP_NAME, "about app logo version"));
@@ -185,12 +221,12 @@
 	const hasBlurMatches = $derived(showBlurToggles || filteredBlurFields.length > 0);
 	const hasAnimMatches = $derived(showAnimToggles || filteredAnimFields.length > 0);
 
-	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showBrightness);
+	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showModalOpacity || showBrightness);
 	const hasLayoutMatches = $derived(showViewMode || showGridSize);
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showTerminalSection);
 	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
 	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
 
@@ -427,6 +463,7 @@
 	onMount(() => {
 		homeDraft = appConfig.values.general.defaultHome || "";
 		refreshConfig();
+		loadTerminals();
 	});
 </script>
 
@@ -572,6 +609,25 @@
 										max={100}
 										step={1}
 										bind:value={() => Math.round((appConfig.values.appearance.windowOpacity ?? CONFIG_DEFAULTS.appearance.windowOpacity) * 100), (v) => setAppearance({ windowOpacity: v / 100 })} />
+								</div>
+							{/if}
+
+							{#if showModalOpacity}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Modal opacity</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Adjusts background transparency for modals, popups, and floating dialogs</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{Math.round((appConfig.values.appearance.modalOpacity ?? CONFIG_DEFAULTS.appearance.modalOpacity) * 100)}%</span>
+									</div>
+									<Slider
+										title="Modal opacity"
+										defaultValue={Math.round(CONFIG_DEFAULTS.appearance.modalOpacity * 100)}
+										min={0}
+										max={100}
+										step={1}
+										bind:value={() => Math.round((appConfig.values.appearance.modalOpacity ?? CONFIG_DEFAULTS.appearance.modalOpacity) * 100), (v) => setAppearance({ modalOpacity: v / 100 })} />
 								</div>
 							{/if}
 
@@ -1083,9 +1139,55 @@
 								<div class={rowCls}>
 									<div>
 										<div class="text-sm text-zinc-200">Open modals in new windows</div>
-										<div class="text-xs text-zinc-500 mt-0.5">Pop out dialogs and the operations window like Dolphin. On web, all modals open in separate browser windows; on desktop, the operations popout opens in a native window.</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Pop out dialogs and the operations window. On web, all modals open in separate browser windows.</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.modalsInNewWindow, (v) => setGeneral({ modalsInNewWindow: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showTerminalSection}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Terminals</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Choose the default terminal and reorder priority for Open in Terminal</div>
+										</div>
+										<Button variant="pill" size="xs" onclick={loadTerminals}>Refresh</Button>
+									</div>
+									{#if !terminalsLoaded}
+										<div class="text-xs text-zinc-500 py-2">Scanning installed terminals…</div>
+									{:else if orderedTerminals.length === 0}
+										<div class="text-xs text-zinc-500 py-2">No supported terminal emulators detected on PATH.</div>
+									{:else}
+										<div class="flex flex-col gap-1 mt-1">
+											{#each orderedTerminals as term, i (term.id)}
+												{@const isPref = (appConfig.values.general.preferredTerminal || "") === term.id || (!appConfig.values.general.preferredTerminal && i === 0)}
+												<div class="px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 flex items-center justify-between gap-3">
+													<div class="min-w-0 flex items-center gap-2">
+														<span class="text-xs text-zinc-500 tabular-nums w-4">{i + 1}</span>
+														<div class="min-w-0">
+															<div class="text-xs text-zinc-200 font-medium truncate">{term.name}</div>
+															<div class="text-xs text-zinc-500 truncate">{term.bin}</div>
+														</div>
+													</div>
+													<div class="flex items-center gap-1 shrink-0">
+														<Button variant="icon-ghost" size="icon-xs" title="Move up" disabled={i === 0} onclick={() => moveTerminal(term.id, -1)}>
+															{@html icons.get("arrowTop", "size-3")}
+														</Button>
+														<Button variant="icon-ghost" size="icon-xs" title="Move down" disabled={i === orderedTerminals.length - 1} onclick={() => moveTerminal(term.id, 1)}>
+															{@html icons.get("arrowTop", "size-3 rotate-180")}
+														</Button>
+														<Button
+															variant={isPref ? "pill-primary" : "pill"}
+															size="xs"
+															onclick={() => setPreferredTerminal(term.id)}>
+															{isPref ? "Default" : "Set default"}
+														</Button>
+													</div>
+												</div>
+											{/each}
+										</div>
+									{/if}
 								</div>
 							{/if}
 						</div>

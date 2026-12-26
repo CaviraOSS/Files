@@ -279,16 +279,28 @@ app.post("/api/v1/open", async (req, res) => {
 	} catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+app.get("/api/v1/terminals", (_req, res) => {
+	try {
+		const gen = db.get("config", "general") || {};
+		const pref = typeof gen.preferredTerminal === "string" ? gen.preferredTerminal.trim() : "";
+		const order = Array.isArray(gen.terminalOrder) ? gen.terminalOrder : [];
+		res.json({ terminals: listTerminals(order), preferred: pref });
+	} catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post("/api/v1/open/terminal", async (req, res) => {
 	const target = req.body?.path;
 	if (!target) return res.status(400).json({ error: "Missing path" });
 	try {
-		const term = terminal();
+		const gen = db.get("config", "general") || {};
+		const pref = typeof req.body?.preferred === "string" && req.body.preferred.trim() ? req.body.preferred.trim() : (typeof gen.preferredTerminal === "string" ? gen.preferredTerminal.trim() : "");
+		const order = Array.isArray(gen.terminalOrder) ? gen.terminalOrder : [];
+		const term = terminal(pref, order);
 		if (!term) throw new Error("No supported terminal emulator is installed");
 		if (!(await fs.stat(target)).isDirectory()) throw new Error("Not a directory");
 		const args = process.platform === "win32" ? ["/d", target] : process.platform === "darwin" ? ["-a", term, target] : terminalArgs(term, target);
-		await spawnApplication(process.platform === "darwin" ? "open" : term, args);
-		res.json({ ok: true });
+		await spawnApplication(process.platform === "darwin" ? "open" : term, args, { cwd: target });
+		res.json({ ok: true, terminal: term });
 	} catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -912,25 +924,83 @@ function hasCmd(cmd) {
 	catch { return false; }
 }
 
+const TERMINALS = [
+	["kitty", "Kitty"],
+	["ghostty", "Ghostty"],
+	["alacritty", "Alacritty"],
+	["wezterm", "WezTerm"],
+	["foot", "Foot"],
+	["rio", "Rio"],
+	["warp-terminal", "Warp"],
+	["ptyxis", "Ptyxis"],
+	["gnome-terminal", "GNOME Terminal"],
+	["konsole", "Konsole"],
+	["xfce4-terminal", "Xfce Terminal"],
+	["tilix", "Tilix"],
+	["terminator", "Terminator"],
+	["mate-terminal", "MATE Terminal"],
+	["lxterminal", "LXTerminal"],
+	["qterminal", "QTerminal"],
+	["sakura", "Sakura"],
+	["urxvt", "rxvt-unicode"],
+	["rxvt-unicode", "rxvt-unicode"],
+	["st", "st"],
+	["xterm", "XTerm"],
+	["xdg-terminal-exec", "System Default (xdg-terminal-exec)"],
+];
+
 function terminalArgs(term, dir, command = []) {
 	const name = path.basename(term);
 	if (name === "kitty") return ["--directory", dir, ...command];
 	if (name === "konsole") return ["--workdir", dir, ...(command.length ? ["-e", ...command] : [])];
-	return ["--working-directory", dir, ...(command.length ? ["-e", ...command] : [])];
+	if (name === "wezterm") return ["start", "--cwd", dir, ...(command.length ? ["--", ...command] : [])];
+	if (["ghostty", "gnome-terminal", "xfce4-terminal", "terminator", "mate-terminal", "lxterminal"].includes(name)) {
+		return [`--working-directory=${dir}`, ...(command.length ? ["-e", ...command] : [])];
+	}
+	if (name === "ptyxis") return ["--new-window", "--working-directory", dir, ...(command.length ? ["-x", ...command] : [])];
+	if (["alacritty", "foot", "tilix"].includes(name)) return ["--working-directory", dir, ...(command.length ? ["-e", ...command] : [])];
+	if (name === "qterminal") return ["-w", dir, ...(command.length ? ["-e", ...command] : [])];
+	if (name === "sakura") return ["-d", dir, ...(command.length ? ["-e", ...command] : [])];
+	if (name === "rio") return ["--working-dir", dir, ...(command.length ? ["-e", ...command] : [])];
+	if (["urxvt", "rxvt-unicode"].includes(name)) return ["-cd", dir, ...(command.length ? ["-e", ...command] : [])];
+	return command.length ? ["-e", ...command] : [];
 }
 
-function terminal() {
+function listTerminals(order = []) {
+	const out = [];
+	const seen = new Set();
+	for (const id of order) {
+		if (id && hasCmd(id) && !seen.has(id)) {
+			seen.add(id);
+			const match = TERMINALS.find(([b]) => b === id);
+			out.push({ id, name: match ? match[1] : id, bin: id });
+		}
+	}
+	for (const [bin, name] of TERMINALS) {
+		if (hasCmd(bin) && !seen.has(bin)) {
+			seen.add(bin);
+			out.push({ id: bin, name, bin });
+		}
+	}
+	if (process.env.TERMINAL && hasCmd(process.env.TERMINAL) && !seen.has(process.env.TERMINAL)) {
+		out.push({ id: process.env.TERMINAL, name: process.env.TERMINAL, bin: process.env.TERMINAL });
+	}
+	return out;
+}
+
+function terminal(preferred = "", order = []) {
 	const p = process.platform;
 	if (p === "win32") return hasCmd("wt") ? "wt" : hasCmd("pwsh") ? "pwsh" : process.env.ComSpec || "cmd.exe";
 	if (p === "darwin") return process.env.TERM_PROGRAM || "Terminal.app";
-	if (hasCmd("kitty")) return "kitty";
+	if (preferred && hasCmd(preferred)) return preferred;
+	const list = listTerminals(order);
+	if (list.length) return list[0].bin;
 	if (process.env.TERMINAL && hasCmd(process.env.TERMINAL)) return process.env.TERMINAL;
 	try {
 		const gnome = execSync("gsettings get org.gnome.desktop.default-applications.terminal exec", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().replace(/^'|'$/g, "");
 		if (gnome && hasCmd(gnome)) return gnome;
 	} catch { }
-	if (hasCmd("x-terminal-emulator")) return "x-terminal-emulator";
-	return ["xdg-terminal-exec", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "wezterm", "foot", "xterm"].find(hasCmd) || null;
+	return hasCmd("x-terminal-emulator") ? "x-terminal-emulator" : null;
 }
 
 async function readDefaults() {
@@ -1045,9 +1115,9 @@ const spawnDetached = (bin, args, opts = {}) => {
 	return child;
 };
 
-function spawnApplication(bin, args) {
+function spawnApplication(bin, args, opts = {}) {
 	return new Promise((resolve, reject) => {
-		const child = spawn(bin, args, { stdio: "ignore", detached: true });
+		const child = spawn(bin, args, { stdio: "ignore", detached: true, ...opts });
 		child.once("error", reject);
 		child.once("spawn", () => { child.unref(); resolve(); });
 	});

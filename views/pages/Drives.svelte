@@ -1,8 +1,8 @@
 <script>
 	import icons from "#lib/icons";
-	import { apiPlacesGet, apiPlacesPost } from "#lib/utils/api.js";
+	import { apiPlacesGet, apiPlacesPost, isTauri } from "#lib/utils/api.js";
 	import { onMount, tick } from "svelte";
-	import { formatBytes } from "#lib/utils/format.js";
+	import { formatBytes, formatDriveError, errorText } from "#lib/utils/format.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import Tabs from "#lib/components/Tabs.svelte";
@@ -10,7 +10,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 
-	let { onOpenPath = () => {}, onDrivesChanged = async () => {}, highlightNode = null, onHighlightDone = () => {} } = $props();
+	let { externalData = null, onOpenPath = () => {}, onDrivesChanged = async () => {}, highlightNode = null, onHighlightDone = () => {} } = $props();
 	let activeHighlight = $state(null);
 
 	let data = $state({
@@ -21,6 +21,7 @@
 	});
 	let loading = $state(true);
 	let errorMsg = $state("");
+	let errorRaw = $state("");
 	let searchQuery = $state("");
 	let sortKey = $state("sizeBytes");
 	let sortDir = $state(-1);
@@ -135,7 +136,8 @@
 				user: json.user ?? null,
 			};
 		} catch (error) {
-			errorMsg = `Drives unavailable: ${error.message}`;
+			errorMsg = `Drives unavailable: ${errorText(error)}`;
+			errorRaw = errorText(error);
 		} finally {
 			loading = false;
 		}
@@ -145,12 +147,15 @@
 		if (!dev || mtpBusy) return;
 		mtpBusy = dev.id;
 		errorMsg = "";
+		errorRaw = "";
 		try {
 			const json = await apiPlacesPost({ action, uri: dev.uri, path: dev.path });
 			if (Array.isArray(json.mtp)) data = { ...data, mtp: json.mtp };
 			else await loadDrives();
 		} catch (error) {
-			errorMsg = error.message;
+			const info = formatDriveError(error, action === "mount");
+			errorMsg = info.message;
+			errorRaw = info.raw;
 		} finally {
 			mtpBusy = null;
 		}
@@ -160,17 +165,36 @@
 		if (driveBusy) return;
 		driveBusy = drive.deviceNode;
 		errorMsg = "";
+		errorRaw = "";
 		try {
-			await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode });
-			await loadDrives();
-			await onDrivesChanged();
-			const updated = data.drives.find(d => d.deviceNode === drive.deviceNode);
-			if (!drive.isMounted && updated?.path) onOpenPath(updated.path);
-		} catch (error) { errorMsg = error.message; }
+			const json = await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode });
+			if (Array.isArray(json.drives)) data = { ...data, drives: json.drives };
+			else await loadDrives();
+			onDrivesChanged().catch(() => {});
+			const updated = data.drives.find((d) => d.deviceNode === drive.deviceNode);
+			const target = json.mountedPath || updated?.path;
+			if (!drive.isMounted && target) onOpenPath(target);
+		} catch (error) {
+			const info = formatDriveError(error, !drive.isMounted);
+			errorMsg = info.message;
+			errorRaw = info.raw;
+		}
 		finally { driveBusy = null; }
 	}
 
 	onMount(loadDrives);
+
+	$effect(() => {
+		if (!externalData || loading || driveBusy || mtpBusy) return;
+		if (Array.isArray(externalData.drives)) {
+			data = {
+				drives: externalData.drives,
+				swaps: Array.isArray(externalData.swaps) ? externalData.swaps : data.swaps,
+				mtp: Array.isArray(externalData.mtp) ? externalData.mtp : data.mtp,
+				user: externalData.user ?? data.user,
+			};
+		}
+	});
 
 	$effect(() => {
 		const target = highlightNode;
@@ -275,7 +299,7 @@
 </script>
 
 <main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
-	<PageHeader class="p-3 px-4" title="Drives & Partitions" badge={`${allDrives.length} total`} error={errorMsg} onDismissError={() => (errorMsg = "")}>
+	<PageHeader class="p-3 px-4" title="Drives & Partitions" badge={`${allDrives.length} total`} error={errorMsg} errorRaw={errorRaw} onDismissError={() => { errorMsg = ""; errorRaw = ""; }}>
 		<div class="flex items-center gap-3">
 			<div class="text-xs text-zinc-400 tabular-nums hidden sm:block">
 				<span class="text-zinc-200 font-medium">{mountedCount} mounted</span>
@@ -399,7 +423,7 @@
 									{@const usePct = getUsePct(drive)}
 									{@const isExpanded = expandedNode === drive.deviceNode}
 									{@const isHighlighted = activeHighlight === drive.deviceNode}
-									<tr data-drive-row={drive.deviceNode} onclick={() => toggleExpand(drive.deviceNode)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'}">
+									<tr data-drive-row={drive.deviceNode} onclick={() => toggleExpand(drive.deviceNode)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!drive.isMounted ? 'opacity-70 hover:opacity-100' : ''}">
 										<td class="py-2.5 pl-14 pr-2">
 											<div class="flex items-center gap-2 min-w-0">
 												<span class="text-xs text-zinc-200">{drive.deviceNode}</span>
@@ -426,17 +450,18 @@
 										</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-200 text-right whitespace-nowrap tabular-nums">{drive.size}</td>
 										<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
-											{#if !drive.hideFromUI && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
+											{#if isTauri && !drive.hideFromUI && (drive.mountpoints ?? []).every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
 												<!-- svelte-ignore a11y_click_events_have_key_events -->
 												<!-- svelte-ignore a11y_no_static_element_interactions -->
 												<div class="inline-flex items-center gap-1.5" onclick={(e) => e.stopPropagation()}>
 													<Button
-														variant={drive.isMounted ? "default" : "primary"}
+														variant="default"
 														size="xs"
 														disabled={driveBusy !== null}
 														onclick={() => blockAction(drive)}
-														class={drive.isMounted ? "" : "bg-white/10 hover:bg-white/15 font-normal text-zinc-100"}>
-														{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}
+														class="shrink-0 flex items-center gap-1.5">
+														{@html icons.get("unmount", drive.isMounted ? "size-3.5 text-zinc-400" : "size-3.5 text-zinc-400 rotate-180")}
+														<span>{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}</span>
 													</Button>
 												</div>
 											{/if}
@@ -528,15 +553,20 @@
 									<!-- svelte-ignore a11y_no_static_element_interactions -->
 									<div class="inline-flex items-center gap-1.5" onclick={(e) => e.stopPropagation()}>
 										{#if dev.path}
-											<Button variant="primary" size="xs" onclick={() => onOpenPath(dev.path)} class="bg-white/10 hover:bg-white/15 font-normal text-zinc-100">Open</Button>
+											<Button variant="default" size="xs" onclick={() => onOpenPath(dev.path)} class="shrink-0 flex items-center gap-1.5">
+												<span>Open</span>
+												{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45 mt-0.5")}
+											</Button>
 										{/if}
 										{#if dev.canMount}
-											<Button variant="primary" size="xs" disabled={busy} onclick={() => mtpAction("mount", dev)} class="bg-white/10 hover:bg-white/15 font-normal text-zinc-100">
-												{busy ? "Mounting..." : "Mount"}
+											<Button variant="default" size="xs" disabled={busy} onclick={() => mtpAction("mount", dev)} class="shrink-0 flex items-center gap-1.5">
+												{@html icons.get("unmount", "size-3.5 text-zinc-400 rotate-180")}
+												<span>{busy ? "Mounting..." : "Mount"}</span>
 											</Button>
 										{:else if dev.canUnmount}
-											<Button variant="default" size="xs" disabled={busy} onclick={() => mtpAction("unmount", dev)}>
-												{busy ? "Unmounting..." : "Unmount"}
+											<Button variant="default" size="xs" disabled={busy} onclick={() => mtpAction("unmount", dev)} class="shrink-0 flex items-center gap-1.5">
+												{@html icons.get("unmount", "size-3.5 text-zinc-400")}
+												<span>{busy ? "Unmounting..." : "Unmount"}</span>
 											</Button>
 										{/if}
 									</div>
@@ -567,7 +597,10 @@
 																	<span class="text-zinc-400 tabular-nums">{storage.used} / {storage.size}</span>
 																{/if}
 																{#if storage.path}
-																	<Button variant="default" size="none" onclick={() => onOpenPath(storage.path)} class="px-2 py-0.5 rounded text-zinc-200">Open</Button>
+																	<Button variant="default" size="xs" onclick={() => onOpenPath(storage.path)} class="shrink-0 flex items-center gap-1.5">
+																		<span>Open</span>
+																		{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45")}
+																	</Button>
 																{/if}
 															</div>
 														</div>

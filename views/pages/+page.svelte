@@ -24,6 +24,7 @@
 	import Alerts from "#lib/components/Alerts.svelte";
 	import Tooltip from "#lib/components/Tooltip.svelte";
 	import Aside from "#lib/includes/Aside_0.svelte";
+	import DirPicker from "#lib/components/DirPicker.svelte";
 
 	applyTheme();
 
@@ -40,6 +41,9 @@
 
 	const OPS_LOCK_KEY = "files:config.persistOpsPopup";
 	const isOpsWindow = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("win") === "operations";
+	const isPickerWindow = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("win") === "dirpicker";
+	const isSubWindow = isOpsWindow || isPickerWindow;
+	let pickerCfg = $state({ value: "/", title: "Select folder", subtitle: "Navigate to a folder and confirm your selection.", confirmLabel: "Select folder" });
 	let showOperations = $state(false);
 	let persistOpsPopup = $state(false);
 	let opsPanelEl = $state(null);
@@ -110,6 +114,36 @@
 
 	const defaultHome = $derived(appConfig.values.general.defaultHome || data.user?.home || "/");
 	const brightness = $derived(appConfig.values.appearance.brightness ?? 100);
+	const modalBg = $derived(`color-mix(in oklab, var(--color-modal-bg, #000000) ${Math.round((appConfig.values.appearance?.modalOpacity ?? 0.5) * 100)}%, transparent)`);
+	const modalBlur = $derived(`blur(var(--blur-modal, 24px))`);
+
+	function closeSubWin(label) {
+		if (isNativeApp) tauriInvoke("close_sub_window", { label }).catch(() => {});
+		else window.close();
+	}
+
+	function startSubDrag(e) {
+		if (!isNativeApp || e.button !== 0 || e.target.closest("button, input")) return;
+		window.__TAURI__?.window?.getCurrentWindow?.()?.startDragging?.().catch(() => {});
+	}
+
+	let placesBusy = false;
+
+	async function refreshPlaces() {
+		if (placesBusy || isSubWindow) return;
+		placesBusy = true;
+		try {
+			const json = await apiPlacesGet();
+			if (json && typeof json === "object") {
+				data = json;
+				tabManager.applyDefaultHome(appConfig.values.general.defaultHome || data.user?.home || "/");
+			}
+		} catch (err) {
+			console.error("Failed to load places:", err);
+		} finally {
+			placesBusy = false;
+		}
+	}
 
 	onMount(async () => {
 		isNativeApp = Boolean(window.__TAURI__?.core?.invoke);
@@ -117,6 +151,14 @@
 			persistOpsPopup = localStorage.getItem(OPS_LOCK_KEY) === "true";
 		} catch {}
 		appConfig.hydrateLocal();
+		let unConfigSync = null;
+		if (isNativeApp) {
+			try {
+				unConfigSync = await appConfig.initSync();
+			} catch (err) {
+				console.error("Failed to init config sync:", err);
+			}
+		}
 
 		if (isOpsWindow) {
 			let unlisten = null;
@@ -124,25 +166,69 @@
 				await appConfig.load();
 			} catch {}
 			if (isNativeApp) {
-				unlisten = await tauriListen("ops:sync", (ev) => {
-					if (Array.isArray(ev.payload)) opsMirror = ev.payload;
-				});
-				window.__TAURI__?.event?.emit("ops:ready", {}).catch(() => {});
+				try {
+					unlisten = await tauriListen("ops:sync", (ev) => {
+						if (Array.isArray(ev.payload)) opsMirror = ev.payload;
+					});
+					window.__TAURI__?.event?.emit("ops:ready", {}).catch(() => {});
+				} catch (err) {
+					console.error("Failed to subscribe ops sync:", err);
+				}
 			}
-			return () => unlisten?.();
+			return () => {
+				unlisten?.();
+				unConfigSync?.();
+			};
+		}
+
+		if (isPickerWindow) {
+			let unlisten = null;
+			try {
+				await appConfig.load();
+			} catch {}
+			if (isNativeApp) {
+				try {
+					unlisten = await tauriListen("picker:init", (ev) => {
+						const cfg = ev.payload || {};
+						pickerCfg = {
+							value: cfg.value || "/",
+							title: cfg.title || "Select folder",
+							subtitle: cfg.subtitle || "",
+							confirmLabel: cfg.confirmLabel || "Select folder",
+						};
+					});
+					window.__TAURI__?.event?.emit("picker:ready", {}).catch(() => {});
+				} catch (err) {
+					console.error("Failed to subscribe picker init:", err);
+				}
+			}
+			return () => {
+				unlisten?.();
+				unConfigSync?.();
+			};
 		}
 
 		tabManager.load();
 
 		let unReady = null;
 		let unAction = null;
+		let unPlaces = null;
 		if (isNativeApp) {
-			unReady = await tauriListen("ops:ready", () => emitOpsSync());
-			unAction = await tauriListen("ops:action", (ev) => {
-				const { action, id } = ev.payload || {};
-				if (action === "clear") clearFinishedOperations();
-				else if (id && action) controlOperation(id, action);
-			});
+			try {
+				unReady = await tauriListen("ops:ready", () => emitOpsSync());
+				unAction = await tauriListen("ops:action", (ev) => {
+					const { action, id } = ev.payload || {};
+					if (action === "clear") clearFinishedOperations();
+					else if (id && action) controlOperation(id, action);
+				});
+				unPlaces = await tauriListen("places:changed", (ev) => {
+					if (ev.payload && typeof ev.payload === "object" && Array.isArray(ev.payload.drives)) {
+						data = ev.payload;
+					}
+				});
+			} catch (err) {
+				console.error("Failed to subscribe ops events:", err);
+			}
 		}
 
 		try {
@@ -157,16 +243,28 @@
 			console.error("Failed to load file operations:", err);
 		}
 
-		try {
-			const json = await apiPlacesGet();
-			data = json;
-			tabManager.applyDefaultHome(appConfig.values.general.defaultHome || data.user?.home || "/");
-		} catch (err) {
-			console.error("Failed to load places:", err);
-		}
+		await refreshPlaces();
+
+		const onFocus = () => refreshPlaces();
+		const onVis = () => {
+			if (document.visibilityState === "visible") refreshPlaces();
+		};
+		window.addEventListener("focus", onFocus);
+		document.addEventListener("visibilitychange", onVis);
+		const pollTimer = !isNativeApp
+			? setInterval(() => {
+					if (document.visibilityState === "visible") refreshPlaces();
+				}, 8000)
+			: null;
+
 		return () => {
 			unReady?.();
 			unAction?.();
+			unPlaces?.();
+			unConfigSync?.();
+			window.removeEventListener("focus", onFocus);
+			document.removeEventListener("visibilitychange", onVis);
+			if (pollTimer !== null) clearInterval(pollTimer);
 		};
 	});
 
@@ -192,13 +290,13 @@
 	});
 
 	$effect(() => {
-		if (!isNativeApp || isOpsWindow) return;
+		if (!isNativeApp || isSubWindow) return;
 		$operations;
 		emitOpsSync();
 	});
 
 	$effect(() => {
-		if (isOpsWindow || !$latestOperationId) return;
+		if (isSubWindow || !$latestOperationId) return;
 		if (useNativeOpsWin) {
 			openOperations();
 		} else {
@@ -207,7 +305,7 @@
 	});
 
 	$effect(() => {
-		if (isOpsWindow || !showOperations || persistOpsPopup || useNativeOpsWin) return;
+		if (isSubWindow || !showOperations || persistOpsPopup || useNativeOpsWin) return;
 		function onDown(e) {
 			if (opsPanelEl?.contains(e.target) || opsBtnEl?.contains(e.target)) return;
 			showOperations = false;
@@ -233,7 +331,6 @@
 	];
 
 	$effect(() => {
-		if (isOpsWindow) return;
 		window.addEventListener("keydown", handleGlobalKeydown);
 		return () => {
 			window.removeEventListener("keydown", handleGlobalKeydown);
@@ -254,11 +351,12 @@
 		const zoom = appConfig.values.appearance.zoom;
 
 		if (hit("reloadApp")) return e.preventDefault(), window.location.reload();
+		if (hit("zoomIn")) return e.preventDefault(), applyZoom(zoom + ZOOM_STEP);
+		if (hit("zoomOut")) return e.preventDefault(), applyZoom(zoom - ZOOM_STEP);
+		if (hit("zoomReset")) return e.preventDefault(), applyZoom(1);
+		if (isSubWindow) return;
 		if (hit("newTab")) return e.preventDefault(), tabManager.addTab(defaultHome);
 		if (hit("closeTab") && tabManager.tabs.length > 1) return e.preventDefault(), tabManager.removeTab(e, tabManager.currentTabId);
-		if (hit("zoomIn")) e.preventDefault(), applyZoom(zoom + ZOOM_STEP);
-		else if (hit("zoomOut")) e.preventDefault(), applyZoom(zoom - ZOOM_STEP);
-		else if (hit("zoomReset")) e.preventDefault(), applyZoom(1);
 	}
 
 	let tabStripEl;
@@ -316,7 +414,7 @@
 </script>
 
 <svelte:head>
-	<title>{isOpsWindow ? "File operations" : tabManager.getTabTitle(tabManager.activeTab)} | {PUBLIC_APP_NAME}</title>
+	<title>{isPickerWindow ? pickerCfg.title : isOpsWindow ? "File operations" : tabManager.getTabTitle(tabManager.activeTab)} | {PUBLIC_APP_NAME}</title>
 </svelte:head>
 
 {#snippet opsBody()}
@@ -434,21 +532,47 @@
 	</div>
 {/snippet}
 
-{#if isOpsWindow}
+{#if isPickerWindow}
 	<div
-		style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 0.9) * 100)}%, transparent)` : undefined}
 		style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
-		class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 flex flex-col overflow-hidden select-none">
-		<div class="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 shrink-0">
+		class="h-svh w-screen">
+		<DirPicker
+			standalone
+			value={pickerCfg.value}
+			title={pickerCfg.title}
+			subtitle={pickerCfg.subtitle}
+			confirmLabel={pickerCfg.confirmLabel}
+			onSelect={(chosen) => {
+				window.__TAURI__?.event?.emit("picker:select", { path: chosen }).catch(() => {});
+			}}
+			onClose={() => {
+				window.__TAURI__?.event?.emit("picker:close", {}).catch(() => {});
+				closeSubWin("dirpicker-window");
+			}} />
+	</div>
+{:else if isOpsWindow}
+	<div
+		style:background-color={modalBg}
+		style:backdrop-filter={modalBlur}
+		style:-webkit-backdrop-filter={modalBlur}
+		style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
+		class="h-svh w-screen rounded-2xl border border-white/10 text-zinc-300 flex flex-col overflow-hidden select-none">
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div onmousedown={startSubDrag} class="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 shrink-0 cursor-move">
 			<div class="flex items-center gap-2 min-w-0">
 				<h2 class="text-sm font-medium text-zinc-100 truncate">File operations</h2>
 				{#if opsActiveCount > 0}
 					<span class="px-2 py-0.5 rounded-full text-xs bg-white/5 text-zinc-300 shrink-0">{opsActiveCount} active</span>
 				{/if}
 			</div>
-			{#if opsList.some((op) => op.status !== "running")}
-				<Button variant="pill" size="xs" onclick={() => opsAction("clear")} class="border border-white/5 shrink-0">Clear finished</Button>
-			{/if}
+			<div class="flex items-center gap-1.5 shrink-0">
+				{#if opsList.some((op) => op.status !== "running")}
+					<Button variant="pill" size="xs" onclick={() => opsAction("clear")} class="border border-white/5 shrink-0">Clear finished</Button>
+				{/if}
+				<Button variant="icon" size="icon-sm" aria-label="Close" title="Close" onclick={() => closeSubWin("ops-window")}>
+					{@html icons.get("x", "size-3.5")}
+				</Button>
+			</div>
 		</div>
 		{@render opsBody()}
 	</div>
@@ -608,6 +732,7 @@
 			<Manage />
 		{:else if tabManager.currentMode === "drives"}
 			<Drives
+				externalData={data}
 				highlightNode={focusedDrive}
 				onHighlightDone={() => (focusedDrive = null)}
 				onDrivesChanged={async () => { data = await apiPlacesGet(); }}

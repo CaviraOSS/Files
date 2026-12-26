@@ -1281,7 +1281,13 @@
 		</Modal>
 	{/if}
 
-	<AppAssociationsModal bind:open={showAppModal} ext={focusedExt} associatedApps={Array.isArray(defaultAppsMap[focusedExt]) ? defaultAppsMap[focusedExt] : defaultAppsMap[focusedExt] ? [defaultAppsMap[focusedExt]] : []} onSaved={(updated) => (defaultAppsMap = updated)} />
+	<AppAssociationsModal
+		bind:open={showAppModal}
+		ext={focusedExt}
+		filePath={focusedItem ? getItemFullPath(focusedItem, directory) : ""}
+		associatedApps={Array.isArray(defaultAppsMap[focusedExt]) ? defaultAppsMap[focusedExt] : defaultAppsMap[focusedExt] ? [defaultAppsMap[focusedExt]] : []}
+		onSaved={(updated) => (defaultAppsMap = updated)}
+		onError={reportError} />
 
 	{#if archiveExport}
 		<Modal
