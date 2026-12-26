@@ -1,7 +1,7 @@
 {
     "name": "files",
-    "version": "0.1.0",
-    "author": "recabasic",
+    "version": "0.2.0",
+    "author": "CaviraOSS",
     "type": "module",
     "scripts": {
         "setup": "npm install --omit=dev",

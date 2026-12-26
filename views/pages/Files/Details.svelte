@@ -1,5 +1,5 @@
 <script>
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
 	import icons from "#lib/icons";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import Dropdown from "#lib/components/Dropdown.svelte";
@@ -165,12 +165,20 @@
 		loadingHash = { ...loadingHash, [algo]: true };
 		try {
 			const apiAlgo = algo.toLowerCase().replace("-", "");
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/files?path=${encodeURIComponent(targetPath)}&algo=${encodeURIComponent(apiAlgo)}`);
-			if (res.ok) {
-				const data = await res.json();
-				if (data.hash) {
+			if (isTauri) {
+				const data = await tauriInvoke("files_hash", { path: targetPath, algo: apiAlgo });
+				if (data?.hash) {
 					checksums = { ...checksums, [algo]: data.hash };
 					return;
+				}
+			} else {
+				const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/files?path=${encodeURIComponent(targetPath)}&algo=${encodeURIComponent(apiAlgo)}`);
+				if (res.ok) {
+					const data = await res.json();
+					if (data.hash) {
+						checksums = { ...checksums, [algo]: data.hash };
+						return;
+					}
 				}
 			}
 			const fileRes = await fetch(getRawFileUrl(item, directory));

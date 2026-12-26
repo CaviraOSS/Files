@@ -1,6 +1,6 @@
 <script>
 	import icons from "#lib/icons";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { apiPlacesGet, apiPlacesPost } from "#lib/utils/api.js";
 	import { onMount } from "svelte";
 	import { formatBytes } from "#lib/utils/format.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
@@ -100,13 +100,7 @@
 			smartData = null;
 		}
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "smart", device, elevated, refresh }),
-			});
-			const json = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(json.error || `SMART check failed (${res.status})`);
+			const json = await apiPlacesPost({ action: "smart", device, elevated, refresh });
 			if (smartModal === device) smartData = json;
 		} catch (error) {
 			if (smartModal === device) smartData = { ok: false, device, error: error.message };
@@ -132,9 +126,7 @@
 		loading = true;
 		errorMsg = "";
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`);
-			if (!res.ok) throw new Error(`Drives request failed (${res.status})`);
-			const json = await res.json();
+			const json = await apiPlacesGet();
 			data = {
 				drives: Array.isArray(json.drives) ? json.drives : [],
 				swaps: Array.isArray(json.swaps) ? json.swaps : [],
@@ -153,13 +145,7 @@
 		mtpBusy = dev.id;
 		errorMsg = "";
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action, uri: dev.uri, path: dev.path }),
-			});
-			const json = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(json.error || `Failed to ${action} MTP device`);
+			const json = await apiPlacesPost({ action, uri: dev.uri, path: dev.path });
 			if (Array.isArray(json.mtp)) data = { ...data, mtp: json.mtp };
 			else await loadDrives();
 		} catch (error) {
@@ -174,13 +160,7 @@
 		driveBusy = drive.deviceNode;
 		errorMsg = "";
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode }),
-			});
-			const json = await res.json();
-			if (!res.ok) throw new Error(json.error || "Drive operation failed");
+			await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode });
 			await loadDrives();
 			await onDrivesChanged();
 			const updated = data.drives.find(d => d.deviceNode === drive.deviceNode);

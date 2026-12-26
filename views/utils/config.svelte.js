@@ -1,4 +1,4 @@
-import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
 import { DEFAULT_KEYBINDS } from "#lib/utils/keybinds.js";
 import { THEME_DEFAULTS, BLUR_DEFAULTS, ANIM_DEFAULTS, applyTheme, normalizeTheme, normalizeBlur, normalizeAnim } from "#lib/utils/theme.js";
 
@@ -211,9 +211,14 @@ class ConfigStore {
 		this.loading = true;
 		this.#loadPromise = (async () => {
 			try {
-				const res = await fetch(API);
-				const data = await res.json().catch(() => ({}));
-				if (!res.ok) throw new Error(data.error || `Failed to load settings (${res.status})`);
+				let data;
+				if (isTauri) {
+					data = await tauriInvoke("config_get");
+				} else {
+					const res = await fetch(API);
+					data = await res.json().catch(() => ({}));
+					if (!res.ok) throw new Error(data.error || `Failed to load settings (${res.status})`);
+				}
 				this.#applyRemote(data);
 				this.loaded = true;
 				return this.values;
@@ -228,13 +233,18 @@ class ConfigStore {
 	async #push(key, payload) {
 		this.saving = true;
 		try {
-			const res = await fetch(API, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ key, value: payload }),
-			});
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || `Failed to save settings (${res.status})`);
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("config_post", { body: { key, value: payload } });
+			} else {
+				const res = await fetch(API, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ key, value: payload }),
+				});
+				data = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(data.error || `Failed to save settings (${res.status})`);
+			}
 			if (data.value && typeof data.value === "object") {
 				this.values[key] = { ...this.values[key], ...data.value };
 				this.#mirrorLocal(key);
@@ -294,13 +304,19 @@ class ConfigStore {
 		this.#timers.clear();
 		this.saving = true;
 		try {
-			const res = await fetch(API, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(key ? { action: "reset", key } : { action: "reset" }),
-			});
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || `Failed to reset settings (${res.status})`);
+			const body = key ? { action: "reset", key } : { action: "reset" };
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("config_post", { body });
+			} else {
+				const res = await fetch(API, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				});
+				data = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(data.error || `Failed to reset settings (${res.status})`);
+			}
 			this.#applyRemote(data);
 			return data;
 		} finally {
@@ -311,13 +327,19 @@ class ConfigStore {
 	async clearCache(target = "all") {
 		this.saving = true;
 		try {
-			const res = await fetch(API, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ action: "clear-cache", target }),
-			});
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || `Failed to clear cache (${res.status})`);
+			const body = { action: "clear-cache", target };
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("config_post", { body });
+			} else {
+				const res = await fetch(API, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				});
+				data = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(data.error || `Failed to clear cache (${res.status})`);
+			}
 			if (data.cache) this.cache = data.cache;
 			return data;
 		} finally {

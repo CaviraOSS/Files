@@ -1,4 +1,4 @@
-import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, thumbUrl } from "#lib/utils/api.js";
 import { finishOperation, restoreOperations, setOperationControls, startOperation, updateOperationProgress } from "./operations.js";
 export { formatSize, formatDate } from "./format.js";
 
@@ -31,14 +31,18 @@ const FILES_API = `${PUBLIC_APP_HOST}/api/v1/files`;
 
 export function getRawFileUrl(item, directory) {
 	if (item.url || item.previewUrl) return item.url || item.previewUrl;
-	return `${FILES_API}?path=${encodeURIComponent(getItemFullPath(item, directory))}`;
+	return fileUrl(getItemFullPath(item, directory));
 }
 
 export function getThumbnailUrl(item, directory) {
-	return `${FILES_API}?path=${encodeURIComponent(getItemFullPath(item, directory))}&thumb=1`;
+	return thumbUrl(getItemFullPath(item, directory));
 }
 
 export async function apiSearchFiles({ dir, query, recursive = false, names = true, content = false, hidden = true }, signal) {
+	if (isTauri) {
+		const data = await tauriInvoke("files_search", { dir, query, recursive, names, content, hidden });
+		return Array.isArray(data.files) ? data.files : [];
+	}
 	const res = await fetch(FILES_API, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -51,6 +55,9 @@ export async function apiSearchFiles({ dir, query, recursive = false, names = tr
 }
 
 export async function apiGetGitInfo(dir, signal, extra = {}) {
+	if (isTauri) {
+		return tauriInvoke("files_git", { dir, cmd: extra.cmd ?? null, branch: extra.branch ?? null });
+	}
 	const res = await fetch(FILES_API, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -80,6 +87,9 @@ export function getArchiveVirtualPath(filePath) {
 }
 
 export async function apiArchiveExport(archivePath, entries, destPath) {
+	if (isTauri) {
+		return tauriInvoke("files_export", { archivePath, entries, destPath });
+	}
 	const response = await fetch(FILES_API, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -144,6 +154,10 @@ export function compareItems(a, b, sortKey = "name", sortDir = 1, { naturalSort 
 }
 
 export async function apiFetchFiles(dir, signal) {
+	if (isTauri) {
+		const data = await tauriInvoke("files_list", { dir });
+		return Array.isArray(data) ? data : (data.files ?? []);
+	}
 	const res = await fetch(`${FILES_API}?dir=${encodeURIComponent(dir)}`, { signal });
 	if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
 	const data = await res.json();
@@ -153,6 +167,10 @@ export async function apiFetchFiles(dir, signal) {
 export async function apiFsAction(payload) {
 	const operationId = startOperation(payload.action, payload.paths ?? (payload.path ? [payload.path] : []), payload.name);
 	const control = async (action) => {
+		if (isTauri) {
+			await tauriInvoke("fs_control", { id: operationId, action });
+			return;
+		}
 		const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/control`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -168,37 +186,66 @@ export async function apiFsAction(payload) {
 	}
 
 	setOperationControls(operationId, controls);
-	const progressSource = typeof EventSource === "undefined"
-		? null
-		: new EventSource(`${PUBLIC_APP_HOST}/api/v1/fs/progress?id=${encodeURIComponent(operationId)}`);
-	if (progressSource) {
-		progressSource.addEventListener("progress", (event) => {
-			updateOperationProgress(operationId, JSON.parse(event.data));
+	let unlisten = null;
+	let progressSource = null;
+	if (isTauri) {
+		unlisten = await tauriListen(`fs-progress:${operationId}`, (ev) => {
+			updateOperationProgress(operationId, ev.payload);
 		});
-		await new Promise((resolve) => {
-			let settled = false;
-			const finish = () => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timeout);
-				resolve();
-			};
-			const timeout = setTimeout(finish, 1000);
-			progressSource.addEventListener("open", finish, { once: true });
-		});
+	} else {
+		progressSource = typeof EventSource === "undefined"
+			? null
+			: new EventSource(`${PUBLIC_APP_HOST}/api/v1/fs/progress?id=${encodeURIComponent(operationId)}`);
+		if (progressSource) {
+			progressSource.addEventListener("progress", (event) => {
+				updateOperationProgress(operationId, JSON.parse(event.data));
+			});
+			await new Promise((resolve) => {
+				let settled = false;
+				const finish = () => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timeout);
+					resolve();
+				};
+				const timeout = setTimeout(finish, 1000);
+				progressSource.addEventListener("open", finish, { once: true });
+			});
+		}
 	}
 	try {
-		const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ ...payload, operationId }),
-		});
-		const data = await res.json().catch(() => ({}));
-		if (!res.ok) {
-			const error = new Error(data.error || `Operation failed (${res.status})`);
-			error.status = res.status;
-			error.data = data;
-			throw error;
+		let data;
+		if (isTauri) {
+			try {
+				data = await tauriInvoke("fs_action", { body: { ...payload, operationId } });
+			} catch (err) {
+				const msg = typeof err === "string" ? err : err?.message || "Operation failed";
+				if (msg.startsWith("{")) {
+					try {
+						const parsed = JSON.parse(msg);
+						const error = new Error(parsed.error || "Operation failed");
+						error.status = parsed.status || 500;
+						error.data = parsed;
+						throw error;
+					} catch (e) {
+						if (e.status) throw e;
+					}
+				}
+				throw new Error(msg);
+			}
+		} else {
+			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...payload, operationId }),
+			});
+			data = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				const error = new Error(data.error || `Operation failed (${res.status})`);
+				error.status = res.status;
+				error.data = data;
+				throw error;
+			}
 		}
 		finishOperation(operationId);
 		return data;
@@ -207,18 +254,28 @@ export async function apiFsAction(payload) {
 		throw error;
 	} finally {
 		progressSource?.close();
+		unlisten?.();
 	}
 }
 
 export async function apiGetOperations() {
-	const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`);
-	const data = await response.json().catch(() => ({}));
-	if (!response.ok) throw new Error(data.error || `Unable to load file operations (${response.status})`);
+	let data;
+	if (isTauri) {
+		data = await tauriInvoke("fs_operations_get");
+	} else {
+		const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`);
+		data = await response.json().catch(() => ({}));
+		if (!response.ok) throw new Error(data.error || `Unable to load file operations (${response.status})`);
+	}
 	const items = Array.isArray(data.operations) ? data.operations : [];
 	restoreOperations(items);
 	for (const item of items) {
 		if (!["running", "paused", "pausing", "resuming", "cancelling"].includes(item.status)) continue;
 		const control = async (action) => {
+			if (isTauri) {
+				await tauriInvoke("fs_control", { id: item.id, action });
+				return;
+			}
 			const result = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/control`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
@@ -233,6 +290,20 @@ export async function apiGetOperations() {
 			controls.resume = () => control("resume");
 		}
 		setOperationControls(item.id, controls);
+		if (isTauri) {
+			tauriListen(`fs-progress:${item.id}`, (ev) => {
+				const progress = ev.payload;
+				updateOperationProgress(item.id, progress);
+				if (!progress?.complete) return;
+				const error = progress.status === "failed"
+					? Object.assign(new Error(progress.error || "Operation failed"), { status: 500 })
+					: progress.status === "waiting"
+						? Object.assign(new Error(progress.error || "Operation needs attention"), { status: 409 })
+						: progress.status === "cancelled" ? { cancelled: true } : null;
+				finishOperation(item.id, error);
+			});
+			continue;
+		}
 		if (typeof EventSource === "undefined") continue;
 		const source = new EventSource(`${PUBLIC_APP_HOST}/api/v1/fs/progress?id=${encodeURIComponent(item.id)}`);
 		source.addEventListener("progress", (event) => {
@@ -252,6 +323,10 @@ export async function apiGetOperations() {
 }
 
 export async function apiSuggestConflictName(directory, name, isDirectory = false) {
+	if (isTauri) {
+		const data = await tauriInvoke("fs_suggest", { dir: directory, name, directory: isDirectory });
+		return data.name;
+	}
 	const query = `dir=${encodeURIComponent(directory)}&name=${encodeURIComponent(name)}&directory=${isDirectory}`;
 	const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/suggest?${query}`);
 	const data = await response.json().catch(() => ({}));
@@ -260,6 +335,10 @@ export async function apiSuggestConflictName(directory, name, isDirectory = fals
 }
 
 export async function apiFetchOpenWithApps(filePath, signal) {
+	if (isTauri) {
+		const data = await tauriInvoke("open_with_list", { path: filePath });
+		return data.apps ?? [];
+	}
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/open/with?path=${encodeURIComponent(filePath)}`, { signal });
 	if (!res.ok) return [];
 	const data = await res.json();
@@ -324,19 +403,30 @@ async function uploadFile(dir, filename, body, track = true, onProgress = null, 
 		});
 	}
 	try {
-		await xhrUpload(
-			`${PUBLIC_APP_HOST}/api/v1/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(filename)}`,
-			body,
-			(loaded, total) => {
-				if (operationId) updateOperationProgress(operationId, { bytesTransferred: loaded, totalBytes: total ?? fileSize, totalItems: 1 });
-				onProgress?.(loaded, total ?? fileSize);
-			},
-			requestOperationId,
-		);
-		if (operationId) {
-			updateOperationProgress(operationId, { bytesTransferred: fileSize ?? 0, totalBytes: fileSize, completedItems: 1, totalItems: 1 });
-			finishOperation(operationId);
+		if (isTauri) {
+			const buf = typeof body === "string"
+				? Array.from(new TextEncoder().encode(body))
+				: body instanceof Blob
+					? Array.from(new Uint8Array(await body.arrayBuffer()))
+					: [];
+			await tauriInvoke("upload_file", { dir, name: filename, data: buf });
+			if (operationId) updateOperationProgress(operationId, { bytesTransferred: fileSize ?? buf.length, totalBytes: fileSize ?? buf.length, completedItems: 1, totalItems: 1 });
+			onProgress?.(fileSize ?? buf.length, fileSize ?? buf.length);
+		} else {
+			await xhrUpload(
+				`${PUBLIC_APP_HOST}/api/v1/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(filename)}`,
+				body,
+				(loaded, total) => {
+					if (operationId) updateOperationProgress(operationId, { bytesTransferred: loaded, totalBytes: total ?? fileSize, totalItems: 1 });
+					onProgress?.(loaded, total ?? fileSize);
+				},
+				requestOperationId,
+			);
+			if (operationId) {
+				updateOperationProgress(operationId, { bytesTransferred: fileSize ?? 0, totalBytes: fileSize, completedItems: 1, totalItems: 1 });
+			}
 		}
+		if (operationId) finishOperation(operationId);
 	} catch (error) {
 		if (operationId) finishOperation(operationId, error);
 		throw error;
@@ -344,6 +434,10 @@ async function uploadFile(dir, filename, body, track = true, onProgress = null, 
 }
 
 export async function apiGetFsSummary(paths, signal) {
+	if (isTauri) {
+		const data = await tauriInvoke("files_summary", { paths });
+		return data.summaries ?? [];
+	}
 	const res = await fetch(FILES_API, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -419,6 +513,10 @@ export async function apiSaveFileContent(dir, filename, body) {
 }
 
 export async function apiCopyToOsClipboard(paths) {
+	if (isTauri) {
+		await tauriInvoke("clipboard_copy", { paths });
+		return;
+	}
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/clipboard/copy`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -431,11 +529,13 @@ export async function apiCopyToOsClipboard(paths) {
 }
 
 export async function apiGetDefaults() {
+	if (isTauri) return tauriInvoke("defaults_get");
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/defaults`);
 	return res.ok ? res.json() : {};
 }
 
 export async function apiSetDefaultApp(ext, appEntry) {
+	if (isTauri) return tauriInvoke("defaults_post", { body: { ext, app: appEntry } });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/defaults`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -457,6 +557,10 @@ export function getAudioCoverUrl(item, directory) {
 }
 
 export async function apiFetchAllApps() {
+	if (isTauri) {
+		const data = await tauriInvoke("apps_list");
+		return data.apps ?? [];
+	}
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/apps`);
 	if (!res.ok) return [];
 	const data = await res.json();
@@ -464,6 +568,7 @@ export async function apiFetchAllApps() {
 }
 
 export async function apiSetDefaultAppsList(ext, apps) {
+	if (isTauri) return tauriInvoke("defaults_post", { body: { ext, apps } });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/defaults`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -474,6 +579,7 @@ export async function apiSetDefaultAppsList(ext, apps) {
 }
 
 export async function apiOpenWithApp(filePath, app = null) {
+	if (isTauri) return tauriInvoke("open_item", { path: filePath, app });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/open`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -485,6 +591,7 @@ export async function apiOpenWithApp(filePath, app = null) {
 }
 
 export async function apiOpenWithTerminal(filePath) {
+	if (isTauri) return tauriInvoke("open_terminal", { path: filePath });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/open/terminal`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },

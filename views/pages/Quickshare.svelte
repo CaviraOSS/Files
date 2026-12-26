@@ -1,6 +1,6 @@
 <script>
 	import { onMount } from "svelte";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl as apiFileUrl } from "#lib/utils/api.js";
 	import { apiFetchFiles } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import { formatBytes, formatDate } from "#lib/utils/format.js";
@@ -46,7 +46,7 @@
 	let lastSavedKey = $state(null);
 
 	const isImage = (name = "") => /\.(png|jpe?g|webp|gif|avif)$/i.test(name);
-	const fileUrl = (filePath) => `${PUBLIC_APP_HOST}/api/v1/quickshare/file?path=${encodeURIComponent(filePath)}`;
+	const fileUrl = (filePath) => (isTauri ? apiFileUrl(filePath) : `${PUBLIC_APP_HOST}/api/v1/quickshare/file?path=${encodeURIComponent(filePath)}`);
 
 	function serializeSettings(cfg, draftPath) {
 		return JSON.stringify({
@@ -132,6 +132,10 @@
 	}
 
 	async function refreshStatus() {
+		if (isTauri) {
+			updateSnapshot(await tauriInvoke("quickshare_status"));
+			return;
+		}
 		const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/status`);
 		const data = await response.json().catch(() => ({}));
 		if (!response.ok) throw new Error(data.error || `Unable to load receiver status (${response.status})`);
@@ -233,6 +237,7 @@
 	}
 
 	async function setPageActive(active) {
+		if (isTauri) return tauriInvoke("quickshare_active", { active });
 		const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/active`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -247,13 +252,18 @@
 		saving = true;
 		errorMsg = "";
 		try {
-			const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(payload),
-			});
-			const data = await response.json().catch(() => ({}));
-			if (!response.ok) throw new Error(data.error || `Unable to save Quickshare settings (${response.status})`);
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("quickshare_post", { body: payload });
+			} else {
+				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(payload),
+				});
+				data = await response.json().catch(() => ({}));
+				if (!response.ok) throw new Error(data.error || `Unable to save Quickshare settings (${response.status})`);
+			}
 
 			if (serializeSettings(config, pathDraft) === submittedKey) {
 				config = data.data;
@@ -277,13 +287,17 @@
 		busyRequestId = request.id;
 		errorMsg = "";
 		try {
-			const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/decision`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ requestId: request.id, decision }),
-			});
-			const data = await response.json().catch(() => ({}));
-			if (!response.ok) throw new Error(data.error || `Unable to ${decision} share (${response.status})`);
+			if (isTauri) {
+				await tauriInvoke("quickshare_decision", { requestId: request.id, decision });
+			} else {
+				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/decision`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ requestId: request.id, decision }),
+				});
+				const data = await response.json().catch(() => ({}));
+				if (!response.ok) throw new Error(data.error || `Unable to ${decision} share (${response.status})`);
+			}
 			status.pending = status.pending.filter((item) => item.id !== request.id);
 			await refreshStatus();
 		} catch (error) {
@@ -315,12 +329,18 @@
 	onMount(() => {
 		let mounted = true;
 		let eventSource;
+		let unlisten;
 
 		async function initialize() {
 			try {
-				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`);
-				const data = await response.json().catch(() => ({}));
-				if (!response.ok) throw new Error(data.error || `Unable to load Quickshare settings (${response.status})`);
+				let data;
+				if (isTauri) {
+					data = await tauriInvoke("quickshare_get");
+				} else {
+					const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`);
+					data = await response.json().catch(() => ({}));
+					if (!response.ok) throw new Error(data.error || `Unable to load Quickshare settings (${response.status})`);
+				}
 				if (!mounted) return;
 				config = data.data;
 				pathDraft = config.path;
@@ -335,12 +355,18 @@
 				}
 				await refreshStatus();
 				if (!mounted) return;
-				eventSource = new EventSource(`${PUBLIC_APP_HOST}/api/v1/quickshare/events`);
-				eventSource.addEventListener("snapshot", handleQuickshareEvent);
-				eventSource.addEventListener("update", handleQuickshareEvent);
-				eventSource.onerror = () => {
-					status.error = "Live receiver updates disconnected";
-				};
+				if (isTauri) {
+					unlisten = await tauriListen("quickshare-event", (ev) => {
+						handleQuickshareEvent({ type: "update", data: JSON.stringify(ev.payload) });
+					});
+				} else {
+					eventSource = new EventSource(`${PUBLIC_APP_HOST}/api/v1/quickshare/events`);
+					eventSource.addEventListener("snapshot", handleQuickshareEvent);
+					eventSource.addEventListener("update", handleQuickshareEvent);
+					eventSource.onerror = () => {
+						status.error = "Live receiver updates disconnected";
+					};
+				}
 			} catch (error) {
 				if (mounted) errorMsg = error.message;
 			} finally {
@@ -352,13 +378,18 @@
 		return () => {
 			mounted = false;
 			eventSource?.close();
+			unlisten?.();
 			if (pageActive) {
-				fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/active`, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ active: false }),
-					keepalive: true,
-				}).catch(() => {});
+				if (isTauri) {
+					tauriInvoke("quickshare_active", { active: false }).catch(() => {});
+				} else {
+					fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/active`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ active: false }),
+						keepalive: true,
+					}).catch(() => {});
+				}
 				pageActive = false;
 			}
 		};

@@ -1,6 +1,6 @@
 <script>
 	import { tick } from "svelte";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import ContextMenu from "#lib/includes/ClickMenu.svelte";
 	import Checkbox from "#lib/components/Checkbox.svelte";
 	import Dropdown from "#lib/components/Dropdown.svelte";
@@ -425,12 +425,28 @@
 	$effect(() => {
 		const watchedDirectory = normalizeDirPath(directory);
 		if (getArchiveVirtualPath(watchedDirectory) || /^\/mtp(?:\/|$)/.test(watchedDirectory)) return;
-		const source = new EventSource(`${PUBLIC_APP_HOST}/api/v1/files?dir=${encodeURIComponent(watchedDirectory)}&watch=1`);
 		let debounce;
 		const onChange = () => {
 			clearTimeout(debounce);
 			debounce = setTimeout(() => (pendingWatchRefresh = true), 120);
 		};
+		if (isTauri) {
+			const id = `watch-${Math.random().toString(36).slice(2)}`;
+			let unlisten = null;
+			let active = true;
+			tauriListen(`files-watch:${id}`, onChange).then((fn) => {
+				if (active) unlisten = fn;
+				else fn();
+			});
+			tauriInvoke("files_watch_start", { id, dir: watchedDirectory }).catch(() => {});
+			return () => {
+				active = false;
+				clearTimeout(debounce);
+				unlisten?.();
+				tauriInvoke("files_watch_stop", { id }).catch(() => {});
+			};
+		}
+		const source = new EventSource(`${PUBLIC_APP_HOST}/api/v1/files?dir=${encodeURIComponent(watchedDirectory)}&watch=1`);
 		source.addEventListener("change", onChange);
 		return () => {
 			clearTimeout(debounce);

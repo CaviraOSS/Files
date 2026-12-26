@@ -6,7 +6,7 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { normalizeDirPath } from "#lib/utils/files.js";
 
-	import { PUBLIC_APP_HOST, isTauri } from "#lib/utils/api.js";
+	import { apiPlacesPost, isTauri } from "#lib/utils/api.js";
 	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {} } = $props();
 	let busyDrive = $state(null);
 	let driveError = $state("");
@@ -16,9 +16,7 @@
 		busyDrive = drive.deviceNode;
 		driveError = "";
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode}) });
-			const json = await res.json();
-			if (!res.ok) throw new Error(json.error || "Drive operation failed");
+			const json = await apiPlacesPost({ action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode });
 			await onDrivesChanged();
 			const mounted = json.drives?.find(d => d.deviceNode === drive.deviceNode);
 			if (!unmount && mounted?.path) tabManager.openSidebarItem({}, {path: mounted.path}, data.user?.home || "/");

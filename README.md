@@ -18,11 +18,8 @@ Edit the files in `./views` use `npm run dev` to develop fast via web, use `npm 
 
 PWA won't function correctly on dev mode.
 
-## Security holes
+## Architecture
 
-1. An unauthenticated full fs API is exposed to all devices on the LAN. (Feature?)
-2. Arbitrary command execution over the LAN.
-3. The static server follows and serves symlinks.
 
 ## Acknowledgements
 

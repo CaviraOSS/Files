@@ -39,16 +39,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../package.json": "backend/package.json",
-      "./.bundle/node_modules/": "backend/node_modules/",
       "../app/config/": "backend/app/config/",
-      "../src/": "backend/src/",
-      "../public/": "backend/public/",
-      "../build/": "backend/build/",
       "../app/themes/": "backend/app/themes/"
-    },
-    "externalBin": [
-      "binaries/node"
-    ]
+    }
   }
 }

@@ -1,6 +1,6 @@
 <script>
 	import { PUBLIC_APP_NAME } from "$app/env/public";
-	import { PUBLIC_APP_HOST, isTauri } from "#lib/utils/api.js";
+	import { apiPlacesGet, isTauri } from "#lib/utils/api.js";
 	import { applyTheme } from "#lib/utils/theme.js";
 	import { onMount } from "svelte";
 
@@ -77,8 +77,7 @@
 		}
 
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`);
-			const json = await res.json();
+			const json = await apiPlacesGet();
 			data = json;
 			tabManager.applyDefaultHome(appConfig.values.general.defaultHome || data.user?.home || "/");
 		} catch (err) {
@@ -447,7 +446,7 @@
 	{/if}
 
 	<main class="relative flex h-[calc(100svh-3rem)] w-screen pt-2.5">
-		<Aside onDrivesChanged={async () => { const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`); if (res.ok) data = await res.json(); }} {tabManager} {data} {miscList} {tabIcons} />
+		<Aside onDrivesChanged={async () => { data = await apiPlacesGet(); }} {tabManager} {data} {miscList} {tabIcons} />
 
 		{#if tabManager.currentMode === "files"}
 			{#if tabManager.activeTab}
@@ -458,7 +457,7 @@
 		{:else if tabManager.currentMode === "manage"}
 			<Manage />
 		{:else if tabManager.currentMode === "drives"}
-			<Drives onDrivesChanged={async () => { const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`); if (res.ok) data = await res.json(); }} onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			<Drives onDrivesChanged={async () => { data = await apiPlacesGet(); }} onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
 		{:else if tabManager.currentMode === "settings"}
 			<Settings />
 		{:else if tabManager.currentMode === "quickshare"}

@@ -4,7 +4,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import Input from "#lib/components/Input.svelte";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { apiPlacesGet } from "#lib/utils/api.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { apiFetchFiles, apiFsAction, normalizeDirPath } from "#lib/utils/files.js";
@@ -85,8 +85,7 @@
 
 	async function loadPlaces() {
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/places`);
-			const json = await res.json().catch(() => ({}));
+			const json = await apiPlacesGet();
 			if (json?.user?.home) home = json.user.home;
 			if (json?.places && typeof json.places === "object") {
 				places = Object.entries(json.places).map(([key, info]) => ({

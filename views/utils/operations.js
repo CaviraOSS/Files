@@ -1,5 +1,5 @@
 import { derived, get, writable } from "svelte/store";
-import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
 
 export const operations = writable([]);
 export const latestOperationId = writable(null);
@@ -99,12 +99,16 @@ async function persistOperations() {
 	const snapshots = [...pendingOperations.values()];
 	pendingOperations.clear();
 	try {
-		const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ operations: snapshots }),
-		});
-		if (!response.ok) throw new Error(`Unable to persist file operations (${response.status})`);
+		if (isTauri) {
+			await tauriInvoke("fs_operations_post", { body: { operations: snapshots } });
+		} else {
+			const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ operations: snapshots }),
+			});
+			if (!response.ok) throw new Error(`Unable to persist file operations (${response.status})`);
+		}
 	} catch (error) {
 		for (const item of snapshots) {
 			if (!pendingOperations.has(item.id)) pendingOperations.set(item.id, item);
@@ -216,12 +220,17 @@ export function finishOperation(id, error = null) {
 export function clearFinishedOperations() {
 	operations.update((items) => items.filter((item) => ACTIVE_STATUSES.has(item.status)));
 	if (typeof window !== "undefined") {
-		fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ clearFinished: true }),
-		}).then((response) => {
-			if (!response.ok) throw new Error(`Unable to clear finished operations (${response.status})`);
-		}).catch((error) => console.error("Failed to clear finished operations:", error));
+		if (isTauri) {
+			tauriInvoke("fs_operations_post", { body: { clearFinished: true } })
+				.catch((error) => console.error("Failed to clear finished operations:", error));
+		} else {
+			fetch(`${PUBLIC_APP_HOST}/api/v1/fs/operations`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ clearFinished: true }),
+			}).then((response) => {
+				if (!response.ok) throw new Error(`Unable to clear finished operations (${response.status})`);
+			}).catch((error) => console.error("Failed to clear finished operations:", error));
+		}
 	}
 }

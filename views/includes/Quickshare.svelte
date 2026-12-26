@@ -1,6 +1,6 @@
 <script>
 	import { onMount } from "svelte";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import { getRawFileUrl, isSupportedImage, isAudioFile, getAudioCoverUrl, formatSize } from "#lib/utils/files.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js"; 
@@ -85,13 +85,18 @@
 		}
 		config.name = trimmed;
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ ...config, name: trimmed }),
-			});
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || "Unable to save device name");
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("quickshare_post", { body: { ...config, name: trimmed } });
+			} else {
+				const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ ...config, name: trimmed }),
+				});
+				data = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(data.error || "Unable to save device name");
+			}
 			config = data.data;
 			nameDraft = config.name;
 			lastSavedName = config.name;
@@ -102,6 +107,17 @@
 
 	async function loadMeta() {
 		try {
+			if (isTauri) {
+				const [cfgData, statusData] = await Promise.all([tauriInvoke("quickshare_get"), tauriInvoke("quickshare_status")]);
+				if (cfgData?.data) {
+					config = cfgData.data;
+					nameDraft = config.name;
+					lastSavedName = config.name;
+				}
+				status = { running: Boolean(statusData?.running), address: statusData?.address ?? null };
+				if (statusData?.error) setErr(statusData.error);
+				return;
+			}
 			const [cfgRes, statusRes] = await Promise.all([fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`), fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/status`)]);
 			const cfgData = await cfgRes.json().catch(() => ({}));
 			if (cfgRes.ok && cfgData.data) {
@@ -122,6 +138,14 @@
 		scanning = true;
 		localError = "";
 		try {
+			if (isTauri) {
+				const data = await tauriInvoke("quickshare_peers", { timeoutMs: 4000 });
+				peers = data.peers || [];
+				if (peers.length && !peers.some((p) => peerKey(p) === selectedPeerKey)) {
+					selectedPeerKey = peerKey(peers[0]);
+				}
+				return;
+			}
 			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/peers?timeoutMs=4000`);
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) throw new Error(data.error || "Failed to scan nearby devices");
@@ -147,13 +171,18 @@
 		localError = "";
 
 		try {
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/send`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ filePath: targetFile.path, host: peer.host, port: peer.port }),
-			});
-			const data = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(data.error || "Failed to start transfer");
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("quickshare_send", { body: { filePath: targetFile.path, host: peer.host, port: peer.port } });
+			} else {
+				const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/send`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ filePath: targetFile.path, host: peer.host, port: peer.port }),
+				});
+				data = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(data.error || "Failed to start transfer");
+			}
 			currentJob = { ...data.job, targetName: peer.name || peer.host };
 		} catch (err) {
 			sending = false;
@@ -169,6 +198,20 @@
 	onMount(() => {
 		loadMeta();
 		scanPeers();
+		if (isTauri) {
+			let unlisten;
+			let active = true;
+			tauriListen("quickshare-event", (ev) => {
+				onUpdate({ data: JSON.stringify(ev.payload) });
+			}).then((fn) => {
+				if (active) unlisten = fn;
+				else fn();
+			});
+			return () => {
+				active = false;
+				unlisten?.();
+			};
+		}
 		const es = new EventSource(`${PUBLIC_APP_HOST}/api/v1/quickshare/events`);
 		const onUpdate = (ev) => {
 			try {

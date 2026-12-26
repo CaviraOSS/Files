@@ -1,6 +1,6 @@
 <script>
 	import icons from "#lib/icons";
-	import { PUBLIC_APP_HOST } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
 	import { onMount } from "svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Checkbox from "#lib/components/Checkbox.svelte";
@@ -107,9 +107,13 @@
 	async function fetchStats() {
 		statsError = "";
 		try {
-			const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/stats`);
-			if (!response.ok) throw new Error(`Stats request failed (${response.status})`);
-			stats = await response.json();
+			if (isTauri) {
+				stats = await tauriInvoke("stats_get");
+			} else {
+				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/stats`);
+				if (!response.ok) throw new Error(`Stats request failed (${response.status})`);
+				stats = await response.json();
+			}
 		} catch (error) {
 			statsError = error.message;
 		}
@@ -119,10 +123,15 @@
 		loadingCategories = true;
 		errorMsg = "";
 		try {
-			const url = `${PUBLIC_APP_HOST}/api/v1/manage/categories${refresh ? "?refresh=1" : ""}`;
-			const res = await fetch(url);
-			if (!res.ok) throw new Error(`Categories request failed (${res.status})`);
-			const data = await res.json();
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("manage_categories");
+			} else {
+				const url = `${PUBLIC_APP_HOST}/api/v1/manage/categories${refresh ? "?refresh=1" : ""}`;
+				const res = await fetch(url);
+				if (!res.ok) throw new Error(`Categories request failed (${res.status})`);
+				data = await res.json();
+			}
 			categories = data.categories ?? [];
 			if (categories.length > 0 && !categories.some((c) => c.id === selectedCategoryId)) {
 				selectedCategoryId = categories[0].id;
@@ -140,10 +149,15 @@
 		errorMsg = "";
 		selectedPaths = new Set();
 		try {
-			const url = `${PUBLIC_APP_HOST}/api/v1/manage/items?category=${encodeURIComponent(categoryId)}${refresh ? "&refresh=1" : ""}`;
-			const res = await fetch(url);
-			if (!res.ok) throw new Error(`Items request failed (${res.status})`);
-			const data = await res.json();
+			let data;
+			if (isTauri) {
+				data = await tauriInvoke("manage_items", { category: categoryId });
+			} else {
+				const url = `${PUBLIC_APP_HOST}/api/v1/manage/items?category=${encodeURIComponent(categoryId)}${refresh ? "&refresh=1" : ""}`;
+				const res = await fetch(url);
+				if (!res.ok) throw new Error(`Items request failed (${res.status})`);
+				data = await res.json();
+			}
 			items = data.items ?? [];
 		} catch (err) {
 			errorMsg = err.message;
@@ -195,13 +209,18 @@
 		errorMsg = "";
 		try {
 			const pathsToDelete = pendingDeleteItems.map((i) => i.path);
-			const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/manage/delete`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ paths: pathsToDelete }),
-			});
-			if (!res.ok) throw new Error(`Delete failed (${res.status})`);
-			const result = await res.json();
+			let result;
+			if (isTauri) {
+				result = await tauriInvoke("manage_delete", { paths: pathsToDelete });
+			} else {
+				const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/manage/delete`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ paths: pathsToDelete }),
+				});
+				if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+				result = await res.json();
+			}
 
 			const deletedSet = new Set(result.deleted ?? []);
 			const freedBytes = items.filter((i) => deletedSet.has(i.path)).reduce((sum, i) => sum + i.size, 0);
