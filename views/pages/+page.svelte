@@ -9,6 +9,8 @@
 	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath } from "#lib/utils/files.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { updater } from "#lib/utils/updater.svelte.js";
+	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
 
 	import icons from "#lib/icons/index.js";
@@ -240,6 +242,15 @@
 			await appConfig.load();
 		} catch (err) {
 			console.error("Failed to load config:", err);
+		}
+
+		if (appConfig.values.general?.checkUpdatesOnBoot ?? true) {
+			updater.check().then(() => {
+				if (updater.available && updater.latest) {
+					const label = updater.latest.channel === "releases" ? updater.latest.version : `commit ${updater.latest.shortSha}`;
+					showAlert(`Update available (${label}) — open Settings → Updates`, 5000);
+				}
+			}).catch(() => {});
 		}
 
 		try {

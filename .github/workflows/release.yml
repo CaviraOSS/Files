@@ -42,7 +42,6 @@ jobs:
 
   build-linux:
     needs: check-release
-    if: github.event_name == 'pull_request' || needs.check-release.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -92,7 +91,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist" /tmp/cavira-pkgbuild
           appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*' -print -quit)
           test -n "$appimage"
-          cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.appimage"
+          cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.appimage"
 
           cp tauri/target/x86_64-unknown-linux-gnu/release/files /tmp/cavira-pkgbuild/files
           cp -a app/config /tmp/cavira-pkgbuild/config
@@ -132,7 +131,7 @@ jobs:
           runuser -u builder -- makepkg --noconfirm
           pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
           test -n "$pkg"
-          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.tar.zst"
+          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-linux-x86_64
@@ -141,7 +140,6 @@ jobs:
 
   build-windows:
     needs: check-release
-    if: github.event_name == 'pull_request' || needs.check-release.outputs.should_release == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,7 +190,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = Get-ChildItem -Path "tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
           if (-not $exe) { throw "No NSIS .exe installer found" }
-          Copy-Item $exe.FullName -Destination "dist/files-x86_64-v$($env:PKGVER).exe"
+          Copy-Item $exe.FullName -Destination "dist/files-x86_64-windows-v$($env:PKGVER).exe"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-windows-x86_64

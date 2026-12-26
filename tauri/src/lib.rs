@@ -13,6 +13,7 @@ mod quickshare_proto;
 mod state;
 mod stats;
 mod trash;
+mod updater;
 
 use state::AppState;
 use tauri::Manager;
@@ -285,6 +286,9 @@ pub fn run() {
             ops::open_terminal,
             packages::packages_list,
             packages::packages_install,
+            updater::app_version,
+            updater::updater_fetch,
+            updater::install_update,
             ops::clipboard_copy,
             ops::upload_file,
             stats::stats_get,

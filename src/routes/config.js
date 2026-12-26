@@ -12,6 +12,7 @@ const SORT_KEYS = new Set(['name', 'modified', 'created', 'accessed', 'size', 't
 const GROUP_KEYS = new Set(['none', 'name', 'type', 'extension', 'date', 'created', 'accessed', 'size', 'permissions', 'owner']);
 const SEARCH_SCOPES = new Set(['here', 'all']);
 const TRASH_MODES = new Set(['device', 'host']);
+const UPDATE_CHANNELS = new Set(['releases', 'commits']);
 const COLOR_RE = /^(transparent|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\([^)]+\))$/;
 
 const DEFAULT_BLUR = {
@@ -119,6 +120,8 @@ const DEFAULTS = {
 		restoreTabs: true,
 		modalsInNewWindow: false,
 		autoHideOpsModal: true,
+		updateChannel: 'releases',
+		checkUpdatesOnBoot: true,
 		preferredTerminal: '',
 		terminalOrder: [],
 		preferAdb: true,
@@ -207,6 +210,8 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			restoreTabs: bool(src.restoreTabs, base.restoreTabs),
 			modalsInNewWindow: bool(src.modalsInNewWindow, base.modalsInNewWindow),
 			autoHideOpsModal: bool(src.autoHideOpsModal, base.autoHideOpsModal),
+			updateChannel: pick(src.updateChannel, UPDATE_CHANNELS, base.updateChannel || 'releases'),
+			checkUpdatesOnBoot: bool(src.checkUpdatesOnBoot, base.checkUpdatesOnBoot ?? true),
 			preferredTerminal: typeof src.preferredTerminal === 'string' ? src.preferredTerminal.trim().slice(0, 64) : (base.preferredTerminal ?? ''),
 			terminalOrder: Array.isArray(src.terminalOrder)
 				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)

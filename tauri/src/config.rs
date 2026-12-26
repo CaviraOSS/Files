@@ -43,6 +43,7 @@ const GROUP_KEYS: [&str; 10] = [
 ];
 const SEARCH_SCOPES: [&str; 2] = ["here", "all"];
 const TRASH_MODES: [&str; 2] = ["device", "host"];
+const UPDATE_CHANNELS: [&str; 2] = ["releases", "commits"];
 
 fn color_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -62,7 +63,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device" },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -213,6 +214,8 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "restoreTabs": get_bool(get_s("restoreTabs"), fb_b("restoreTabs")),
                 "modalsInNewWindow": get_bool(get_s("modalsInNewWindow"), fb_b("modalsInNewWindow")),
                 "autoHideOpsModal": get_bool(get_s("autoHideOpsModal"), fb_b("autoHideOpsModal")),
+                "updateChannel": get_s("updateChannel").and_then(|v| v.as_str()).filter(|s| UPDATE_CHANNELS.contains(s)).unwrap_or("releases"),
+                "checkUpdatesOnBoot": get_bool(get_s("checkUpdatesOnBoot"), fb_b("checkUpdatesOnBoot")),
                 "preferredTerminal": get_s("preferredTerminal")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().chars().take(64).collect::<String>())

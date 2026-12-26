@@ -59,6 +59,8 @@ export const CONFIG_DEFAULTS = {
 		restoreTabs: true,
 		modalsInNewWindow: false,
 		autoHideOpsModal: true,
+		updateChannel: "releases",
+		checkUpdatesOnBoot: true,
 		preferredTerminal: "",
 		terminalOrder: [],
 		preferAdb: true,

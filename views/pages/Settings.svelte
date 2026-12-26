@@ -6,6 +6,7 @@
 	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
 	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
+	import { updater } from "#lib/utils/updater.svelte.js";
 	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, apiListPackages, apiInstallPackage, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
@@ -18,6 +19,7 @@
 	import Input from "#lib/components/Input.svelte";
 	import AppAssociationsModal from "#lib/includes/Apps.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import Modal from "#lib/components/Modal.svelte";
 	import ColorPicker from "#lib/components/ColorPicker.svelte";
 	import DirPicker from "#lib/components/DirPicker.svelte";
 	import icons from "#lib/icons";
@@ -28,6 +30,12 @@
 	let settingsQuery = $state("");
 	let errorMsg = $state(null);
 	let confirmResetAll = $state(false);
+	let confirmUpdateModal = $state(false);
+	let updateChannelItems = [
+		{ value: "releases", label: "Releases" },
+		{ value: "commits", label: "Commits" },
+	];
+	const showUpdatesSection = $derived(hit("updates", "updates version release commit channel check refresh auto update github actions artifact"));
 	let busyCache = $state(null);
 	let copiedKey = $state(null);
 
@@ -65,6 +73,7 @@
 			items: [
 				{ id: "associations", label: "Default apps", icon: "puzzle" },
 				{ id: "plugins", label: "Plugins", icon: "download" },
+				{ id: "updates", label: "Updates", icon: "rotate" },
 				{ id: "storage", label: "Storage & cache", icon: "sdcard" },
 				{ id: "about", label: "About", icon: "info" },
 			],
@@ -80,6 +89,7 @@
 		general: { title: "General", desc: "Startup folder and confirmation prompts." },
 		associations: { title: "Default apps", desc: "Manage default applications for file extensions." },
 		plugins: { title: "Plugins", desc: "Optional system packages for drives, media previews, archives, and mobile devices." },
+		updates: { title: "Updates", desc: "Choose between stable releases and latest commits, check manually, and confirm before installing." },
 		storage: { title: "Storage & cache", desc: "Inspect and clear cached thumbnails, diagnostics, and temporary files." },
 		about: { title: "About", desc: "Runtime environment, locations, and reset options." },
 	};
@@ -316,6 +326,7 @@
 			Number(hasGeneralMatches) +
 			associationEntries.length +
 			filteredPlugins.length +
+			Number(showUpdatesSection) +
 			Number(hasStorageMatches) +
 			Number(hasAboutMatches)
 	);
@@ -540,6 +551,26 @@
 	$effect(() => {
 		if ((activeSection === "plugins" || isSearching) && !packagesLoaded) loadPackages();
 	});
+
+	$effect(() => {
+		if (activeSection === "updates" && !updater.checkedAt && !updater.checking) {
+			updater.check();
+		}
+	});
+
+	async function runConfirmedUpdate() {
+		confirmUpdateModal = false;
+		try {
+			const res = await updater.install();
+			if (res?.openedBrowser) {
+				showAlert("Opened download page in your browser", 3000);
+			} else if (res?.path) {
+				showAlert(`Downloaded ${res.fileName} to Downloads`, 4000);
+			}
+		} catch (err) {
+			notifyError(err, "Failed to install update");
+		}
+	}
 
 	onMount(() => {
 		homeDraft = appConfig.values.general.defaultHome || "";
@@ -1517,6 +1548,151 @@
 							</div>
 						{/if}
 					</div>
+				{/if}
+
+				{#if activeSection === "updates" || (isSearching && showUpdatesSection)}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">Updates</span>{/if}
+						<div class="flex flex-col gap-1">
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Update channel</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Releases tracks versioned builds. Commits tracks the latest build artifact on main.</div>
+								</div>
+								<Tabs
+									items={updateChannelItems}
+									value={appConfig.values.general.updateChannel || "releases"}
+									onchange={(v) => {
+										setGeneral({ updateChannel: v }, { debounce: 0 });
+										updater.check(v);
+									}} />
+							</div>
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Check for updates on launch</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Checks silently at startup and notifies you without installing automatically.</div>
+								</div>
+								<Switch bind:checked={() => appConfig.values.general.checkUpdatesOnBoot ?? true, (v) => setGeneral({ checkUpdatesOnBoot: v }, { debounce: 0 })} />
+							</div>
+						</div>
+
+						<div class="rounded-2xl bg-white/3 px-4 py-4 flex flex-col gap-3">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="min-w-0">
+									<div class="flex items-center gap-2">
+										<span class="text-xs text-zinc-400">Installed</span>
+										<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-200 tabular-nums">v{updater.currentVersion}</span>
+										{#if updater.checking}
+											<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-400">Checking…</span>
+										{:else if updater.available}
+											<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-xs">Update available</span>
+										{:else if updater.latest}
+											<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-300">Up to date</span>
+										{/if}
+									</div>
+									{#if updater.checkedAt}
+										<div class="text-xs text-zinc-500 mt-1">Last checked {new Date(updater.checkedAt).toLocaleTimeString()}</div>
+									{/if}
+								</div>
+								<div class="flex items-center gap-2 shrink-0">
+									<Button variant="default" size="sm" disabled={updater.checking} onclick={() => updater.check()} class="inline-flex items-center gap-1.5">
+										{@html icons.get("rotate", updater.checking ? "size-3.5 animate-spin" : "size-3.5")}
+										<span>Refresh</span>
+									</Button>
+									{#if updater.available && updater.latest}
+										<Button variant="pill-primary" size="sm" disabled={updater.installing} onclick={() => (confirmUpdateModal = true)} class="bg-white/10 hover:bg-white/15">
+											{@html icons.get("download", "size-3.5")}
+											<span>{updater.installing ? "Downloading…" : "Update"}</span>
+										</Button>
+									{/if}
+								</div>
+							</div>
+
+							{#if updater.error}
+								<div class="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/15 text-xs text-red-300 break-words">{updater.error}</div>
+							{/if}
+
+							{#if updater.logs.length > 0}
+								<div class="rounded-xl bg-black/25 px-3 py-2 max-h-36 overflow-y-auto flex flex-col gap-1 text-xs select-text">
+									{#each updater.logs as entry (entry.id)}
+										<div class="flex items-start gap-2 min-w-0">
+											<span class="text-zinc-500 shrink-0 tabular-nums">{entry.time}</span>
+											<span class="min-w-0 break-words {entry.level === 'error' ? 'text-red-300' : 'text-zinc-300'}">{entry.msg}</span>
+										</div>
+									{/each}
+								</div>
+							{/if}
+
+							{#if updater.latest?.channel === "releases"}
+								<div class="border-t border-white/5 pt-3 flex flex-col gap-1.5 text-xs">
+									<div class="flex items-center justify-between gap-3">
+										<span class="text-sm font-medium text-zinc-100">Release {updater.latest.version}</span>
+										{#if updater.latest.publishedAt}
+											<span class="text-zinc-500 tabular-nums">{new Date(updater.latest.publishedAt).toLocaleDateString()}</span>
+										{/if}
+									</div>
+									{#if updater.latest.asset}
+										<div class="text-zinc-400">
+											Package: <span class="text-zinc-200">{updater.latest.asset.name}</span>
+											{#if updater.latest.asset.size}
+												<span class="text-zinc-500"> · {formatBytes(updater.latest.asset.size)}</span>
+											{/if}
+										</div>
+									{/if}
+								</div>
+							{:else if updater.latest?.channel === "commits"}
+								<div class="border-t border-white/5 pt-3 flex flex-col gap-1.5 text-xs">
+									<div class="flex items-center justify-between gap-3">
+										<span class="text-sm font-medium text-zinc-100 truncate">{updater.latest.message || updater.latest.shortSha}</span>
+										<span class="px-2 py-0.5 rounded-full bg-white/5 text-zinc-300 shrink-0 tabular-nums">{updater.latest.shortSha}</span>
+									</div>
+									<div class="text-zinc-400">
+										{#if updater.latest.author}{updater.latest.author}{/if}
+										{#if updater.latest.publishedAt} · {new Date(updater.latest.publishedAt).toLocaleString()}{/if}
+									</div>
+									{#if updater.latest.run}
+										<div class="text-zinc-400">
+											Workflow: <span class="text-zinc-200">{updater.latest.run.name}</span>
+											<span class="text-zinc-500"> · {updater.latest.run.conclusion || updater.latest.run.status}</span>
+										</div>
+									{/if}
+									{#if updater.latest.artifact}
+										<div class="text-zinc-400">
+											Artifact: <span class="text-zinc-200">{updater.latest.artifact.name}</span>
+											{#if updater.latest.artifact.size}
+												<span class="text-zinc-500"> · {formatBytes(updater.latest.artifact.size)}</span>
+											{/if}
+										</div>
+									{:else}
+										<div class="text-zinc-500">No build artifact ready for this platform yet.</div>
+									{/if}
+								</div>
+							{/if}
+						</div>
+					</div>
+				{/if}
+
+				{#if confirmUpdateModal && updater.latest}
+					<Modal
+						size="sm"
+						z="z-130"
+						icon="download"
+						title="Update Cavira Files?"
+						subtitle={updater.latest.channel === "releases" ? `Version ${updater.latest.version}` : `Commit ${updater.latest.shortSha}`}
+						bodyClass="px-6 pb-4 text-xs text-zinc-300 leading-relaxed"
+						onClose={() => (confirmUpdateModal = false)}>
+						{#if updater.latest.channel === "releases"}
+							Download {updater.latest.asset?.name || updater.latest.version} from GitHub Releases? The installer will be saved to your Downloads folder and opened when ready.
+						{:else}
+							GitHub Actions artifacts require signing in on GitHub to download. Open the workflow run page for commit {updater.latest.shortSha} to download {updater.latest.artifact?.name || "the build artifact"}?
+						{/if}
+						{#snippet footer()}
+							<Button variant="pill" size="none" onclick={() => (confirmUpdateModal = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
+							<Button variant="pill-primary" size="none" onclick={runConfirmedUpdate} class="px-5 py-2 border border-white/15 text-xs">
+								{updater.latest.channel === "releases" ? "Download update" : "Open Actions run"}
+							</Button>
+						{/snippet}
+					</Modal>
 				{/if}
 
 				{#if hasStorageMatches}
