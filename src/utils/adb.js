@@ -7,7 +7,6 @@ import { fmtShort, sha256 } from './shared.js';
 
 const exec = promisify(execFile);
 const LINUX = process.platform === 'linux';
-const ROOT = '/sdcard';
 const CACHE = path.join(os.tmpdir(), 'files-adb_cache');
 const LS_RE = /^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s+[+-]\d{4})?)\s+(.+)$/;
 const LS_ALT_RE = /^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$/;
@@ -31,17 +30,10 @@ function cachePath(raw) {
 	return path.join(CACHE, sha256(norm(raw)));
 }
 
-export function parseAdbPath(raw) {
-	if (!isAdbPath(raw)) return null;
-	const parts = norm(raw).slice('/adb'.length).split('/').filter(Boolean);
-	if (!parts.length) return { serial: '', rel: '' };
-	const [serial, ...rest] = parts;
-	return { serial, rel: rest.join('/') };
-}
-
-function remotePath(rel) {
-	const clean = String(rel || '').replace(/^\/+|\/+$/g, '');
-	return clean ? `${ROOT}/${clean}` : ROOT;
+function joinRemote(base, rel) {
+	const b = String(base || '').replace(/\/+$/, '');
+	const r = String(rel || '').replace(/^\/+|\/+$/g, '');
+	return r ? `${b}/${r}` : b;
 }
 
 function mapErr(err) {
@@ -65,6 +57,40 @@ async function shell(serial, cmd, timeout = 10000) {
 	return run(['-s', serial, 'shell', cmd], timeout);
 }
 
+function parseDf(text) {
+	const map = new Map();
+	for (const line of String(text || '').split(/\r?\n/)) {
+		const cols = line.trim().split(/\s+/);
+		if (cols.length < 6 || cols[0] === 'Filesystem') continue;
+		const mount = cols[cols.length - 1].replace(/\/+$/, '');
+		map.set(mount, {
+			total: (Number(cols[1]) || 0) * 1024,
+			used: (Number(cols[2]) || 0) * 1024,
+			free: (Number(cols[3]) || 0) * 1024,
+		});
+	}
+	return map;
+}
+
+function probeStorages(lsText, dfText) {
+	const df = parseDf(dfText);
+	const intSt = df.get('/storage/emulated') || df.get('/storage/emulated/0') || df.get('/sdcard') || { total: 0, used: 0, free: 0 };
+	const out = [{ name: 'Internal storage', remote: '/storage/emulated/0', ...intSt }];
+	const extras = [];
+	for (const raw of String(lsText || '').split(/\r?\n/)) {
+		const entry = raw.trim().replace(/\/+$/, '');
+		if (!entry || entry === 'emulated' || entry === 'self' || entry === 'enc_emulated' || entry.startsWith('.') || entry.includes('/')) continue;
+		extras.push(entry);
+	}
+	const multi = extras.length > 1;
+	for (const vol of extras) {
+		const remote = `/storage/${vol}`;
+		const st = df.get(remote) || { total: 0, used: 0, free: 0 };
+		out.push({ name: multi ? `SD card (${vol})` : 'SD card', remote, ...st });
+	}
+	return out;
+}
+
 async function readDevices(fresh = false) {
 	if (!LINUX) return [];
 	if (!fresh && Date.now() - devCache.at < 4000) return devCache.list;
@@ -85,35 +111,36 @@ async function readDevices(fresh = false) {
 		if (!serial || !state) continue;
 		let model = '';
 		let product = '';
+		let usbPath = '';
 		let transport = '';
 		for (const tok of parts.slice(2)) {
 			if (tok.startsWith('model:')) model = tok.slice(6).replaceAll('_', ' ');
 			else if (tok.startsWith('product:')) product = tok.slice(8);
+			else if (tok.startsWith('usb:')) usbPath = tok.slice(4);
 			else if (tok.startsWith('transport_id:')) transport = tok.slice(13);
 		}
 		let manufacturer = '';
-		let total = 0;
-		let used = 0;
-		let free = 0;
+		let storages = [];
 		const ready = state === 'device';
 		if (ready) {
 			try {
-				const info = await shell(serial, 'df -k /sdcard 2>/dev/null | tail -n 1; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model', 3000);
-				const [df = '', mfg = '', mdl = ''] = info.split('__SEP__');
-				const cols = df.trim().split(/\s+/);
-				if (cols.length >= 4) {
-					total = (Number(cols[1]) || 0) * 1024;
-					used = (Number(cols[2]) || 0) * 1024;
-					free = (Number(cols[3]) || 0) * 1024;
-				}
+				const info = await shell(serial, 'ls -1 /storage 2>/dev/null; echo __SEP__; df -k /storage/emulated/0 /storage/* 2>/dev/null; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model', 3000);
+				const [lsText = '', dfText = '', mfg = '', mdl = ''] = info.split('__SEP__');
 				manufacturer = mfg.trim();
 				if (mdl.trim()) model = mdl.trim();
-			} catch {}
+				storages = probeStorages(lsText, dfText);
+			} catch {
+				storages = [{ name: 'Internal storage', remote: '/sdcard', total: 0, used: 0, free: 0 }];
+			}
 		}
+		const total = storages.reduce((s, x) => s + x.total, 0);
+		const used = storages.reduce((s, x) => s + x.used, 0);
+		const free = storages.reduce((s, x) => s + x.free, 0);
 		const display = model || product || serial;
 		rows.push({
 			id: `adb:${serial}`,
 			serial,
+			usbPath,
 			state,
 			authorized: ready,
 			display,
@@ -131,17 +158,18 @@ async function readDevices(fresh = false) {
 			size: fmtShort(total),
 			used: fmtShort(used),
 			free: fmtShort(free),
-			storages: ready ? [{
-				name: 'Internal storage',
-				path: `/adb/${serial}`,
-				sizeBytes: total,
-				usedBytes: used,
-				freeBytes: free,
-				size: fmtShort(total),
-				used: fmtShort(used),
-				free: fmtShort(free),
-				usePercent: total > 0 ? `${Math.round((used / total) * 100)}%` : null,
-			}] : [],
+			storages: storages.map((s) => ({
+				name: s.name,
+				remote: s.remote,
+				path: `/adb/${serial}/${s.name}`,
+				sizeBytes: s.total,
+				usedBytes: s.used,
+				freeBytes: s.free,
+				size: fmtShort(s.total),
+				used: fmtShort(s.used),
+				free: fmtShort(s.free),
+				usePercent: s.total > 0 ? `${Math.round((s.used / s.total) * 100)}%` : null,
+			})),
 		});
 	}
 	devCache = { at: Date.now(), list: rows };
@@ -152,12 +180,20 @@ export async function listAdbDevices() {
 	return readDevices(true);
 }
 
-async function ensureReady(serial) {
+async function resolveAdb(raw) {
+	if (!isAdbPath(raw)) throw new Error('Invalid ADB path');
+	const parts = norm(raw).slice('/adb'.length).split('/').filter(Boolean);
+	if (!parts.length) return { dev: null, storage: null, rel: '' };
+	const [serial, storName = '', ...rest] = parts;
 	const list = await readDevices(false);
 	const dev = list.find((d) => d.serial === serial);
-	if (!dev || dev.state === 'device') return;
+	if (!dev) throw Object.assign(new Error(`ENOENT: ADB device not found: ${serial}`), { code: 'ENOENT' });
 	if (dev.state === 'unauthorized') throw new Error('ADB device is unauthorized — unlock your device and allow USB debugging');
-	throw new Error(`ADB device is ${dev.state} (${dev.serial})`);
+	if (dev.state !== 'device') throw new Error(`ADB device is ${dev.state} (${dev.serial})`);
+	if (!storName) return { dev, storage: null, rel: '' };
+	const storage = dev.storages.find((s) => s.name === storName);
+	if (!storage) throw Object.assign(new Error(`ENOENT: ADB storage not found: ${storName}`), { code: 'ENOENT' });
+	return { dev, storage, rel: rest.join('/') };
 }
 
 function parseTime(raw) {
@@ -168,9 +204,8 @@ function parseTime(raw) {
 }
 
 export async function listAdbDir(raw) {
-	const parsed = parseAdbPath(raw);
-	if (!parsed) throw new Error('Invalid ADB path');
-	if (!parsed.serial) {
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev) {
 		const devs = await listAdbDevices();
 		return devs.map((d) => ({
 			name: d.display,
@@ -181,9 +216,18 @@ export async function listAdbDir(raw) {
 			permissions: null, uid: null, gid: null, inode: null,
 		}));
 	}
-	await ensureReady(parsed.serial);
-	const out = await shell(parsed.serial, `ls -la ${quote(remotePath(parsed.rel))}`);
-	const base = parsed.rel ? `/adb/${parsed.serial}/${parsed.rel}` : `/adb/${parsed.serial}`;
+	if (!storage) {
+		return dev.storages.map((s) => ({
+			name: s.name,
+			path: s.path,
+			isDirectory: true, isFile: false, isSymbolicLink: false,
+			size: 0, extension: '', isHidden: false,
+			createdAt: null, modifiedAt: null, accessedAt: null,
+			permissions: null, uid: null, gid: null, inode: null,
+		}));
+	}
+	const out = await shell(dev.serial, `ls -la ${quote(joinRemote(storage.remote, rel))}/`);
+	const base = rel ? `${storage.path}/${rel}` : storage.path;
 	const items = [];
 	for (const line of out.split(/\r?\n/)) {
 		if (!line || line.startsWith('total ')) continue;
@@ -192,7 +236,7 @@ export async function listAdbDir(raw) {
 		const [, mode, size, timeStr, rawName] = m;
 		const isSym = mode.startsWith('l');
 		const name = isSym ? rawName.split(' -> ')[0] : rawName;
-		if (!name || name === '.' || name === '..') continue;
+		if (!name || name === '.' || name === '..' || name.includes('/')) continue;
 		const isDir = mode.startsWith('d');
 		const modified = parseTime(timeStr);
 		items.push({
@@ -217,12 +261,15 @@ export async function listAdbDir(raw) {
 }
 
 export async function statAdb(raw) {
-	const parsed = parseAdbPath(raw);
-	if (!parsed) return null;
-	if (!parsed.serial || !parsed.rel) return { isDirectory: true, isFile: false, size: 0 };
-	await ensureReady(parsed.serial);
+	let dev, storage, rel;
 	try {
-		const out = await shell(parsed.serial, `stat -c '%F|%s' ${quote(remotePath(parsed.rel))} 2>/dev/null`);
+		({ dev, storage, rel } = await resolveAdb(raw));
+	} catch {
+		return null;
+	}
+	if (!dev || !storage || !rel) return { isDirectory: true, isFile: false, size: 0 };
+	try {
+		const out = await shell(dev.serial, `stat -L -c '%F|%s' ${quote(joinRemote(storage.remote, rel))} 2>/dev/null`);
 		const line = out.split(/\r?\n/)[0]?.trim() || '';
 		if (!line.includes('|')) return null;
 		const [kind, sz] = line.split('|');
@@ -273,9 +320,8 @@ function runTransfer(args, { onProgress, signal, pollPath = null, total = 0 } = 
 }
 
 export async function fetchAdbFile(raw, opts = {}) {
-	const parsed = parseAdbPath(raw);
-	if (!parsed?.serial || !parsed.rel) throw new Error('Cannot read an ADB root as a file');
-	await ensureReady(parsed.serial);
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev || !storage || !rel) throw new Error('Cannot read an ADB storage root as a file');
 	const st = await statAdb(raw);
 	if (!st) throw Object.assign(new Error(`ADB file not found: ${raw}`), { code: 'ENOENT' });
 	if (!st.isFile) throw new Error('Item is not a file');
@@ -288,7 +334,7 @@ export async function fetchAdbFile(raw, opts = {}) {
 	const dest = cachePath(raw);
 	const part = `${dest}.${process.pid}.${Date.now()}.part`;
 	try {
-		await runTransfer(['-s', parsed.serial, 'pull', remotePath(parsed.rel), part], { ...opts, pollPath: part, total: st.size });
+		await runTransfer(['-s', dev.serial, 'pull', joinRemote(storage.remote, rel), part], { ...opts, pollPath: part, total: st.size });
 		await fs.rename(part, dest);
 		opts.onProgress?.(st.size, st.size);
 		return dest;
@@ -299,41 +345,36 @@ export async function fetchAdbFile(raw, opts = {}) {
 }
 
 export async function sendAdbFile(local, dst, opts = {}) {
-	const parsed = parseAdbPath(dst);
-	if (!parsed?.serial || !parsed.rel) throw new Error('Invalid ADB destination');
-	await ensureReady(parsed.serial);
+	const { dev, storage, rel } = await resolveAdb(dst);
+	if (!dev || !storage || !rel) throw new Error('Invalid ADB destination');
 	const st = await fs.stat(local);
-	await runTransfer(['-s', parsed.serial, 'push', local, remotePath(parsed.rel)], { ...opts, total: st.size });
+	await runTransfer(['-s', dev.serial, 'push', local, joinRemote(storage.remote, rel)], { ...opts, total: st.size });
 	opts.onProgress?.(st.size, st.size);
 }
 
 export async function mkdirAdb(parent, name) {
-	const parsed = parseAdbPath(parent);
-	if (!parsed?.serial) throw new Error('Invalid ADB folder');
-	await ensureReady(parsed.serial);
-	await shell(parsed.serial, `mkdir -p ${quote(`${remotePath(parsed.rel)}/${name}`)}`);
+	const { dev, storage, rel } = await resolveAdb(parent);
+	if (!dev || !storage) throw new Error('Cannot create folder at ADB device root');
+	await shell(dev.serial, `mkdir -p ${quote(`${joinRemote(storage.remote, rel)}/${name}`)}`);
 }
 
 export async function newFileAdb(parent, name) {
-	const parsed = parseAdbPath(parent);
-	if (!parsed?.serial) throw new Error('Invalid ADB folder');
-	await ensureReady(parsed.serial);
-	await shell(parsed.serial, `touch ${quote(`${remotePath(parsed.rel)}/${name}`)}`);
+	const { dev, storage, rel } = await resolveAdb(parent);
+	if (!dev || !storage) throw new Error('Cannot create file at ADB device root');
+	await shell(dev.serial, `touch ${quote(`${joinRemote(storage.remote, rel)}/${name}`)}`);
 }
 
 export async function renameAdb(raw, name) {
-	const parsed = parseAdbPath(raw);
-	if (!parsed?.serial || !parsed.rel) throw new Error('Invalid ADB item');
-	await ensureReady(parsed.serial);
-	const parentRel = parsed.rel.includes('/') ? parsed.rel.slice(0, parsed.rel.lastIndexOf('/')) : '';
-	await shell(parsed.serial, `mv ${quote(remotePath(parsed.rel))} ${quote(`${remotePath(parentRel)}/${name}`)}`);
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev || !storage || !rel) throw new Error('Invalid ADB item');
+	const parentRel = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+	await shell(dev.serial, `mv ${quote(joinRemote(storage.remote, rel))} ${quote(`${joinRemote(storage.remote, parentRel)}/${name}`)}`);
 }
 
 export async function deleteAdb(raw) {
-	const parsed = parseAdbPath(raw);
-	if (!parsed?.serial || !parsed.rel) throw new Error('Cannot delete ADB root');
-	await ensureReady(parsed.serial);
-	await shell(parsed.serial, `rm -rf ${quote(remotePath(parsed.rel))}`);
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev || !storage || !rel) throw new Error('Cannot delete ADB storage root');
+	await shell(dev.serial, `rm -rf ${quote(joinRemote(storage.remote, rel))}`);
 }
 
 export async function uniqueAdbName(dir, name, isDir = false) {

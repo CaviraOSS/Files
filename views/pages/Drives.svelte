@@ -574,13 +574,27 @@
 											<div><span class="text-zinc-500 block">Serial</span><span class="text-zinc-300 break-all">{dev.serial || "—"}</span></div>
 											<div><span class="text-zinc-500 block">State</span><span class="text-zinc-300 capitalize">{dev.state}</span></div>
 											<div><span class="text-zinc-500 block">Transport ID</span><span class="text-zinc-300">{dev.transportId || "—"}</span></div>
-											{#if dev.authorized && dev.sizeBytes > 0}
-												<div class="col-span-2 sm:col-span-4 flex items-center justify-between gap-3 pt-1">
-													<span class="text-zinc-300">Internal storage (/sdcard)</span>
-													<div class="flex items-center gap-2 shrink-0">
-														<div class="w-24 h-1.5 rounded-full bg-white/5 overflow-hidden"><div class="h-full rounded-full bg-white/40" style:width={`${pct}%`}></div></div>
-														<span class="text-zinc-400 tabular-nums">{dev.used} / {dev.size}</span>
-													</div>
+											{#if dev.storages?.length}
+												<div class="col-span-2 sm:col-span-4 flex flex-col gap-1.5 pt-1">
+													<span class="text-zinc-500">Storages</span>
+													{#each dev.storages as storage (storage.name)}
+														{@const sPct = storage.sizeBytes > 0 ? Math.min(100, (storage.usedBytes / storage.sizeBytes) * 100) : 0}
+														<div class="flex items-center justify-between gap-3">
+															<span class="text-zinc-300 truncate">{storage.name}</span>
+															<div class="flex items-center gap-2 shrink-0">
+																{#if storage.sizeBytes > 0}
+																	<div class="w-24 h-1.5 rounded-full bg-white/5 overflow-hidden"><div class="h-full rounded-full bg-white/40" style:width={`${sPct}%`}></div></div>
+																	<span class="text-zinc-400 tabular-nums">{storage.used} / {storage.size}</span>
+																{/if}
+																{#if storage.path}
+																	<Button variant="default" size="xs" onclick={() => onOpenPath(storage.path)} class="shrink-0 flex items-center gap-1.5">
+																		<span>Open</span>
+																		{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45")}
+																	</Button>
+																{/if}
+															</div>
+														</div>
+													{/each}
 												</div>
 											{/if}
 										</div>

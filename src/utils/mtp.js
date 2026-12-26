@@ -110,6 +110,7 @@ async function listKmtpDevices() {
 				canUnmount: false,
 				backend: 'kmtpd',
 				deviceNode: udi ? path.basename(udi) : null,
+				usbPath: udi ? path.basename(udi) : null,
 				vendor: null,
 				model: friendly?.trim() || null,
 				serial: null,

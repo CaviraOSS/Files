@@ -51,15 +51,17 @@
 		const usedAdb = new Set();
 		const rows = [];
 		for (const mtp of mtps) {
+			const mUsb = String(mtp.usbPath || "").trim().toLowerCase();
 			const mSerial = normKey(mtp.serial);
-			const mModel = normKey(mtp.model);
+			const mNames = [mtp.model, mtp.display, mtp.name].map(normKey).filter((s) => s.length >= 3);
 			const adb = adbs.find((a) => {
 				if (usedAdb.has(a.id)) return false;
+				const aUsb = String(a.usbPath || "").trim().toLowerCase();
+				if (mUsb && aUsb && mUsb === aUsb) return true;
 				const aSerial = normKey(a.serial);
-				const aModel = normKey(a.model);
 				if (mSerial && aSerial && mSerial === aSerial) return true;
-				if (mModel && aModel && mModel.length >= 3 && (mModel === aModel || mModel.includes(aModel) || aModel.includes(mModel))) return true;
-				return false;
+				const aNames = [a.model, a.display, a.name].map(normKey).filter((s) => s.length >= 3);
+				return mNames.some((mn) => aNames.some((an) => mn === an || mn.includes(an) || an.includes(mn)));
 			}) || null;
 			if (adb) usedAdb.add(adb.id);
 			const useAdb = Boolean(adb?.authorized && adb.path && (preferAdb || !mtp.path));
@@ -549,7 +551,7 @@
 					}}
 					class="px-2.5 py-1.5">
 					<span class="shrink-0 text-zinc-400">{@html icons.get("android", "size-3.5")}</span>
-					<span class="truncate">{adbDev.authorized ? "Open with ADB" : `ADB (${adbDev.state})`}</span>
+					<span class="truncate">{adbDev.authorized ? "Open via ADB" : `ADB (${adbDev.state})`}</span>
 				</Button>
 			{/if}
 			{#if mtpDev}
@@ -565,7 +567,7 @@
 					}}
 					class="px-2.5 py-1.5">
 					<span class="shrink-0 text-zinc-400">{@html icons.get("sdcard", "size-3.5")}</span>
-					<span class="truncate">Open with MTP</span>
+					<span class="truncate">Open via MTP</span>
 				</Button>
 			{/if}
 			<div class="my-1 border-t border-white/10"></div>

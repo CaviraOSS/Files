@@ -163,6 +163,7 @@ struct KmtpDevice {
     friendly: String,
     model: String,
     manufacturer: String,
+    usb_path: String,
     storages: Vec<KmtpStorage>,
 }
 
@@ -203,6 +204,11 @@ fn list_kmtp_fresh() -> Vec<KmtpDevice> {
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
+        let udi = bus_prop(obj, KMTP_DEVICE_IFACE, "udi")
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let usb_path = udi.rsplit('/').next().unwrap_or("").to_string();
         let mut storages = Vec::new();
         if let Ok(sdata) = bus_call(obj, KMTP_DEVICE_IFACE, "listStorages", &[]) {
             if let Some(sarr) = sdata.get(0).and_then(|v| v.as_array()) {
@@ -236,6 +242,7 @@ fn list_kmtp_fresh() -> Vec<KmtpDevice> {
             friendly,
             model,
             manufacturer,
+            usb_path,
             storages,
         });
     }
@@ -304,6 +311,7 @@ pub fn list_mtp_devices() -> Vec<Value> {
                 "name": display,
                 "model": d.model,
                 "manufacturer": d.manufacturer,
+                "usbPath": d.usb_path,
                 "backend": "kmtpd",
                 "isMounted": true,
                 "canMount": false,

@@ -2,15 +2,13 @@ use crate::state::{OpGate, fmt_short, sha256_hex};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock, atomic::Ordering},
     time::{Duration, Instant},
 };
-
-const ROOT: &str = "/sdcard";
 
 pub fn is_adb_path(val: &str) -> bool {
     val == "/adb" || val.starts_with("/adb/")
@@ -39,34 +37,16 @@ fn sh_quote(val: &str) -> String {
 }
 
 fn norm_rel(raw: &str) -> String {
-    let clean = raw.trim_matches('/');
-    if clean.is_empty() {
-        String::new()
-    } else {
-        clean.to_string()
-    }
+    raw.trim_matches('/').to_string()
 }
 
-pub fn parse_adb_path(raw: &str) -> Option<(String, String)> {
-    if !is_adb_path(raw) {
-        return None;
-    }
-    let rest = raw.trim_start_matches("/adb").trim_matches('/');
-    if rest.is_empty() {
-        return Some((String::new(), String::new()));
-    }
-    let mut parts = rest.splitn(2, '/');
-    let serial = parts.next().unwrap_or("").to_string();
-    let rel = norm_rel(parts.next().unwrap_or(""));
-    Some((serial, rel))
-}
-
-fn remote_path(rel: &str) -> String {
+fn join_remote(base: &str, rel: &str) -> String {
+    let b = base.trim_end_matches('/');
     let r = norm_rel(rel);
     if r.is_empty() {
-        ROOT.to_string()
+        b.to_string()
     } else {
-        format!("{ROOT}/{r}")
+        format!("{b}/{r}")
     }
 }
 
@@ -97,21 +77,95 @@ fn adb_shell(serial: &str, cmd: &str) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug)]
+struct AdbStorage {
+    name: String,
+    remote: String,
+    total: u64,
+    used: u64,
+    free: u64,
+}
+
+#[derive(Clone, Debug)]
 struct AdbDev {
     serial: String,
     state: String,
     model: String,
     product: String,
     manufacturer: String,
+    usb_path: String,
     transport: String,
-    total: u64,
-    used: u64,
-    free: u64,
+    storages: Vec<AdbStorage>,
 }
 
 fn dev_cache() -> &'static Mutex<Option<(Instant, Vec<AdbDev>)>> {
     static CACHE: OnceLock<Mutex<Option<(Instant, Vec<AdbDev>)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn parse_df_map(df_text: &str) -> HashMap<String, (u64, u64, u64)> {
+    let mut map = HashMap::new();
+    for line in df_text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 || cols[0] == "Filesystem" {
+            continue;
+        }
+        let total = cols[1].parse::<u64>().unwrap_or(0).saturating_mul(1024);
+        let used = cols[2].parse::<u64>().unwrap_or(0).saturating_mul(1024);
+        let free = cols[3].parse::<u64>().unwrap_or(0).saturating_mul(1024);
+        let mount = cols[cols.len() - 1].trim_end_matches('/').to_string();
+        map.insert(mount, (total, used, free));
+    }
+    map
+}
+
+fn probe_storages(serial: &str, ls_text: &str, df_text: &str) -> Vec<AdbStorage> {
+    let df_map = parse_df_map(df_text);
+    let internal_stats = df_map
+        .get("/storage/emulated")
+        .or_else(|| df_map.get("/storage/emulated/0"))
+        .or_else(|| df_map.get("/sdcard"))
+        .copied()
+        .unwrap_or((0, 0, 0));
+    let mut out = vec![AdbStorage {
+        name: "Internal storage".to_string(),
+        remote: "/storage/emulated/0".to_string(),
+        total: internal_stats.0,
+        used: internal_stats.1,
+        free: internal_stats.2,
+    }];
+    let mut extras = Vec::new();
+    for line in ls_text.lines() {
+        let entry = line.trim().trim_end_matches('/');
+        if entry.is_empty()
+            || entry == "emulated"
+            || entry == "self"
+            || entry == "enc_emulated"
+            || entry.starts_with('.')
+            || entry.contains('/')
+        {
+            continue;
+        }
+        extras.push(entry.to_string());
+    }
+    let multi = extras.len() > 1;
+    for vol in extras {
+        let remote = format!("/storage/{vol}");
+        let stats = df_map.get(&remote).copied().unwrap_or((0, 0, 0));
+        let name = if multi {
+            format!("SD card ({vol})")
+        } else {
+            "SD card".to_string()
+        };
+        out.push(AdbStorage {
+            name,
+            remote,
+            total: stats.0,
+            used: stats.1,
+            free: stats.2,
+        });
+    }
+    let _ = serial;
+    out
 }
 
 fn list_raw() -> Vec<AdbDev> {
@@ -132,41 +186,43 @@ fn list_raw() -> Vec<AdbDev> {
         let Some(state) = parts.next() else { continue };
         let mut model = String::new();
         let mut product = String::new();
+        let mut usb_path = String::new();
         let mut transport = String::new();
         for tok in parts {
             if let Some(v) = tok.strip_prefix("model:") {
                 model = v.replace('_', " ");
             } else if let Some(v) = tok.strip_prefix("product:") {
                 product = v.to_string();
+            } else if let Some(v) = tok.strip_prefix("usb:") {
+                usb_path = v.to_string();
             } else if let Some(v) = tok.strip_prefix("transport_id:") {
                 transport = v.to_string();
             }
         }
         let mut manufacturer = String::new();
-        let (mut total, mut used, mut free) = (0_u64, 0_u64, 0_u64);
+        let mut storages = Vec::new();
         if state == "device" {
             if let Ok(info) = adb_shell(
                 serial,
-                "df -k /sdcard 2>/dev/null | tail -n 1; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model",
+                "ls -1 /storage 2>/dev/null; echo __SEP__; df -k /storage/emulated/0 /storage/* 2>/dev/null; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model",
             ) {
                 let mut segs = info.split("__SEP__");
-                if let Some(df) = segs.next() {
-                    let cols: Vec<&str> = df.split_whitespace().collect();
-                    if cols.len() >= 4 {
-                        total = cols[1].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-                        used = cols[2].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-                        free = cols[3].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-                    }
+                let ls_text = segs.next().unwrap_or("");
+                let df_text = segs.next().unwrap_or("");
+                manufacturer = segs.next().unwrap_or("").trim().to_string();
+                let prop_model = segs.next().unwrap_or("").trim();
+                if !prop_model.is_empty() {
+                    model = prop_model.to_string();
                 }
-                if let Some(m) = segs.next() {
-                    manufacturer = m.trim().to_string();
-                }
-                if let Some(m) = segs.next() {
-                    let trimmed = m.trim();
-                    if !trimmed.is_empty() {
-                        model = trimmed.to_string();
-                    }
-                }
+                storages = probe_storages(serial, ls_text, df_text);
+            } else {
+                storages.push(AdbStorage {
+                    name: "Internal storage".to_string(),
+                    remote: "/sdcard".to_string(),
+                    total: 0,
+                    used: 0,
+                    free: 0,
+                });
             }
         }
         devs.push(AdbDev {
@@ -175,10 +231,9 @@ fn list_raw() -> Vec<AdbDev> {
             model,
             product,
             manufacturer,
+            usb_path,
             transport,
-            total,
-            used,
-            free,
+            storages,
         });
     }
     devs
@@ -213,29 +268,35 @@ pub fn list_adb_devices() -> Vec<Value> {
             } else {
                 d.serial.clone()
             };
-            let pct = if d.total > 0 {
-                Some(format!("{}%", ((d.used as f64 / d.total as f64) * 100.0).round() as u64))
-            } else {
-                None
-            };
-            let storages = if ready {
-                vec![json!({
-                    "name": "Internal storage",
-                    "path": format!("/adb/{}", d.serial),
-                    "sizeBytes": d.total,
-                    "usedBytes": d.used,
-                    "freeBytes": d.free,
-                    "size": fmt_short(Some(d.total)),
-                    "used": fmt_short(Some(d.used)),
-                    "free": fmt_short(Some(d.free)),
-                    "usePercent": pct,
-                })]
-            } else {
-                Vec::new()
-            };
+            let total: u64 = d.storages.iter().map(|s| s.total).sum();
+            let used: u64 = d.storages.iter().map(|s| s.used).sum();
+            let free: u64 = d.storages.iter().map(|s| s.free).sum();
+            let storages: Vec<Value> = d
+                .storages
+                .iter()
+                .map(|s| {
+                    let pct = if s.total > 0 {
+                        Some(format!("{}%", ((s.used as f64 / s.total as f64) * 100.0).round() as u64))
+                    } else {
+                        None
+                    };
+                    json!({
+                        "name": s.name,
+                        "path": format!("/adb/{}/{}", d.serial, s.name),
+                        "sizeBytes": s.total,
+                        "usedBytes": s.used,
+                        "freeBytes": s.free,
+                        "size": fmt_short(Some(s.total)),
+                        "used": fmt_short(Some(s.used)),
+                        "free": fmt_short(Some(s.free)),
+                        "usePercent": pct,
+                    })
+                })
+                .collect();
             json!({
                 "id": format!("adb:{}", d.serial),
                 "serial": d.serial,
+                "usbPath": d.usb_path,
                 "state": d.state,
                 "authorized": ready,
                 "display": display,
@@ -247,30 +308,51 @@ pub fn list_adb_devices() -> Vec<Value> {
                 "backend": "adb",
                 "isMounted": ready,
                 "path": if ready { Some(format!("/adb/{}", d.serial)) } else { None },
-                "sizeBytes": d.total,
-                "usedBytes": d.used,
-                "freeBytes": d.free,
-                "size": fmt_short(Some(d.total)),
-                "used": fmt_short(Some(d.used)),
-                "free": fmt_short(Some(d.free)),
+                "sizeBytes": total,
+                "usedBytes": used,
+                "freeBytes": free,
+                "size": fmt_short(Some(total)),
+                "used": fmt_short(Some(used)),
+                "free": fmt_short(Some(free)),
                 "storages": storages,
             })
         })
         .collect()
 }
 
-fn ensure_ready(serial: &str) -> Result<(), String> {
+fn resolve_adb(raw: &str) -> Result<(Option<AdbDev>, Option<AdbStorage>, String), String> {
+    if !is_adb_path(raw) {
+        return Err("Invalid ADB path".to_string());
+    }
+    let rest = raw.trim_start_matches("/adb").trim_matches('/');
+    if rest.is_empty() {
+        return Ok((None, None, String::new()));
+    }
+    let mut parts = rest.splitn(3, '/');
+    let serial = parts.next().unwrap_or("");
+    let stor_name = parts.next().unwrap_or("");
+    let rel = norm_rel(parts.next().unwrap_or(""));
     let devs = list_cached(false);
-    if let Some(d) = devs.into_iter().find(|x| x.serial == serial) {
-        if d.state == "device" {
-            return Ok(());
-        }
-        if d.state == "unauthorized" {
+    let dev = devs
+        .into_iter()
+        .find(|d| d.serial == serial)
+        .ok_or_else(|| format!("ENOENT: ADB device not found: {serial}"))?;
+    if dev.state != "device" {
+        if dev.state == "unauthorized" {
             return Err("ADB device is unauthorized — unlock your device and allow USB debugging".to_string());
         }
-        return Err(format!("ADB device is {} ({})", d.state, d.serial));
+        return Err(format!("ADB device is {} ({})", dev.state, dev.serial));
     }
-    Ok(())
+    if stor_name.is_empty() {
+        return Ok((Some(dev), None, String::new()));
+    }
+    let stor = dev
+        .storages
+        .iter()
+        .find(|s| s.name == stor_name)
+        .cloned()
+        .ok_or_else(|| format!("ENOENT: ADB storage not found: {stor_name}"))?;
+    Ok((Some(dev), Some(stor), rel))
 }
 
 fn ls_re() -> &'static Regex {
@@ -302,8 +384,8 @@ fn parse_ls_time(raw: &str) -> Option<String> {
 }
 
 pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
-    let (serial, rel) = parse_adb_path(raw).ok_or_else(|| "Invalid ADB path".to_string())?;
-    if serial.is_empty() {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let Some(dev) = dev_opt else {
         return Ok(list_adb_devices()
             .into_iter()
             .map(|d| {
@@ -319,14 +401,29 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
                 })
             })
             .collect());
-    }
-    ensure_ready(&serial)?;
-    let rem = remote_path(&rel);
-    let out = adb_shell(&serial, &format!("ls -la {}", sh_quote(&rem)))?;
+    };
+    let Some(stor) = stor_opt else {
+        return Ok(dev
+            .storages
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "path": format!("/adb/{}/{}", dev.serial, s.name),
+                    "isDirectory": true, "isFile": false, "isSymbolicLink": false,
+                    "size": 0, "extension": "", "isHidden": false,
+                    "createdAt": null, "modifiedAt": null, "accessedAt": null,
+                    "permissions": null, "uid": null, "gid": null, "inode": null,
+                })
+            })
+            .collect());
+    };
+    let rem = join_remote(&stor.remote, &rel);
+    let out = adb_shell(&dev.serial, &format!("ls -la {}/", sh_quote(&rem)))?;
     let base = if rel.is_empty() {
-        format!("/adb/{serial}")
+        format!("/adb/{}/{}", dev.serial, stor.name)
     } else {
-        format!("/adb/{serial}/{rel}")
+        format!("/adb/{}/{}/{}", dev.serial, stor.name, rel)
     };
     let mut items = Vec::new();
     for line in out.lines() {
@@ -357,7 +454,7 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
         } else {
             raw_name
         };
-        if name.is_empty() || name == "." || name == ".." {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             continue;
         }
         let is_dir = mode.starts_with('d');
@@ -400,14 +497,21 @@ pub struct AdbStat {
 }
 
 pub fn stat_adb(raw: &str) -> Result<Option<AdbStat>, String> {
-    let (serial, rel) = parse_adb_path(raw).ok_or_else(|| "Invalid ADB path".to_string())?;
-    if serial.is_empty() || rel.is_empty() {
+    let Ok((dev_opt, stor_opt, rel)) = resolve_adb(raw) else {
+        return Ok(None);
+    };
+    let Some(dev) = dev_opt else {
+        return Ok(Some(AdbStat { is_dir: true, is_file: false, size: 0 }));
+    };
+    let Some(stor) = stor_opt else {
+        return Ok(Some(AdbStat { is_dir: true, is_file: false, size: 0 }));
+    };
+    if rel.is_empty() {
         return Ok(Some(AdbStat { is_dir: true, is_file: false, size: 0 }));
     }
-    ensure_ready(&serial)?;
-    let rem = remote_path(&rel);
-    let cmd = format!("stat -c '%F|%s' {} 2>/dev/null", sh_quote(&rem));
-    let Ok(out) = adb_shell(&serial, &cmd) else {
+    let rem = join_remote(&stor.remote, &rel);
+    let cmd = format!("stat -L -c '%F|%s' {} 2>/dev/null", sh_quote(&rem));
+    let Ok(out) = adb_shell(&dev.serial, &cmd) else {
         return Ok(None);
     };
     let line = out.lines().next().unwrap_or("").trim();
@@ -436,11 +540,13 @@ pub fn fetch_adb_file<F>(raw: &str, gate: Option<&OpGate>, mut on_progress: F) -
 where
     F: FnMut(u64, u64),
 {
-    let (serial, rel) = parse_adb_path(raw).ok_or_else(|| "Invalid ADB path".to_string())?;
-    if serial.is_empty() || rel.is_empty() {
-        return Err("Cannot read an ADB root as a file".to_string());
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Cannot read an ADB storage root as a file".to_string());
+    };
+    if rel.is_empty() {
+        return Err("Cannot read an ADB storage root as a file".to_string());
     }
-    ensure_ready(&serial)?;
     let st = stat_adb(raw)?.ok_or_else(|| format!("ENOENT: {raw}"))?;
     if !st.is_file {
         return Err("Item is not a file".to_string());
@@ -452,9 +558,9 @@ where
     fs::create_dir_all(adb_cache_dir()).map_err(|e| e.to_string())?;
     let out_path = cache_file(raw);
     let part = out_path.with_extension(format!("{}.part", crate::state::now_ms()));
-    let rem = remote_path(&rel);
+    let rem = join_remote(&stor.remote, &rel);
     let mut child = Command::new("adb")
-        .args(["-s", &serial, "pull", &rem, &part.to_string_lossy()])
+        .args(["-s", &dev.serial, "pull", &rem, &part.to_string_lossy()])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -492,15 +598,17 @@ pub fn send_adb_file<F>(local: &Path, dst: &str, gate: Option<&OpGate>, mut on_p
 where
     F: FnMut(u64, u64),
 {
-    let (serial, rel) = parse_adb_path(dst).ok_or_else(|| "Invalid ADB destination".to_string())?;
-    if serial.is_empty() || rel.is_empty() {
+    let (dev_opt, stor_opt, rel) = resolve_adb(dst)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Invalid ADB destination".to_string());
+    };
+    if rel.is_empty() {
         return Err("Invalid ADB destination".to_string());
     }
-    ensure_ready(&serial)?;
     let total = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
-    let rem = remote_path(&rel);
+    let rem = join_remote(&stor.remote, &rel);
     let mut child = Command::new("adb")
-        .args(["-s", &serial, "push", &local.to_string_lossy(), &rem])
+        .args(["-s", &dev.serial, "push", &local.to_string_lossy(), &rem])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -529,51 +637,53 @@ where
 }
 
 pub fn mkdir_adb(parent: &str, name: &str) -> Result<(), String> {
-    let (serial, rel) = parse_adb_path(parent).ok_or_else(|| "Invalid ADB folder".to_string())?;
-    if serial.is_empty() {
-        return Err("Invalid ADB folder".to_string());
-    }
-    ensure_ready(&serial)?;
-    let rem = format!("{}/{}", remote_path(&rel), name);
-    adb_shell(&serial, &format!("mkdir -p {}", sh_quote(&rem)))?;
+    let (dev_opt, stor_opt, rel) = resolve_adb(parent)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Cannot create folder at ADB device root".to_string());
+    };
+    let rem = format!("{}/{}", join_remote(&stor.remote, &rel), name);
+    adb_shell(&dev.serial, &format!("mkdir -p {}", sh_quote(&rem)))?;
     Ok(())
 }
 
 pub fn new_file_adb(parent: &str, name: &str) -> Result<(), String> {
-    let (serial, rel) = parse_adb_path(parent).ok_or_else(|| "Invalid ADB folder".to_string())?;
-    if serial.is_empty() {
-        return Err("Invalid ADB folder".to_string());
-    }
-    ensure_ready(&serial)?;
-    let rem = format!("{}/{}", remote_path(&rel), name);
-    adb_shell(&serial, &format!("touch {}", sh_quote(&rem)))?;
+    let (dev_opt, stor_opt, rel) = resolve_adb(parent)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Cannot create file at ADB device root".to_string());
+    };
+    let rem = format!("{}/{}", join_remote(&stor.remote, &rel), name);
+    adb_shell(&dev.serial, &format!("touch {}", sh_quote(&rem)))?;
     Ok(())
 }
 
 pub fn rename_adb(raw: &str, new_name: &str) -> Result<(), String> {
-    let (serial, rel) = parse_adb_path(raw).ok_or_else(|| "Invalid ADB item".to_string())?;
-    if serial.is_empty() || rel.is_empty() {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
         return Err("Invalid ADB item".to_string());
+    };
+    if rel.is_empty() {
+        return Err("Cannot rename ADB storage root".to_string());
     }
-    ensure_ready(&serial)?;
-    let old_rem = remote_path(&rel);
+    let old_rem = join_remote(&stor.remote, &rel);
     let parent_rel = match rel.rsplit_once('/') {
         Some((p, _)) => p,
         None => "",
     };
-    let new_rem = format!("{}/{}", remote_path(parent_rel), new_name);
-    adb_shell(&serial, &format!("mv {} {}", sh_quote(&old_rem), sh_quote(&new_rem)))?;
+    let new_rem = format!("{}/{}", join_remote(&stor.remote, parent_rel), new_name);
+    adb_shell(&dev.serial, &format!("mv {} {}", sh_quote(&old_rem), sh_quote(&new_rem)))?;
     Ok(())
 }
 
 pub fn delete_adb(raw: &str) -> Result<(), String> {
-    let (serial, rel) = parse_adb_path(raw).ok_or_else(|| "Invalid ADB item".to_string())?;
-    if serial.is_empty() || rel.is_empty() {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
         return Err("Cannot delete ADB root".to_string());
+    };
+    if rel.is_empty() {
+        return Err("Cannot delete ADB storage root".to_string());
     }
-    ensure_ready(&serial)?;
-    let rem = remote_path(&rel);
-    adb_shell(&serial, &format!("rm -rf {}", sh_quote(&rem)))?;
+    let rem = join_remote(&stor.remote, &rel);
+    adb_shell(&dev.serial, &format!("rm -rf {}", sh_quote(&rem)))?;
     Ok(())
 }
 
