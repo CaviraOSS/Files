@@ -4,7 +4,7 @@
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 
 	let {
@@ -28,6 +28,7 @@
 		explorerEl = $bindable(null),
 		onItemClick = () => {},
 		onItemDoubleClick = () => {},
+		onItemMiddleClick = () => {},
 		onContextMenu = () => {},
 		onToggleSort = () => {},
 		onFileDrop = () => {},
@@ -37,7 +38,6 @@
 	} = $props();
 
 	const VIDEO_THUMBNAIL_POSITIONS = [0.12, 0.32, 0.52, 0.72, 0.9];
-	const INTERNAL_DRAG_TYPE = "application/x-files-items";
 
 	let gridEl = $state(null);
 	let marquee = $state(null);
@@ -602,10 +602,13 @@
 		isDraggingOver = false;
 		stopAutoScroll();
 		if (isInternalDrag(e)) {
-			let paths = [];
-			try { paths = JSON.parse(e.dataTransfer.getData(INTERNAL_DRAG_TYPE)); } catch {}
+			const paths = extractDropPaths(e);
 			if (paths.length) onDropMenu({targetType:"drop", paths, destPath:directory, x:e.clientX, y:e.clientY});
-		} else onFileDrop(e.dataTransfer?.files);
+		} else {
+			const paths = extractDropPaths(e);
+			if (paths.length) onDropItems({ action: getDropAction(e) || "copy", paths, destPath: directory });
+			else if (e.dataTransfer?.files?.length) onFileDrop(e.dataTransfer.files);
+		}
 	}}
 	class="relative grow min-h-0 bg-zinc-950/50 rounded-sm overflow-auto flex flex-col gap-4 p-4 pr-1 min-w-0 outline-none">
 	{#if isLoading}
@@ -640,6 +643,14 @@
 							onclick={(e) => {
 								if (inMtp) stopMtpImages();
 								onItemClick(e, item, itemKey);
+							}}
+							onauxclick={(e) => {
+								if (e.button === 1) {
+									e.preventDefault();
+									e.stopPropagation();
+									if (inMtp) stopMtpImages();
+									onItemMiddleClick(e, item, itemKey);
+								}
 							}}
 							ondblclick={(e) => {
 								if (inMtp) stopMtpImages();
@@ -755,6 +766,14 @@
 								if (inMtp) stopMtpImages();
 								onItemClick(e, item, itemKey);
 							}}
+							onauxclick={(e) => {
+								if (e.button === 1) {
+									e.preventDefault();
+									e.stopPropagation();
+									if (inMtp) stopMtpImages();
+									onItemMiddleClick(e, item, itemKey);
+								}
+							}}
 							ondblclick={(e) => {
 								if (inMtp) stopMtpImages();
 								onItemDoubleClick(e, item);
@@ -828,6 +847,14 @@
 							onclick={(e) => {
 								if (inMtp) stopMtpImages();
 								onItemClick(e, item, itemKey);
+							}}
+							onauxclick={(e) => {
+								if (e.button === 1) {
+									e.preventDefault();
+									e.stopPropagation();
+									if (inMtp) stopMtpImages();
+									onItemMiddleClick(e, item, itemKey);
+								}
 							}}
 							ondblclick={(e) => {
 								if (inMtp) stopMtpImages();

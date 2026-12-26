@@ -689,6 +689,65 @@ export async function apiInstallPackage(id, manager = null) {
 	return data;
 }
 
+export const INTERNAL_DRAG_TYPE = "application/x-files-items";
+
+export function canAcceptDrop(e) {
+	const types = Array.from(e?.dataTransfer?.types ?? []);
+	return types.includes(INTERNAL_DRAG_TYPE) || types.includes("text/uri-list") || types.includes("Files");
+}
+
+function decodeFileUri(raw) {
+	const trimmed = String(raw || "").trim();
+	if (!trimmed || trimmed.startsWith("#") || !/^file:\/\//i.test(trimmed)) return "";
+	let pathPart = trimmed.replace(/^file:\/\/[^/]*/i, "");
+	try {
+		pathPart = decodeURIComponent(pathPart);
+	} catch {}
+	if (/^\/[a-zA-Z]:/.test(pathPart)) pathPart = pathPart.slice(1);
+	return pathPart;
+}
+
+export function extractDropPaths(e) {
+	const dt = e?.dataTransfer;
+	if (!dt) return [];
+	try {
+		const raw = dt.getData(INTERNAL_DRAG_TYPE);
+		if (raw) {
+			const parsed = JSON.parse(raw);
+			if (Array.isArray(parsed) && parsed.length) return parsed.filter((p) => typeof p === "string" && p);
+		}
+	} catch {}
+	const uriList = dt.getData("text/uri-list") || "";
+	if (uriList) {
+		const paths = uriList.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
+		if (paths.length) return paths;
+	}
+	const plain = dt.getData("text/plain") || "";
+	if (plain) {
+		const paths = plain.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
+		if (paths.length) return paths;
+	}
+	return [];
+}
+
+export async function dropToPath(e, destPath) {
+	const target = normalizeDirPath(destPath);
+	if (!target || target.includes("!/")) return false;
+	const paths = extractDropPaths(e);
+	if (!paths.length) return false;
+	const filtered = paths.filter((src) => {
+		const clean = normalizeDirPath(src);
+		if (clean === target) return false;
+		const sep = clean.includes("\\") && !clean.includes("/") ? "\\" : "/";
+		const normT = target.endsWith(sep) ? target : `${target}${sep}`;
+		return !normT.startsWith(clean.endsWith(sep) ? clean : `${clean}${sep}`);
+	});
+	if (!filtered.length) return false;
+	const action = e.ctrlKey || e.metaKey ? "move" : e.shiftKey ? "copy" : "copy";
+	await apiFsAction({ action, paths: filtered, destPath: target });
+	return true;
+}
+
 export async function apiListTerminals() {
 	if (isTauri) return tauriInvoke("list_terminals");
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/terminals`);

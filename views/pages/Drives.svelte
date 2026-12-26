@@ -10,9 +10,11 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import NtfsModal from "#lib/components/NtfsModal.svelte";
+	import UnmountBusyModal from "#lib/components/UnmountBusyModal.svelte";
 
 	let { externalData = null, onOpenPath = () => {}, onDrivesChanged = async () => {}, highlightNode = null, onHighlightDone = () => {} } = $props();
 	let activeHighlight = $state(null);
+	let busyPrompt = $state(null);
 
 	let data = $state({
 		drives: [],
@@ -165,27 +167,54 @@
 		}
 	}
 
+	async function killBlockers(pids) {
+		const drive = busyPrompt?.drive;
+		if (!drive || driveBusy) return;
+		driveBusy = drive.deviceNode;
+		try {
+			await apiPlacesPost({ action: "kill-blockers", device: drive.deviceNode, pids });
+		} catch (err) {
+			errorMsg = err?.message || "Failed to stop processes";
+		} finally {
+			driveBusy = null;
+		}
+		await blockAction(drive);
+	}
+
 	async function blockAction(drive, ntfsMode = "") {
 		if (driveBusy) return;
 		driveBusy = drive.deviceNode;
 		errorMsg = "";
 		errorRaw = "";
+		const unmounting = Boolean(drive.isMounted);
+		const mounts = [...new Set([...(drive.mountpoints || []), drive.path].filter(Boolean))];
+		if (unmounting && mounts.length) {
+			window.dispatchEvent(new CustomEvent("drive:unmounting", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
+		}
 		try {
-			const json = await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode, ...(ntfsMode ? { ntfsMode } : {}) });
+			const json = await apiPlacesPost({ action: unmounting ? "unmount-block" : "mount-block", device: drive.deviceNode, ...(ntfsMode ? { ntfsMode } : {}) });
 			if (json?.ntfsBlocked) {
 				ntfsPrompt = { ...json, drive };
 				return;
 			}
+			if (json?.unmountBusy) {
+				if (mounts.length) window.dispatchEvent(new CustomEvent("drive:unmount-failed", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
+				busyPrompt = { ...json, drive };
+				return;
+			}
 			ntfsPrompt = null;
+			busyPrompt = null;
 			if (Array.isArray(json.drives)) data = { ...data, drives: json.drives };
 			else await loadDrives();
 			onDrivesChanged().catch(() => {});
 			const updated = data.drives.find((d) => d.deviceNode === drive.deviceNode);
 			const target = json.mountedPath || updated?.path;
-			if (!drive.isMounted && target) onOpenPath(target);
+			if (!unmounting && target) onOpenPath(target);
 		} catch (error) {
 			ntfsPrompt = null;
-			const info = formatDriveError(error, !drive.isMounted);
+			busyPrompt = null;
+			if (unmounting && mounts.length) window.dispatchEvent(new CustomEvent("drive:unmount-failed", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
+			const info = formatDriveError(error, !unmounting);
 			errorMsg = info.message;
 			errorRaw = info.raw;
 		}
@@ -817,6 +846,16 @@
 		if (drive) blockAction(drive, mode);
 	}}
 	onClose={() => (ntfsPrompt = null)} />
+
+	<UnmountBusyModal
+		info={busyPrompt}
+		busy={driveBusy !== null}
+		onKillAll={killBlockers}
+		onRetry={() => {
+			const drive = busyPrompt?.drive;
+			if (drive) blockAction(drive);
+		}}
+		onClose={() => (busyPrompt = null)} />
 
 {#if smartModal}
 		<Modal

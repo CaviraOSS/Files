@@ -930,11 +930,188 @@ pub async fn places_get() -> Result<Value, String> {
         .map_err(|e| e.to_string())?
 }
 
+fn is_unmount_busy_msg(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("busy") || low.contains("in use") || low.contains("errorunmounting") || low.contains("target is busy")
+}
+
+fn path_under_mount(p: &str, mnt: &str) -> bool {
+    let pn = p.replace('\\', "/");
+    let pn = pn.trim_end_matches('/');
+    let mn = mnt.replace('\\', "/");
+    let mn = mn.trim_end_matches('/');
+    if mn.is_empty() {
+        return false;
+    }
+    pn == mn || pn.starts_with(&format!("{mn}/"))
+}
+
+fn stop_watchers_for_mounts(state: &AppState, mountpoints: &[String]) -> usize {
+    let mut stopped = 0;
+    if let Ok(mut map) = state.watchers.lock() {
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, (dir, _))| mountpoints.iter().any(|m| path_under_mount(dir, m)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in ids {
+            if let Some((_, flag)) = map.remove(&id) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                stopped += 1;
+            }
+        }
+    }
+    stopped
+}
+
+fn proc_cmdline(pid: u32) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let text = raw
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn find_mount_blockers(mountpoints: &[String]) -> Vec<Value> {
+    let self_pid = std::process::id();
+    let mut seen = std::collections::HashSet::<u32>::new();
+    let mut out = Vec::new();
+    for mnt in mountpoints {
+        if mnt.trim().is_empty() {
+            continue;
+        }
+        if let Ok(o) = Command::new("lsof").args(["-F", "pcu", "+f", "--", mnt]).output() {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let mut cur_pid: Option<u32> = None;
+            let mut cur_cmd = String::new();
+            let mut cur_user = String::new();
+            let flush = |pid_opt: Option<u32>, cmd: &str, user: &str, seen: &mut std::collections::HashSet<u32>, out: &mut Vec<Value>| {
+                if let Some(pid) = pid_opt {
+                    if seen.insert(pid) {
+                        let name = if cmd.is_empty() {
+                            fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_else(|_| format!("PID {pid}"))
+                        } else {
+                            cmd.to_string()
+                        };
+                        out.push(json!({
+                            "pid": pid,
+                            "command": name,
+                            "cmdline": proc_cmdline(pid),
+                            "user": user,
+                            "isSelf": pid == self_pid,
+                        }));
+                    }
+                }
+            };
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix('p') {
+                    flush(cur_pid, &cur_cmd, &cur_user, &mut seen, &mut out);
+                    cur_pid = rest.trim().parse::<u32>().ok();
+                    cur_cmd.clear();
+                    cur_user.clear();
+                } else if let Some(rest) = line.strip_prefix('c') {
+                    cur_cmd = rest.trim().to_string();
+                } else if let Some(rest) = line.strip_prefix('L') {
+                    cur_user = rest.trim().to_string();
+                } else if let Some(rest) = line.strip_prefix('u') {
+                    if cur_user.is_empty() {
+                        cur_user = rest.trim().to_string();
+                    }
+                }
+            }
+            flush(cur_pid, &cur_cmd, &cur_user, &mut seen, &mut out);
+        }
+        if out.is_empty() {
+            if let Ok(o) = Command::new("fuser").args(["-m", mnt]).output() {
+                let text = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                for tok in text.split_whitespace() {
+                    let clean = tok.trim_end_matches(|c: char| !c.is_ascii_digit());
+                    if let Ok(pid) = clean.parse::<u32>() {
+                        if seen.insert(pid) {
+                            let name = fs::read_to_string(format!("/proc/{pid}/comm"))
+                                .map(|s| s.trim().to_string())
+                                .unwrap_or_else(|_| format!("PID {pid}"));
+                            out.push(json!({
+                                "pid": pid,
+                                "command": name,
+                                "cmdline": proc_cmdline(pid),
+                                "user": "",
+                                "isSelf": pid == self_pid,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.truncate(20);
+    out
+}
+
 #[tauri::command]
 pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if action == "kill-blockers" {
+            let device = body.get("device").and_then(|v| v.as_str()).unwrap_or("");
+            let smart = smart_devices();
+            let drive = read_drives(&smart)
+                .into_iter()
+                .find(|d| d.get("deviceNode").and_then(|v| v.as_str()) == Some(device));
+            let mountpoints: Vec<String> = drive
+                .as_ref()
+                .and_then(|d| d.get("mountpoints"))
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let self_pid = std::process::id();
+            let requested: Vec<u32> = body
+                .get("pids")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                .unwrap_or_else(|| {
+                    find_mount_blockers(&mountpoints)
+                        .into_iter()
+                        .filter_map(|b| b.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32))
+                        .collect()
+                });
+            let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut killed = Vec::new();
+            let mut failed = Vec::new();
+            for pid in requested {
+                if pid <= 1 || pid == self_pid {
+                    continue;
+                }
+                let sig = if force { "-KILL" } else { "-TERM" };
+                let ok = if cfg!(target_os = "windows") {
+                    Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status().map(|s| s.success()).unwrap_or(false)
+                } else {
+                    Command::new("kill").args([sig, &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false)
+                };
+                if ok {
+                    killed.push(pid);
+                } else {
+                    failed.push(pid);
+                }
+            }
+            if !killed.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            }
+            let remaining = if mountpoints.is_empty() { Vec::new() } else { find_mount_blockers(&mountpoints) };
+            return Ok(json!({ "ok": true, "killed": killed, "failed": failed, "blockers": remaining }));
+        }
         if action == "mount-block" || action == "unmount-block" {
             if !cfg!(target_os = "linux") {
                 return Err("Desktop Linux only".to_string());
@@ -1034,6 +1211,21 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
                 let smart = smart_devices();
                 return Ok(json!({ "ok": true, "drives": read_drives(&smart), "mountedPath": mounted_path }));
             }
+            let mountpoints: Vec<String> = drive
+                .get("mountpoints")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !mounting {
+                let stopped = stop_watchers_for_mounts(&st, &mountpoints);
+                if stopped > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(320));
+                }
+            }
             let out = Command::new("udisksctl")
                 .args([if mounting { "mount" } else { "unmount" }, "-b", device])
                 .output()
@@ -1057,6 +1249,17 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
                         "error": msg,
                         "hasNtfs3g": has_bin_places("ntfs-3g"),
                         "hasNtfsfix": has_bin_places("ntfsfix"),
+                    }));
+                }
+                if !mounting && is_unmount_busy_msg(&msg) {
+                    let blockers = find_mount_blockers(&mountpoints);
+                    return Ok(json!({
+                        "ok": false,
+                        "unmountBusy": true,
+                        "device": device,
+                        "mountpoints": mountpoints,
+                        "error": msg,
+                        "blockers": blockers,
                     }));
                 }
                 return Err(msg);

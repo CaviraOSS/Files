@@ -20,7 +20,7 @@ pub struct AppState {
     pub db: Arc<JsonDb>,
     pub ops: Arc<Mutex<HashMap<String, Arc<OpGate>>>>,
     pub thumbs_inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-    pub watchers: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub watchers: Arc<Mutex<HashMap<String, (String, Arc<AtomicBool>)>>>,
     pub dirsize_jobs: Arc<Mutex<HashMap<String, Arc<OpGate>>>>,
     pub stats_cache: Arc<Mutex<Option<Value>>>,
     pub quickshare: crate::quickshare::SharedQuickShare,

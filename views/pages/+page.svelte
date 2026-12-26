@@ -6,7 +6,7 @@
 
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
 	import { operations, activeOperationCount, clearFinishedOperations, controlOperation, latestOperationId } from "#lib/utils/operations.js";
-	import { apiGetOperations, formatSize } from "#lib/utils/files.js";
+	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath } from "#lib/utils/files.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
@@ -50,6 +50,7 @@
 	let opsPanelEl = $state(null);
 	let opsBtnEl = $state(null);
 	let opsMirror = $state([]);
+	let tabDropId = $state(null);
 	let prevOpsActive = 0;
 	let autoHideTimer = null;
 	let isNativeApp = $state(false);
@@ -628,10 +629,35 @@
 						}}
 						onmouseenter={(e) => showTabPreview(e, tab)}
 						onmouseleave={hideTabPreview}
+						ondragover={(e) => {
+							if (tab.mode !== "files" || !canAcceptDrop(e)) return;
+							const dest = tab.filePath || tab.path;
+							if (!dest || dest.includes("!/")) return;
+							e.preventDefault();
+							e.stopPropagation();
+							if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? "move" : "copy";
+							tabDropId = tab.id;
+						}}
+						ondragleave={(e) => {
+							if (tabDropId === tab.id && !e.currentTarget?.contains?.(e.relatedTarget)) tabDropId = null;
+						}}
+						ondrop={async (e) => {
+							tabDropId = null;
+							if (tab.mode !== "files" || !canAcceptDrop(e)) return;
+							const dest = tab.filePath || tab.path;
+							if (!dest || dest.includes("!/")) return;
+							e.preventDefault();
+							e.stopPropagation();
+							try {
+								await dropToPath(e, dest);
+							} catch (err) {
+								console.error("Tab drop failed:", err);
+							}
+						}}
 						style:width={lockedTabWidth !== null ? `${lockedTabWidth}px` : undefined}
 						style:flex-shrink={lockedTabWidth !== null ? "0" : undefined}
 						style:flex-grow={lockedTabWidth !== null ? "0" : undefined}
-						class="group relative flex-auto w-40 min-w-16 max-w-40 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
+						class="group relative flex-auto w-40 min-w-16 max-w-40 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {tabDropId === tab.id ? 'ring-1 ring-white/30 bg-white/10 text-white' : isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
 						<span class="shrink-0">
 							{#if tab.mode === "files"}
 								{@html icons.material(tabManager.getTabTitle(tab), "size-4", true) || icons.get(tabIcons[tab.mode] || "folder", "size-4")}

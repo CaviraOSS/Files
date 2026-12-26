@@ -1075,7 +1075,7 @@ pub fn files_watch_start(
     }
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut map) = state.watchers.lock() {
-        if let Some(prev) = map.insert(id.clone(), Arc::clone(&stop)) {
+        if let Some((_, prev)) = map.insert(id.clone(), (dir.clone(), Arc::clone(&stop))) {
             prev.store(true, Ordering::SeqCst);
         }
     }
@@ -1110,7 +1110,7 @@ pub fn files_watch_start(
 #[tauri::command]
 pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
     if let Ok(mut map) = state.watchers.lock() {
-        if let Some(stop) = map.remove(&id) {
+        if let Some((_, stop)) = map.remove(&id) {
             stop.store(true, Ordering::SeqCst);
         }
     }

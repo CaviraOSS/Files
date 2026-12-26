@@ -429,9 +429,73 @@ app.get('/api/v1/places', async (_req, res) => {
     }
 });
 
+async function findMountBlockers(mountpoints) {
+    const seen = new Set();
+    const out = [];
+    for (const mnt of mountpoints) {
+        if (!mnt) continue;
+        try {
+            const { stdout } = await exec('lsof', ['-F', 'pcuL', '+f', '--', mnt], { timeout: 5000 });
+            let pid = null, cmd = '', user = '';
+            const flush = async () => {
+                if (!pid || seen.has(pid)) return;
+                seen.add(pid);
+                let cmdline = null;
+                try {
+                    const raw = await fs.readFile(`/proc/${pid}/cmdline`, 'utf8');
+                    cmdline = raw.split('\0').filter(Boolean).join(' ').trim() || null;
+                } catch {}
+                out.push({ pid, command: cmd || `PID ${pid}`, cmdline, user, isSelf: pid === process.pid });
+            };
+            for (const line of stdout.split(/\r?\n/)) {
+                if (line.startsWith('p')) { await flush(); pid = parseInt(line.slice(1), 10) || null; cmd = ''; user = ''; }
+                else if (line.startsWith('c')) cmd = line.slice(1).trim();
+                else if (line.startsWith('L')) user = line.slice(1).trim();
+                else if (line.startsWith('u') && !user) user = line.slice(1).trim();
+            }
+            await flush();
+        } catch {}
+        if (!out.length) {
+            try {
+                const res = await exec('fuser', ['-m', mnt], { timeout: 5000 }).catch((e) => ({ stdout: e.stdout || '', stderr: e.stderr || '' }));
+                for (const tok of `${res.stdout} ${res.stderr}`.split(/\s+/)) {
+                    const pid = parseInt(tok.replace(/\D+$/, ''), 10);
+                    if (!pid || seen.has(pid)) continue;
+                    seen.add(pid);
+                    let cmd = `PID ${pid}`;
+                    let cmdline = null;
+                    try { cmd = (await fs.readFile(`/proc/${pid}/comm`, 'utf8')).trim() || cmd; } catch {}
+                    try { cmdline = (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').filter(Boolean).join(' ').trim() || null; } catch {}
+                    out.push({ pid, command: cmd, cmdline, user: '', isSelf: pid === process.pid });
+                }
+            } catch {}
+        }
+    }
+    return out.slice(0, 20);
+}
+
 app.post('/api/v1/places', async (req, res) => {
     try {
         const { action, uri, path: target, device, elevated, refresh } = req.body || {};
+        if (action === 'kill-blockers') {
+            if (!LINUX || process.env.NATIVE_APP !== 'true' || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ error: 'Desktop only' });
+            const drive = (await drives()).find(d => d.deviceNode === device);
+            const mounts = drive ? [...new Set([...(drive.mountpoints || []), drive.path].filter(Boolean))] : [];
+            const requested = Array.isArray(req.body?.pids)
+                ? req.body.pids.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 1)
+                : (await findMountBlockers(mounts)).map((b) => b.pid);
+            const sig = req.body?.force ? 'SIGKILL' : 'SIGTERM';
+            const killed = [];
+            const failed = [];
+            for (const pid of requested) {
+                if (pid <= 1 || pid === process.pid) continue;
+                try { process.kill(pid, sig); killed.push(pid); }
+                catch { failed.push(pid); }
+            }
+            if (killed.length) await new Promise((r) => setTimeout(r, 350));
+            const remaining = mounts.length ? await findMountBlockers(mounts) : [];
+            return res.json({ ok: true, killed, failed, blockers: remaining });
+        }
         if (action === 'mount-block' || action === 'unmount-block') {
             if (!LINUX || process.env.NATIVE_APP !== 'true' || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ error: 'Desktop only' });
             const drive = (await drives()).find(d => d.deviceNode === device);
@@ -475,6 +539,11 @@ app.post('/api/v1/places', async (req, res) => {
                 if (mounting && String(drive.fsType || '').toLowerCase() === 'ntfs' && /hibernat|windows is cached|unclean|dirty|wrong fs type|bad superblock|metadata kept/i.test(msg)) {
                     const hasBin = async (b) => exec('which', [b]).then(() => true, () => false);
                     return res.json({ ok: false, ntfsBlocked: true, device: drive.deviceNode, error: msg, hasNtfs3g: await hasBin('ntfs-3g'), hasNtfsfix: await hasBin('ntfsfix') });
+                }
+                if (!mounting && /busy|in use|errorunmounting/i.test(msg)) {
+                    const mounts = [...new Set([...(drive.mountpoints || []), drive.path].filter(Boolean))];
+                    const blockers = await findMountBlockers(mounts);
+                    return res.json({ ok: false, unmountBusy: true, device: drive.deviceNode, mountpoints: mounts, error: msg, blockers });
                 }
                 throw err;
             }

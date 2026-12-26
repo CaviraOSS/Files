@@ -13,6 +13,7 @@
 	import ExplorerViewport from "./Files/Viewport.svelte";
 	import DetailsSidebar from "./Files/Details.svelte";
 	import QuickshareModal from "#lib/includes/Quickshare.svelte";
+	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import icons from "#lib/icons";
 	import {
@@ -116,6 +117,7 @@
 	let archiveExporting = $state(false);
 	let selectedSummary = $state(null);
 	let pendingWatchRefresh = $state(false);
+	let unmountSuspended = $state(false);
 	let refreshGateVersion = $state(0);
 
 	let toolbarRef = $state(null);
@@ -506,8 +508,30 @@
 	});
 
 	$effect(() => {
+		const isUnder = (p, m) => {
+			const pn = normalizeDirPath(p).replace(/\/+$/, "");
+			const mn = normalizeDirPath(m).replace(/\/+$/, "");
+			return Boolean(mn) && (pn === mn || pn.startsWith(`${mn}/`));
+		};
+		const onUnmounting = (ev) => {
+			const mounts = ev?.detail?.mountpoints || [];
+			if (mounts.some((m) => isUnder(directory, m))) unmountSuspended = true;
+		};
+		const onUnmountFailed = (ev) => {
+			const mounts = ev?.detail?.mountpoints || [];
+			if (!mounts.length || mounts.some((m) => isUnder(directory, m))) unmountSuspended = false;
+		};
+		window.addEventListener("drive:unmounting", onUnmounting);
+		window.addEventListener("drive:unmount-failed", onUnmountFailed);
+		return () => {
+			window.removeEventListener("drive:unmounting", onUnmounting);
+			window.removeEventListener("drive:unmount-failed", onUnmountFailed);
+		};
+	});
+
+	$effect(() => {
 		const watchedDirectory = normalizeDirPath(directory);
-		if (getArchiveVirtualPath(watchedDirectory) || /^\/mtp(?:\/|$)/.test(watchedDirectory)) return;
+		if (unmountSuspended || getArchiveVirtualPath(watchedDirectory) || /^\/mtp(?:\/|$)/.test(watchedDirectory)) return;
 		let debounce;
 		const onChange = () => {
 			clearTimeout(debounce);
@@ -851,12 +875,64 @@
 		if (text) await openPasteDialog("text", text, "txt");
 	}
 
+	async function handleItemMiddleClick(e, item, itemKey) {
+		if (!item || item.isDirectory) return;
+		selectSingle(itemKey);
+		const ext = getFileExtension(item);
+		const pref = defaultAppsMap[ext];
+		const defs = Array.isArray(pref) ? pref : pref ? [pref] : [];
+		const defaultId = defs[0]?.id;
+		const seen = new Set(defaultId ? [defaultId] : []);
+		const alternates = [...defs.slice(1), ...getRecentApps(ext)].filter((a) => a && a.id && !seen.has(a.id) && seen.add(a.id));
+		const app = alternates[e.shiftKey ? 1 : 0];
+		if (!app) {
+			showAlert(e.shiftKey ? "No second alternate app for this file type" : "No alternate app for this file type", 2500);
+			return;
+		}
+		try {
+			await apiOpenWithApp(getItemFullPath(item, directory), app);
+			if (ext) recordRecentApp(ext, app);
+		} catch (err) {
+			reportError(err.message);
+		}
+	}
+
+	async function focusSearchBar() {
+		if (!showSearch) {
+			showSearch = true;
+			await tick();
+			searchInputEl?.focus();
+			searchInputEl?.select();
+			return;
+		}
+		if (document.activeElement !== searchInputEl) {
+			searchInputEl?.focus();
+			searchInputEl?.select();
+			return;
+		}
+		showSearch = false;
+	}
+
 	function handleGlobalKeydown(e) {
 		const el = e.target;
 		if (pendingPermanentDelete && e.key === "Escape") {
 			e.preventDefault();
 			pendingPermanentDelete = null;
 			return;
+		}
+		const binds = appConfig.values.keybinds || DEFAULT_KEYBINDS;
+		const hit = (id) => matchesKeybind(e, binds[id] ?? DEFAULT_KEYBINDS[id]);
+		if (!pasteDialog && !transferConflict && !pendingPermanentDelete && !showAppModal && !contextMenu) {
+			if (hit("toggleSearch")) {
+				e.preventDefault();
+				focusSearchBar();
+				return;
+			}
+			if (hit("openTerminal")) {
+				e.preventDefault();
+				apiOpenWithTerminal(directory).catch((err) => reportError(err.message));
+				return;
+			}
 		}
 		if (pasteDialog || transferConflict || pendingPermanentDelete || showAppModal || contextMenu || !showAsPills || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable))) return;
 		const mod = e.ctrlKey || e.metaKey;
@@ -887,9 +963,6 @@
 				return;
 			}
 		}
-
-		const binds = appConfig.values.keybinds || DEFAULT_KEYBINDS;
-		const hit = (id) => matchesKeybind(e, binds[id] ?? DEFAULT_KEYBINDS[id]);
 
 		if (hit("focusPath") || hit("editPath")) {
 			e.preventDefault();
@@ -936,12 +1009,6 @@
 			showHidden = !showHidden;
 			return;
 		}
-		if (hit("toggleSearch")) {
-			e.preventDefault();
-			searchInputEl?.focus();
-			showSearch = !showSearch;
-			return;
-		}
 		if (hit("viewList")) {
 			e.preventDefault();
 			viewMode = "list";
@@ -955,11 +1022,6 @@
 		if (hit("viewColumns")) {
 			e.preventDefault();
 			viewMode = "columns";
-			return;
-		}
-		if (hit("openTerminal")) {
-			e.preventDefault();
-			apiOpenWithTerminal(directory).catch((err) => reportError(err.message));
 			return;
 		}
 		if (hit("navUp") && directory !== "/") {
@@ -1201,6 +1263,7 @@
 			bind:explorerEl
 			onItemClick={handleItemClick}
 			onItemDoubleClick={handleItemDoubleClick}
+			onItemMiddleClick={handleItemMiddleClick}
 			onContextMenu={openContextMenu}
 			onToggleSort={(k) => {
 				if (sortKey === k) sortDir *= -1;

@@ -21,7 +21,7 @@
 		default: "rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white",
 		primary: "rounded-lg bg-white/15 hover:bg-white/20 text-white font-medium",
 		ghost: "rounded-lg text-zinc-400 hover:text-white hover:bg-white/10",
-		danger: "rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 hover:text-red-200",
+		danger: "bg-red-500/15 hover:bg-red-500/25 text-red-300 hover:text-red-200",
 		"danger-ghost": "rounded-lg text-red-400/90 hover:bg-red-500/15 hover:text-red-300",
 		pill: "rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white inline-flex items-center justify-center gap-1.5",
 		"pill-primary": "rounded-full bg-white/15 hover:bg-white/20 text-white font-medium inline-flex items-center justify-center gap-1.5",

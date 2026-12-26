@@ -51,6 +51,14 @@
 	let savingBinaryApp = $state(false);
 
 	const isBulk = $derived(menu && (menu.targetType === "file" || menu.targetType === "folder") && selectedItems.length > 1);
+	const defaultApp = $derived.by(() => {
+		if (!menu || isBulk || menu.targetType !== "file" || !menu.item) return null;
+		const ext = getFileExtension(menu.item);
+		const pref = defaultAppsMap[ext];
+		const list = Array.isArray(pref) ? pref : pref ? [pref] : [];
+		return list[0] || null;
+	});
+	const openLabel = $derived(defaultApp ? `Open with ${defaultApp.name}` : "Open");
 	const archiveDirectory = $derived(getArchiveVirtualPath(directory));
 	const cleanDir = $derived(directory.replace(/\/+$/, ""));
 	const inTrashRoot = $derived(/(?:^|\/)Trash\/files$/.test(cleanDir));
@@ -84,7 +92,7 @@
 			if (menu.targetType === "file") {
 				return [
 					[
-						{ id: "open", label: "Open (temp)", icon: "urlLink", shortcut: "Enter" },
+						{ id: "open", label: defaultApp ? `Open with ${defaultApp.name} (temp)` : "Open (temp)", icon: "urlLink", shortcut: "Enter" },
 						{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
 					],
 					[{ id: "archive-export", label: "Export file...", icon: "download" }],
@@ -165,7 +173,7 @@
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
 			return [
 				[
-					{ id: "open", label: "Open", icon: "urlLink", shortcut: "Enter" },
+					{ id: "open", label: openLabel, icon: "urlLink", shortcut: "Enter" },
 					{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
 					{ id: "share", label: "Share", icon: "send" },
 				],
@@ -214,9 +222,10 @@
 		const ext = getFileExtension(menu.item);
 		const pref = defaultAppsMap[ext];
 		const defs = Array.isArray(pref) ? pref : pref ? [pref] : [];
+		const defaultId = defs[0]?.id;
 		const recent = getRecentApps(ext);
-		const seen = new Set();
-		openWithApps = [...defs, ...recent].filter((a) => a && a.id && !seen.has(a.id) && seen.add(a.id));
+		const seen = new Set(defaultId ? [defaultId] : []);
+		openWithApps = [...defs.slice(1), ...recent].filter((a) => a && a.id && !seen.has(a.id) && seen.add(a.id));
 		loadingOpenWith = false;
 	});
 
@@ -658,12 +667,29 @@
 		{:else if openWithApps.length === 0}
 			<div class="px-2.5 py-1.5 text-zinc-500">No recent apps</div>
 		{/if}
-		{#each openWithApps as app (app.id)}
-			<Button variant="menu" size="none" onclick={() => trigger({ id: "open-with-app" }, app)} class="px-2.5 py-1.5 gap-2">
-				<span class="shrink-0 text-zinc-400">
-					{@html icons.get("urlLink", "size-3.5")}
+		{#each openWithApps as app, idx (app.id)}
+			<Button
+				variant="menu"
+				size="none"
+				onclick={() => trigger({ id: "open-with-app" }, app)}
+				onauxclick={(e) => {
+					if (e.button === 1) {
+						e.preventDefault();
+						trigger({ id: "open-with-app" }, app);
+					}
+				}}
+				class="px-2.5 py-1.5 justify-between gap-2">
+				<span class="flex items-center gap-2 min-w-0">
+					<span class="shrink-0 text-zinc-400">
+						{@html icons.get("urlLink", "size-3.5")}
+					</span>
+					<span class="truncate">{app.name}</span>
 				</span>
-				<span class="truncate">{app.name}</span>
+				{#if idx === 0}
+					<span class="text-xs text-zinc-500 shrink-0">Middle</span>
+				{:else if idx === 1}
+					<span class="text-xs text-zinc-500 shrink-0">Shift+Mid</span>
+				{/if}
 			</Button>
 		{/each}
 		<div class="my-1 border-t border-white/10"></div>

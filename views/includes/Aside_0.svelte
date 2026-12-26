@@ -4,15 +4,58 @@
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
-	import { normalizeDirPath } from "#lib/utils/files.js";
+	import { normalizeDirPath, canAcceptDrop, dropToPath } from "#lib/utils/files.js";
 	import { formatDriveError } from "#lib/utils/format.js";
+	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 	import NtfsModal from "#lib/components/NtfsModal.svelte";
+	import UnmountBusyModal from "#lib/components/UnmountBusyModal.svelte";
 
 	import { apiPlacesPost, isTauri } from "#lib/utils/api.js";
 	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {}, onOpenDriveProperties = () => {} } = $props();
 	let busyDrive = $state(null);
 	let driveError = $state(null);
+	let busyPrompt = $state(null);
+	let dropHover = $state("");
+
+	function onTargetDragOver(e, key, destPath) {
+		if (!destPath || !canAcceptDrop(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? "move" : "copy";
+		dropHover = key;
+	}
+
+	function onTargetDragLeave(e, key) {
+		if (dropHover === key && !e.currentTarget?.contains?.(e.relatedTarget)) dropHover = "";
+	}
+
+	async function onTargetDrop(e, key, destPath) {
+		dropHover = "";
+		if (!destPath || !canAcceptDrop(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		try {
+			const ok = await dropToPath(e, destPath);
+			if (ok) showAlert(e.ctrlKey || e.metaKey ? "Moved to folder" : "Copied to folder", 2500);
+		} catch (err) {
+			showAlert(err?.message || "Failed to transfer files", 4000, "error");
+		}
+	}
+
+	async function killBlockers(pids) {
+		const drive = busyPrompt?.drive;
+		if (!drive || busyDrive) return;
+		busyDrive = drive.deviceNode;
+		try {
+			await apiPlacesPost({ action: "kill-blockers", device: drive.deviceNode, pids });
+		} catch (err) {
+			showAlert(err?.message || "Failed to stop processes", 4000, "error");
+		} finally {
+			busyDrive = null;
+		}
+		await driveAction({}, drive, true, true);
+	}
 	let ntfsPrompt = $state(null);
 	let deviceMenu = $state(null);
 	let deviceMenuEl = $state(null);
@@ -132,19 +175,31 @@
 		if (!force && drive.path && !unmount) return tabManager.openSidebarItem(e, { path: drive.path }, data.user?.home || "/");
 		busyDrive = drive.deviceNode;
 		driveError = null;
+		const mounts = [...new Set([...(drive.mountpoints || []), drive.path].filter(Boolean))];
+		if (unmount && mounts.length) {
+			window.dispatchEvent(new CustomEvent("drive:unmounting", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
+		}
 		try {
 			const json = await apiPlacesPost({ action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode, ...(ntfsMode ? { ntfsMode } : {}) });
 			if (json?.ntfsBlocked) {
 				ntfsPrompt = { ...json, drive };
 				return;
 			}
+			if (json?.unmountBusy) {
+				if (mounts.length) window.dispatchEvent(new CustomEvent("drive:unmount-failed", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
+				busyPrompt = { ...json, drive };
+				return;
+			}
 			ntfsPrompt = null;
+			busyPrompt = null;
 			onDrivesChanged().catch(() => {});
 			const mounted = json.drives?.find((d) => d.deviceNode === drive.deviceNode);
 			const target = json.mountedPath || mounted?.path;
 			if (!unmount && target) tabManager.openSidebarItem({}, { path: target }, data.user?.home || "/");
 		} catch (err) {
 			ntfsPrompt = null;
+			busyPrompt = null;
+			if (unmount && mounts.length) window.dispatchEvent(new CustomEvent("drive:unmount-failed", { detail: { device: drive.deviceNode, mountpoints: mounts } }));
 			const info = formatDriveError(err, !unmount);
 			driveError = { id: drive.deviceNode, ...info };
 		} finally {
@@ -336,8 +391,11 @@
 	<Button
 		variant="raw"
 		size="none"
+		ondragover={(e) => onTargetDragOver(e, "home", data.user.home)}
+		ondragleave={(e) => onTargetDragLeave(e, "home")}
+		ondrop={(e) => onTargetDrop(e, "home", data.user.home)}
 		onclick={(e) => tabManager.openSidebarItem(e, { path: data.user.home }, data.user?.home || "/")}
-		class="{tabManager.currentTabPath === data.user.home && tabManager.currentMode === 'files' ? 'bg-zinc-900 rounded-full' : 'rounded-xl bg-zinc-950 hover:bg-zinc-900'} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer">
+		class="{tabManager.currentTabPath === data.user.home && tabManager.currentMode === 'files' ? 'bg-zinc-900 rounded-full' : 'rounded-xl bg-zinc-950 hover:bg-zinc-900'} {dropHover === 'home' ? 'ring-1 ring-white/30 bg-white/10' : ''} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer transition-colors">
 		<span class="size-5 shrink-0">
 			{@html icons.material("home", "size-5 -mt-1", true) || icons.get("home", "size-5")}
 		</span>
@@ -355,7 +413,10 @@
 				<div
 					data-place-key={item.key}
 					onpointerdown={(e) => placePointerDown(e, item.key)}
-					class="group relative flex items-center {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} {isDragging ? 'opacity-50' : ''} {isTarget ? 'ring-1 ring-white/25' : ''} transition-colors">
+					ondragover={(e) => onTargetDragOver(e, `place:${item.key}`, item.path)}
+					ondragleave={(e) => onTargetDragLeave(e, `place:${item.key}`)}
+					ondrop={(e) => onTargetDrop(e, `place:${item.key}`, item.path)}
+					class="group relative flex items-center {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} {isDragging ? 'opacity-50' : ''} {isTarget || dropHover === `place:${item.key}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
 					<Button
 						variant="raw"
 						size="none"
@@ -404,7 +465,10 @@
 					<div
 						role="presentation"
 						oncontextmenu={(e) => openDeviceMenu(e, "drive", drive)}
-						class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 hover:bg-zinc-900'} transition-colors">
+						ondragover={(e) => mounted && onTargetDragOver(e, `drive:${drive.deviceNode}`, drive.path)}
+						ondragleave={(e) => onTargetDragLeave(e, `drive:${drive.deviceNode}`)}
+						ondrop={(e) => mounted && onTargetDrop(e, `drive:${drive.deviceNode}`, drive.path)}
+						class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 hover:bg-zinc-900'} {dropHover === `drive:${drive.deviceNode}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
 						<Button
 							variant="raw"
 							size="none"
@@ -536,6 +600,16 @@
 		if (drive) driveAction({}, drive, false, true, mode);
 	}}
 	onClose={() => (ntfsPrompt = null)} />
+
+<UnmountBusyModal
+	info={busyPrompt}
+	busy={busyDrive !== null}
+	onKillAll={killBlockers}
+	onRetry={() => {
+		const drive = busyPrompt?.drive;
+		if (drive) driveAction({}, drive, true, true);
+	}}
+	onClose={() => (busyPrompt = null)} />
 
 {#if deviceMenu}
 	{@const isAndroid = deviceMenu.kind === "android"}
