@@ -7,12 +7,12 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import DirPicker from "#lib/components/DirPicker.svelte";
+	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 	import AppAssociationsModal from "#lib/includes/Apps.svelte";
 	import ExplorerToolbar from "./Files/Toolbar.svelte";
 	import ExplorerViewport from "./Files/Viewport.svelte";
 	import DetailsSidebar from "./Files/Details.svelte";
 	import QuickshareModal from "#lib/includes/Quickshare.svelte";
-	import Alerts from "#lib/components/Alerts.svelte";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import icons from "#lib/icons";
 	import {
@@ -50,7 +50,12 @@
 
 	let files = $state([]);
 	let isLoading = $state(false);
-	const reportError = (msg) => showAlert(msg || "Something went wrong", 5000, "error");
+	let errorMsg = $state("");
+	const reportError = (msg) => {
+		const text = msg || "Something went wrong";
+		errorMsg = text;
+		showAlert(text, 5000, "error");
+	};
 	const inTrash = $derived(/(?:^|\/)Trash\/files(?:\/|$)/.test(normalizeDirPath(directory)));
 	let viewMode = $state("grid");
 	let showHidden = $state(true);
@@ -59,6 +64,7 @@
 	let showExtensions = $state(true);
 	let showThumbnails = $state(true);
 	let showHoverPreviews = $state(true);
+	let loopGifs = $state(false);
 	let showHiddenBadges = $state(true);
 	let sortKey = $state("name");
 	let sortDir = $state(1);
@@ -215,6 +221,7 @@
 			if (typeof saved.showExtensions === "boolean") showExtensions = saved.showExtensions;
 			if (typeof saved.showThumbnails === "boolean") showThumbnails = saved.showThumbnails;
 			if (typeof saved.showHoverPreviews === "boolean") showHoverPreviews = saved.showHoverPreviews;
+			if (typeof saved.loopGifs === "boolean") loopGifs = saved.loopGifs;
 			if (typeof saved.showHiddenBadges === "boolean") showHiddenBadges = saved.showHiddenBadges;
 			if (["name", "modified", "created", "accessed", "size", "type", "extension", "permissions", "owner"].includes(saved.sortKey)) sortKey = saved.sortKey;
 			if (saved.sortDir === 1 || saved.sortDir === -1) sortDir = saved.sortDir;
@@ -240,6 +247,7 @@
 			showExtensions,
 			showThumbnails,
 			showHoverPreviews,
+			loopGifs,
 			showHiddenBadges,
 			sortKey,
 			sortDir,
@@ -961,7 +969,6 @@
 	let gridDisplaySize = $state(150);
 </script>
 
-<Alerts />
 <ContextMenu
 	bind:menu={contextMenu}
 	bind:directory
@@ -1014,6 +1021,7 @@
 		bind:showExtensions
 		bind:showThumbnails
 		bind:showHoverPreviews
+		bind:loopGifs
 		bind:showHiddenBadges
 		bind:sortKey
 		bind:sortDir
@@ -1046,6 +1054,8 @@
 			directory = p.length ? "/" + p.join("/") : "/";
 		}} />
 
+	<ErrorBanner error={errorMsg} onDismiss={() => (errorMsg = "")} />
+
 	{#if archiveDirectory}
 		<div class="shrink-0 flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-amber-400/10 text-xs">
 			<div class="flex items-center gap-2 min-w-0">
@@ -1070,6 +1080,7 @@
 			{showExtensions}
 			{showThumbnails}
 			{showHoverPreviews}
+			{loopGifs}
 			{showHiddenBadges}
 			{gridDisplaySize}
 			bind:selectedKeys

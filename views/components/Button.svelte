@@ -51,8 +51,8 @@
 					: "bg-white/3 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900 text-zinc-300"
 			}`;
 		}
-		if (active && (variant === "default" || variant === "ghost" || variant === "icon-ghost" || variant === "pill")) {
-			return `${VARIANTS[variant].replace(/bg-white\/5|hover:bg-white\/10/g, "")} bg-white/15 text-white`;
+		if (active && (variant === "default" || variant === "ghost" || variant === "icon" || variant === "icon-ghost" || variant === "pill")) {
+			return `${VARIANTS[variant].replace(/bg-white\/5|hover:bg-white\/10|text-zinc-300|text-zinc-400/g, "")} bg-white/15 text-white`;
 		}
 		return VARIANTS[variant] ?? VARIANTS.default;
 	});

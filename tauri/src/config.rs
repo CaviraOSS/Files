@@ -53,15 +53,15 @@ fn color_re() -> &'static Regex {
 
 pub fn defaults() -> Value {
     json!({
-        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "windowOpacity": 0.9 },
+        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "windowOpacity": 0.9, "brightness": 100 },
         "files": {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
             "showHidden": true, "showDotFiles": true, "showFolders": true, "showExtensions": true,
-            "showThumbnails": true, "showHoverPreviews": true, "showHiddenBadges": true,
+            "showThumbnails": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -137,6 +137,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             "zoom": clamp_f64(get_s("zoom"), 0.7, 1.5, fb_f("zoom"), 2),
             "sidebarWidth": clamp_i64(get_s("sidebarWidth"), 160, 600, fb_i("sidebarWidth")),
             "windowOpacity": clamp_f64(get_s("windowOpacity"), 0.0, 1.0, fb_f("windowOpacity"), 2),
+            "brightness": clamp_i64(get_s("brightness"), 50, 150, fb_i("brightness")),
         }),
         "files" => {
             let sort_dir = match get_s("sortDir").and_then(|v| v.as_i64()) {
@@ -159,6 +160,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "showExtensions": get_bool(get_s("showExtensions"), fb_b("showExtensions")),
                 "showThumbnails": get_bool(get_s("showThumbnails"), fb_b("showThumbnails")),
                 "showHoverPreviews": get_bool(get_s("showHoverPreviews"), fb_b("showHoverPreviews")),
+                "loopGifs": get_bool(get_s("loopGifs"), fb_b("loopGifs")),
                 "showHiddenBadges": get_bool(get_s("showHiddenBadges"), fb_b("showHiddenBadges")),
                 "showSearch": get_bool(get_s("showSearch"), fb_b("showSearch")),
                 "searchScope": pick_str(get_s("searchScope"), &SEARCH_SCOPES, fb_str("searchScope")),
@@ -193,6 +195,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "defaultHome": clean_home,
                 "confirmPermanentDelete": get_bool(get_s("confirmPermanentDelete"), fb_b("confirmPermanentDelete")),
                 "restoreTabs": get_bool(get_s("restoreTabs"), fb_b("restoreTabs")),
+                "modalsInNewWindow": get_bool(get_s("modalsInNewWindow"), fb_b("modalsInNewWindow")),
             })
         }
         "keybinds" => {

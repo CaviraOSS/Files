@@ -17,9 +17,11 @@
 	let isStuck = $state(false);
 	let imgLoadError = $state(false);
 	let imageMetadata = $state(null);
+	let previewImg = $state(null);
 	let audioCoverError = $state(false);
 	let showExpandedPreview = $state(false);
 	let imageZoom = $state(1);
+	let lastItemKey = "";
 
 	let videoMetadata = $state(null);
 	let videoDetailsElement = $state(null);
@@ -34,6 +36,7 @@
 
 	let availableApps = $state([]);
 
+	const itemKey = $derived(item ? getItemFullPath(item, directory) : "");
 	const ext = $derived(item && !item.isDirectory ? getFileExtension(item) : "");
 	const preferredApps = $derived.by(() => {
 		if (!ext) return [];
@@ -45,7 +48,9 @@
 	const dropdownOptions = $derived([{ id: "", name: "System Default" }, ...preferredApps]);
 
 	$effect(() => {
-		item?.path || item?.name;
+		const key = itemKey;
+		if (key === lastItemKey) return;
+		lastItemKey = key;
 		resetVideoMetadata();
 		imgLoadError = false;
 		imageMetadata = null;
@@ -55,6 +60,14 @@
 		checksums = {};
 		loadingHash = {};
 		copiedHash = null;
+	});
+
+	$effect(() => {
+		const img = previewImg;
+		const key = itemKey;
+		if (img && img.dataset.path === key && img.complete && img.naturalWidth > 0) {
+			updateImageMetadata(img);
+		}
 	});
 
 	$effect(() => {
@@ -68,7 +81,7 @@
 	});
 
 	function updateImageMetadata(image) {
-		if (!item || image.currentSrc !== new URL(getRawFileUrl(item, directory), image.ownerDocument.baseURI).href) return;
+		if (!item || !image || image.dataset.path !== getItemFullPath(item, directory)) return;
 		imageMetadata = {
 			width: image.naturalWidth || null,
 			height: image.naturalHeight || null,
@@ -220,7 +233,7 @@
 
 {#if item}
 	<div class="pt-0 p-4 pr-1 bg-zinc-950/50 rounded-sm relative">
-		<aside use:hoverScroll pr="3" class="relative isolate w-80 h-full shrink-0 overflow-x-hidden overflow-y-auto flex flex-col gap-5 text-sm">
+		<aside use:hoverScroll pr="3" class="relative isolate w-80 h-full shrink-0 overflow-y-auto flex flex-col gap-5 text-sm">
 			<div
 				class="h-px -mb-px"
 				{@attach (el) => {
@@ -230,7 +243,7 @@
 				}}>
 			</div>
 
-			<div class="sticky top-2 z-30 flex items-start justify-between gap-2 border transition-all duration-300 rounded-xl {isStuck ? 'border-white/10 bg-black/20 backdrop-blur-xl px-2 py-1 scale-x-105' : 'border-transparent'}">
+			<div class="sticky top-2 z-30 flex items-start justify-between gap-2 border transition-all duration-300 rounded-xl backdrop-blur-xl {isTauri ? "pr-4" : ""} {isStuck ? 'border-white/10 bg-black/20 px-2 py-1' : 'border-transparent'}">
 				<div class="flex items-center gap-2.5 min-w-0">
 					<span class="shrink-0 text-zinc-300">
 						{@html icons.material(item.name, "size-5", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : item.isSymbolicLink ? "urlLink" : "textFile"), "size-5")}
@@ -243,19 +256,22 @@
 			</div>
 
 			{#if !item.isDirectory && isSupportedImage(item) && !imgLoadError}
-				<!-- svelte-ignore a11y_click_events_have_key_events -->
-				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-				<img
-					onclick={() => {
-						imageZoom = 1;
-						showExpandedPreview = true;
-					}}
-					src={getRawFileUrl(item, directory)}
-					alt={item.name}
-					loading="lazy"
-					onload={(e) => updateImageMetadata(e.currentTarget)}
-					onerror={() => (imgLoadError = true)}
-					class="w-full max-h-96 object-contain relative select-none cursor-zoom-in rounded-xl" />
+				{#key itemKey}
+					<!-- svelte-ignore a11y_click_events_have_key_events -->
+					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+					<img
+						bind:this={previewImg}
+						data-path={itemKey}
+						onclick={() => {
+							imageZoom = 1;
+							showExpandedPreview = true;
+						}}
+						src={getRawFileUrl(item, directory)}
+						alt={item.name}
+						onload={(e) => updateImageMetadata(e.currentTarget)}
+						onerror={() => (imgLoadError = true)}
+						class="w-full max-h-96 object-contain relative select-none cursor-zoom-in rounded-xl" />
+				{/key}
 			{:else if !item.isDirectory && isVideoFile(item) && inMtp}
 				<div class="w-full py-6 px-4 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2.5 text-zinc-400">
 					{@html icons.get("videoPlay", "size-10")}
@@ -288,9 +304,12 @@
 				{:else}
 					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
 				{/if}
-				<video src={getRawFileUrl(item, directory)} controls controlslist="nodownload noplaybackrate" preload="metadata" class="w-full h-9 -mt-3 rounded-xl bg-zinc-950/80 border border-white/10 scheme-dark opacity-90 hover:opacity-100 transition-opacity">
-					<track kind="captions" />
-				</video>
+				<audio
+					src={getRawFileUrl(item, directory)}
+					controls
+					preload="metadata"
+					class="w-full min-h-10 -mt-3 rounded-xl scheme-dark opacity-90 hover:opacity-100 transition-opacity">
+				</audio>
 			{:else}
 				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
 					{@html icons.material(item.name, "size-12", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : item.isSymbolicLink ? "urlLink" : "textFile"), "size-12")}

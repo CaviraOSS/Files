@@ -1,15 +1,77 @@
 <script>
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
 	import icons from "../icons/index.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { normalizeDirPath } from "#lib/utils/files.js";
+	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 
 	import { apiPlacesPost, isTauri } from "#lib/utils/api.js";
-	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {} } = $props();
+	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {}, onOpenDriveProperties = () => {} } = $props();
 	let busyDrive = $state(null);
 	let driveError = $state("");
+	let deviceMenu = $state(null);
+	let deviceMenuEl = $state(null);
+	let deviceMenuPos = $state({ x: 0, y: 0 });
+
+	function canToggleBlock(drive) {
+		if (!isTauri || drive?.hideFromUI) return false;
+		const mps = Array.isArray(drive.mountpoints) ? drive.mountpoints : [];
+		return mps.every((p) => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"));
+	}
+
+	function openDeviceMenu(e, kind, item) {
+		e.preventDefault();
+		e.stopPropagation();
+		deviceMenu = { kind, item, x: e.clientX, y: e.clientY };
+		deviceMenuPos = { x: e.clientX, y: e.clientY };
+		tick().then(() => {
+			if (!deviceMenuEl || !deviceMenu) return;
+			const rect = deviceMenuEl.getBoundingClientRect();
+			const pad = 8;
+			deviceMenuPos = {
+				x: Math.max(pad, Math.min(deviceMenu.x, window.innerWidth - rect.width - pad)),
+				y: Math.max(pad, Math.min(deviceMenu.y, window.innerHeight - rect.height - pad)),
+			};
+		});
+	}
+
+	function closeDeviceMenu() {
+		deviceMenu = null;
+	}
+
+	async function mtpToggle(dev) {
+		if (!dev || busyDrive) return;
+		busyDrive = dev.id;
+		driveError = "";
+		try {
+			await apiPlacesPost({ action: dev.isMounted ? "unmount" : "mount", uri: dev.uri, path: dev.path });
+			await onDrivesChanged();
+		} catch (err) {
+			driveError = err.message;
+		} finally {
+			busyDrive = null;
+		}
+	}
+
+	$effect(() => {
+		if (!deviceMenu) return;
+		function onDown(e) {
+			if (deviceMenuEl && !deviceMenuEl.contains(e.target)) closeDeviceMenu();
+		}
+		function onKey(e) {
+			if (e.key === "Escape") closeDeviceMenu();
+		}
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		window.addEventListener("resize", closeDeviceMenu);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+			window.removeEventListener("resize", closeDeviceMenu);
+		};
+	});
 	async function driveAction(e, drive, unmount = false) {
 		if (busyDrive) return;
 		if (drive.path && !unmount) return tabManager.openSidebarItem(e, { path: drive.path }, data.user?.home || "/");
@@ -265,26 +327,75 @@
 				{@html icons.get("arrowTop", "size-3 rotate-45")}
 			</Button>
 		</div>
+		{#if driveError}<ErrorBanner error={driveError} onDismiss={() => (driveError = "")} class="mt-1 rounded-xl" />{/if}
 		<div class="flex flex-col gap-1 w-full mt-2">
-			{#if driveError}<span class="text-xs text-red-400 break-words">{driveError}</span>{/if}
-			{#each data.drives.filter((d) => !d.hideFromUI) as drive}
-				<div class="flex items-center gap-1 min-w-0">
-				<Button variant="raw" size="none" disabled={busyDrive !== null} onclick={(e) => drive.path || isTauri ? driveAction(e, drive) : tabManager.openSidebarItem(e, {mode:"drives"}, data.user?.home || "/")} class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900 flex items-center gap-4 min-w-0 cursor-pointer">
-					<span class="shrink-0">
-						{@html icons.material(drive?.detectedOS === "Windows" ? "windows" : "storage", "size-5 -mt-0.5", true) || icons.get(drive?.detectedOS === "Windows" ? "windows" : "sdcard", "size-5")}
-					</span>
-					<span class="truncate">{busyDrive === drive.deviceNode ? "Working..." : drive.display}</span>
-				</Button>
-				{#if isTauri && drive.isMounted && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}<Button variant="raw" size="none" title="Unmount" disabled={busyDrive !== null} onclick={(e) => driveAction(e, drive, true)} class="shrink-0 px-2">⏏</Button>{/if}
+			{#each data.drives.filter((d) => !d.hideFromUI) as drive (drive.deviceNode)}
+				{@const active = tabManager.currentMode === "files" && drive.path && tabManager.currentTabPath === drive.path}
+				{@const showUnmount = canToggleBlock(drive) && drive.isMounted}
+				<div
+					role="presentation"
+					oncontextmenu={(e) => openDeviceMenu(e, "drive", drive)}
+					class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} transition-colors">
+					<Button
+						variant="raw"
+						size="none"
+						disabled={busyDrive !== null}
+						onclick={(e) => (drive.path || isTauri ? driveAction(e, drive) : tabManager.openSidebarItem(e, { mode: "drives" }, data.user?.home || "/"))}
+						class="grow min-w-0 px-4 py-2 flex items-center gap-4 cursor-pointer">
+						<span class="shrink-0">
+							{@html icons.material(drive?.detectedOS === "Windows" ? "windows" : "storage", "size-5 -mt-0.5", true) || icons.get(drive?.detectedOS === "Windows" ? "windows" : "sdcard", "size-5")}
+						</span>
+						<span class="truncate">{busyDrive === drive.deviceNode ? "Working..." : drive.display}</span>
+					</Button>
+					{#if showUnmount}
+						<Button
+							variant="raw"
+							size="none"
+							title="Unmount"
+							aria-label={`Unmount ${drive.display}`}
+							disabled={busyDrive !== null}
+							onclick={(e) => {
+								e.stopPropagation();
+								driveAction(e, drive, true);
+							}}
+							class="mr-2 p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer disabled:opacity-40">
+							{@html icons.get("unmount", "size-4")}
+						</Button>
+					{/if}
 				</div>
 			{/each}
 			{#each data.mtp ?? [] as dev (dev.id)}
-				<Button variant="raw" size="none" onclick={(e) => tabManager.openSidebarItem(e, dev.path ? { path: dev.path } : { mode: "drives" }, data.user?.home || "/")} class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900 flex items-center gap-4 min-w-0 cursor-pointer">
-					<span class="shrink-0">
-						{@html icons.material("android", "size-5 -mt-0.5") || icons.get("android", "size-5")}
-					</span>
-					<span class="truncate">{dev.display}</span>
-				</Button>
+				{@const active = tabManager.currentMode === "files" && dev.path && tabManager.currentTabPath.startsWith(dev.path)}
+				<div
+					role="presentation"
+					oncontextmenu={(e) => openDeviceMenu(e, "mtp", dev)}
+					class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} transition-colors">
+					<Button
+						variant="raw"
+						size="none"
+						onclick={(e) => tabManager.openSidebarItem(e, dev.path ? { path: dev.path } : { mode: "drives" }, data.user?.home || "/")}
+						class="grow min-w-0 px-4 py-2 flex items-center gap-4 cursor-pointer">
+						<span class="shrink-0">
+							{@html icons.material("android", "size-5 -mt-0.5") || icons.get("android", "size-5")}
+						</span>
+						<span class="truncate">{busyDrive === dev.id ? "Working..." : dev.display}</span>
+					</Button>
+					{#if dev.isMounted && dev.uri && !dev.uri.startsWith("kmtp://")}
+						<Button
+							variant="raw"
+							size="none"
+							title="Unmount"
+							aria-label={`Unmount ${dev.display}`}
+							disabled={busyDrive !== null}
+							onclick={(e) => {
+								e.stopPropagation();
+								mtpToggle(dev);
+							}}
+							class="mr-2 p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer disabled:opacity-40">
+							{@html icons.get("unmount", "size-4")}
+						</Button>
+					{/if}
+				</div>
 			{/each}
 		</div>
 	</div>
@@ -328,3 +439,62 @@
 	class="group w-2 mb-2 shrink-0 self-stretch flex items-center justify-center cursor-col-resize touch-none select-none outline-none">
 	<div class="h-full w-0.5 rounded-full transition-colors duration-150 {dragging ? 'bg-zinc-400' : 'bg-transparent group-hover:bg-zinc-600/80 group-focus-visible:bg-zinc-400'}"></div>
 </div>
+
+{#if deviceMenu}
+	{@const isMtp = deviceMenu.kind === "mtp"}
+	{@const target = deviceMenu.item}
+	{@const canMountToggle = isMtp ? Boolean(target.uri && !target.uri.startsWith("kmtp://")) : canToggleBlock(target)}
+	{@const hasPath = Boolean(target.path)}
+	<div
+		bind:this={deviceMenuEl}
+		role="menu"
+		tabindex="-1"
+		oncontextmenu={(e) => e.preventDefault()}
+		style:left={`${deviceMenuPos.x}px`}
+		style:top={`${deviceMenuPos.y}px`}
+		class="fixed z-50 w-48 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl py-1.5 px-1.25 flex flex-col gap-0.5 text-xs select-none">
+		{#if canMountToggle}
+			<Button
+				variant="menu"
+				size="none"
+				role="menuitem"
+				disabled={busyDrive !== null}
+				onclick={(e) => {
+					closeDeviceMenu();
+					if (isMtp) mtpToggle(target);
+					else driveAction(e, target, Boolean(target.isMounted));
+				}}
+				class="px-2.5 py-1.5">
+				<span class="shrink-0 text-zinc-400">{@html icons.get(target.isMounted ? "unmount" : "drive", "size-3.5")}</span>
+				<span class="truncate">{target.isMounted ? "Unmount" : "Mount"}</span>
+			</Button>
+		{/if}
+		<Button
+			variant="menu"
+			size="none"
+			role="menuitem"
+			disabled={!hasPath}
+			onclick={() => {
+				closeDeviceMenu();
+				if (target.path) tabManager.addTab(target.path);
+			}}
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>
+			<span class="truncate">Open in new tab</span>
+		</Button>
+		<div class="my-1 border-t border-white/10"></div>
+		<Button
+			variant="menu"
+			size="none"
+			role="menuitem"
+			onclick={() => {
+				const id = isMtp ? target.id : target.deviceNode;
+				closeDeviceMenu();
+				onOpenDriveProperties(id);
+			}}
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400">{@html icons.get("info", "size-3.5")}</span>
+			<span class="truncate">Properties</span>
+		</Button>
+	</div>
+{/if}

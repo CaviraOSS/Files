@@ -84,6 +84,7 @@ const DEFAULTS = {
 		zoom: 1,
 		sidebarWidth: 256,
 		windowOpacity: 0.9,
+		brightness: 100,
 	},
 	files: {
 		viewMode: 'grid',
@@ -100,6 +101,7 @@ const DEFAULTS = {
 		showExtensions: true,
 		showThumbnails: true,
 		showHoverPreviews: true,
+		loopGifs: false,
 		showHiddenBadges: true,
 		showSearch: false,
 		searchScope: 'here',
@@ -109,6 +111,7 @@ const DEFAULTS = {
 		defaultHome: '',
 		confirmPermanentDelete: true,
 		restoreTabs: true,
+		modalsInNewWindow: false,
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...DEFAULT_THEME },
@@ -146,6 +149,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			zoom: clamp(src.zoom ?? base.zoom, 0.7, 1.5, base.zoom, 2),
 			sidebarWidth: clamp(src.sidebarWidth ?? base.sidebarWidth, 160, 600, base.sidebarWidth),
 			windowOpacity: clamp(src.windowOpacity ?? base.windowOpacity, 0, 1, base.windowOpacity, 2),
+			brightness: clamp(src.brightness ?? base.brightness, 50, 150, base.brightness),
 		};
 	}
 	if (key === 'files') {
@@ -165,6 +169,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			showExtensions: bool(src.showExtensions, base.showExtensions),
 			showThumbnails: bool(src.showThumbnails, base.showThumbnails),
 			showHoverPreviews: bool(src.showHoverPreviews, base.showHoverPreviews),
+			loopGifs: bool(src.loopGifs, base.loopGifs),
 			showHiddenBadges: bool(src.showHiddenBadges, base.showHiddenBadges),
 			showSearch: bool(src.showSearch, base.showSearch),
 			searchScope: pick(src.searchScope, SEARCH_SCOPES, base.searchScope),
@@ -177,6 +182,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			defaultHome: home ? home.replace(/\/+/g, '/').replace(/\/$/, '') || '/' : '',
 			confirmPermanentDelete: bool(src.confirmPermanentDelete, base.confirmPermanentDelete),
 			restoreTabs: bool(src.restoreTabs, base.restoreTabs),
+			modalsInNewWindow: bool(src.modalsInNewWindow, base.modalsInNewWindow),
 		};
 	}
 	if (key === 'keybinds') {

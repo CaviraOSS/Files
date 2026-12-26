@@ -18,6 +18,7 @@
 		showExtensions = true,
 		showThumbnails = true,
 		showHoverPreviews = true,
+		loopGifs = false,
 		showHiddenBadges = true,
 		selectedKeys = $bindable(new Set()),
 		focusedKey = $bindable(null),
@@ -57,6 +58,10 @@
 	let activeVideoTask = null;
 	let frameCycleTimer = null;
 	let frameCycleKey = null;
+
+	function isGifFile(item) {
+		return item.extension?.toLowerCase() === ".gif" || item.mime === "image/gif" || item.name?.toLowerCase().endsWith(".gif");
+	}
 
 	function displayName(item) {
 		if (showExtensions || item.isDirectory || !item.name) return item.name;
@@ -550,12 +555,13 @@
 									</span>
 								{:else if isSupportedImage(item)}
 									{#if showThumbnails && imageThumbErrors[itemKey] !== "both"}
+										{@const rawGif = loopGifs && isGifFile(item)}
 										<img
-											src={imageThumbErrors[itemKey] === "thumb" ? getRawFileUrl(item, directory) : getThumbnailUrl(item, directory)}
+											src={rawGif || imageThumbErrors[itemKey] === "thumb" ? getRawFileUrl(item, directory) : getThumbnailUrl(item, directory)}
 											alt={item.name}
 											loading="lazy"
 											onerror={() => {
-												imageThumbErrors = { ...imageThumbErrors, [itemKey]: imageThumbErrors[itemKey] === "thumb" ? "both" : "thumb" };
+												imageThumbErrors = { ...imageThumbErrors, [itemKey]: rawGif || imageThumbErrors[itemKey] === "thumb" ? "both" : "thumb" };
 											}}
 											class="w-full h-full object-cover object-center" />
 									{:else}

@@ -16,7 +16,6 @@
 	import Dropdown from "#lib/components/Dropdown.svelte";
 	import Tabs from "#lib/components/Tabs.svelte";
 	import Input from "#lib/components/Input.svelte";
-	import Alerts from "#lib/components/Alerts.svelte";
 	import AppAssociationsModal from "#lib/includes/Apps.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import ColorPicker from "#lib/components/ColorPicker.svelte";
@@ -149,6 +148,7 @@
 	const showZoom = $derived(hit("appearance", "interface scale zoom text size ctrl"));
 	const showSidebarWidth = $derived(hit("appearance", "sidebar width resize divider aside"));
 	const showWindowOpacity = $derived(hit("appearance", "window opacity transparency alpha tauri desktop"));
+	const showBrightness = $derived(hit("appearance", "brightness filter dim light exposure"));
 	const showViewMode = $derived(hit("files", "default view mode layout list grid columns"));
 	const showGridSize = $derived(hit("files", "grid item size thumbnail width card"));
 	const showSortBy = $derived(hit("files", "sort by name modified created accessed size type extension permissions owner"));
@@ -163,6 +163,7 @@
 	const showExtensions = $derived(hit("files", "file extensions suffix visibility"));
 	const showThumbnails = $derived(hit("files", "thumbnails previews images videos audio"));
 	const showHoverPreviews = $derived(hit("files", "hover previews video frame cycle"));
+	const showLoopGifs = $derived(hit("files", "loop gifs animated play"));
 	const showHiddenBadges = $derived(hit("files", "hidden badges indicator label"));
 	const showDoubleClick = $derived(hit("files", "double click single click open interaction"));
 	const showSearchBarOpt = $derived(hit("files", "show search bar toolbar expanded"));
@@ -170,6 +171,7 @@
 	const showStartupFolder = $derived(hit("general", "startup folder default home directory"));
 	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
+	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate dolphin operations"));
 	const showCacheTotal = $derived(hit("storage", "total cached data storage clear all"));
 	const showLocations = $derived(hit("storage", "locations cache directory database directory path"));
 	const showAboutCard = $derived(hit("about", PUBLIC_APP_NAME, "about app logo version"));
@@ -183,12 +185,12 @@
 	const hasBlurMatches = $derived(showBlurToggles || filteredBlurFields.length > 0);
 	const hasAnimMatches = $derived(showAnimToggles || filteredAnimFields.length > 0);
 
-	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity);
+	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showBrightness);
 	const hasLayoutMatches = $derived(showViewMode || showGridSize);
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
-	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showHiddenBadges);
+	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow);
 	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
 	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
 
@@ -428,10 +430,8 @@
 	});
 </script>
 
-<Alerts />
-
 <main class="grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
-	<PageHeader class="p-3 px-4" icon="cog" title="Settings" error={errorMsg}>
+	<PageHeader class="p-3 px-4" icon="cog" title="Settings" error={errorMsg} onDismissError={() => (errorMsg = null)}>
 		{#if !isSearching && (activeSection === "appearance" || activeSection === "colors" || activeSection === "effects" || activeSection === "files" || activeSection === "general" || activeSection === "keybinds")}
 			<Button variant="pill" size="xs" onclick={() => (activeSection === "effects" ? resetEffects() : resetSection(activeSection === "colors" ? "theme" : activeSection))} disabled={appConfig.saving}>
 				{@html icons.get("rotateLeft", "size-3.5")}
@@ -574,6 +574,25 @@
 										bind:value={() => Math.round((appConfig.values.appearance.windowOpacity ?? CONFIG_DEFAULTS.appearance.windowOpacity) * 100), (v) => setAppearance({ windowOpacity: v / 100 })} />
 								</div>
 							{/if}
+
+							{#if showBrightness}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-3">
+										<div>
+											<div class="text-sm text-zinc-200">Brightness</div>
+											<div class="text-xs text-zinc-500 mt-0.5">Adjusts overall app brightness</div>
+										</div>
+										<span class="text-xs text-zinc-300 tabular-nums shrink-0">{appConfig.values.appearance.brightness ?? CONFIG_DEFAULTS.appearance.brightness}%</span>
+									</div>
+									<Slider
+										title="Brightness"
+										defaultValue={CONFIG_DEFAULTS.appearance.brightness}
+										min={50}
+										max={150}
+										step={1}
+										bind:value={() => appConfig.values.appearance.brightness ?? CONFIG_DEFAULTS.appearance.brightness, (v) => setAppearance({ brightness: v })} />
+								</div>
+							{/if}
 						</div>
 					</div>
 				{/if}
@@ -617,7 +636,7 @@
 								<div class={rowCls}>
 									<div>
 										<div class="text-sm text-zinc-200">Window blur</div>
-										<div class="text-xs text-zinc-500 mt-0.5">Native blur behind the desktop window (Windows/macOS). On Linux/Wayland, configure blur in your compositor (e.g. Hyprland/KWin).</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Toggle native blur behind the desktop window (Windows/macOS/Hyprland). On Hyprland, blur strength uses decoration:blur:size in your compositor config.</div>
 									</div>
 									<Switch disabled={!appConfig.values.blur.enabled} bind:checked={() => appConfig.values.blur.windowEnabled, (v) => setBlur({ windowEnabled: v }, { debounce: 0 })} />
 								</div>
@@ -864,6 +883,15 @@
 									<Switch disabled={!appConfig.values.files.showThumbnails} bind:checked={() => appConfig.values.files.showHoverPreviews, (v) => setFiles({ showHoverPreviews: v }, { debounce: 0 })} />
 								</div>
 							{/if}
+							{#if showLoopGifs}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Loop GIFs</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Keep GIF thumbnails playing and looping</div>
+									</div>
+									<Switch disabled={!appConfig.values.files.showThumbnails} bind:checked={() => appConfig.values.files.loopGifs, (v) => setFiles({ loopGifs: v }, { debounce: 0 })} />
+								</div>
+							{/if}
 							{#if showHiddenBadges}
 								<div class={rowCls}>
 									<div>
@@ -1048,6 +1076,16 @@
 										<div class="text-xs text-zinc-500 mt-0.5">Ask before permanently deleting files or emptying Trash</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.confirmPermanentDelete, (v) => setGeneral({ confirmPermanentDelete: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showModalsNewWindow}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Open modals in new windows</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Pop out dialogs and the operations window like Dolphin. On web, all modals open in separate browser windows; on desktop, the operations popout opens in a native window.</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.general.modalsInNewWindow, (v) => setGeneral({ modalsInNewWindow: v }, { debounce: 0 })} />
 								</div>
 							{/if}
 						</div>

@@ -1,7 +1,7 @@
 <script>
 	import icons from "#lib/icons";
 	import { apiPlacesGet, apiPlacesPost } from "#lib/utils/api.js";
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
 	import { formatBytes } from "#lib/utils/format.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
@@ -10,7 +10,8 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 
-	let { onOpenPath = () => {}, onDrivesChanged = async () => {} } = $props();
+	let { onOpenPath = () => {}, onDrivesChanged = async () => {}, highlightNode = null, onHighlightDone = () => {} } = $props();
+	let activeHighlight = $state(null);
 
 	let data = $state({
 		drives: [],
@@ -134,7 +135,7 @@
 				user: json.user ?? null,
 			};
 		} catch (error) {
-			errorMsg = error.message;
+			errorMsg = `Drives unavailable: ${error.message}`;
 		} finally {
 			loading = false;
 		}
@@ -170,6 +171,30 @@
 	}
 
 	onMount(loadDrives);
+
+	$effect(() => {
+		const target = highlightNode;
+		if (!target || loading) return;
+		const block = allDrives.find((d) => d.deviceNode === target);
+		const mtp = !block ? allMtp.find((d) => d.id === target) : null;
+		if (!block && !mtp) return;
+		if (block) {
+			const groupKey = block.parentDevice || block.deviceNode;
+			const next = new Set(expandedGroups);
+			next.add(groupKey);
+			expandedGroups = next;
+		}
+		expandedNode = target;
+		activeHighlight = target;
+		onHighlightDone();
+		tick().then(() => {
+			document.querySelector(`[data-drive-row="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+		});
+		const timer = setTimeout(() => {
+			if (activeHighlight === target) activeHighlight = null;
+		}, 2350);
+		return () => clearTimeout(timer);
+	});
 
 	function getUsePct(drive) {
 		if (drive.fsUsePercent) {
@@ -250,7 +275,7 @@
 </script>
 
 <main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
-	<PageHeader class="p-3 px-4" title="Drives & Partitions" badge={`${allDrives.length} total`} error={errorMsg ? `Drives unavailable: ${errorMsg}` : ""}>
+	<PageHeader class="p-3 px-4" title="Drives & Partitions" badge={`${allDrives.length} total`} error={errorMsg} onDismissError={() => (errorMsg = "")}>
 		<div class="flex items-center gap-3">
 			<div class="text-xs text-zinc-400 tabular-nums hidden sm:block">
 				<span class="text-zinc-200 font-medium">{mountedCount} mounted</span>
@@ -330,11 +355,12 @@
 									Usage {sortKey === "fsUsedBytes" ? (sortDir === 1 ? "↑" : "↓") : ""}
 								</Button>
 							</th>
-							<th class="py-2.5 pl-3 pr-4 font-medium text-right">
+							<th class="py-2.5 px-3 font-medium text-right">
 								<Button variant="raw" size="none" onclick={() => toggleSort("sizeBytes")} class="hover:text-white cursor-pointer">
 									Size {sortKey === "sizeBytes" ? (sortDir === 1 ? "↑" : "↓") : ""}
 								</Button>
 							</th>
+							<th class="py-2.5 pl-3 pr-4 font-medium text-right">Actions</th>
 						</tr>
 					</thead>
 					<tbody class="divide-y divide-white/5">
@@ -345,7 +371,7 @@
 							{@const model = [group.drives[0]?.vendor, group.drives[0]?.model].filter(Boolean).join(" ")}
 							{@const smartDev = group.drives.find((d) => d.smartSupported)?.smartDevice || null}
 							<tr class="bg-white/3 border-y border-white/5">
-								<td colspan="5" class="px-2 py-1.5">
+								<td colspan="6" class="px-2 py-1.5">
 									<div class="flex items-center gap-2">
 										<Button variant="raw" size="none" onclick={() => toggleGroup(group.device)} class="grow min-w-0 flex items-center gap-2 px-2 py-1 rounded-lg text-left hover:bg-white/5 transition-colors cursor-pointer">
 											{@html icons.get("chevronRight", `size-3 text-zinc-400 transition-transform ${expanded ? "rotate-90" : ""}`)}
@@ -372,7 +398,8 @@
 								{#each group.drives as drive (drive.deviceNode)}
 									{@const usePct = getUsePct(drive)}
 									{@const isExpanded = expandedNode === drive.deviceNode}
-									<tr onclick={() => toggleExpand(drive.deviceNode)} class="hover:bg-white/5 transition-colors text-zinc-300 cursor-pointer {isExpanded ? 'bg-white/3' : ''}">
+									{@const isHighlighted = activeHighlight === drive.deviceNode}
+									<tr data-drive-row={drive.deviceNode} onclick={() => toggleExpand(drive.deviceNode)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'}">
 										<td class="py-2.5 pl-14 pr-2">
 											<div class="flex items-center gap-2 min-w-0">
 												<span class="text-xs text-zinc-200">{drive.deviceNode}</span>
@@ -384,9 +411,6 @@
 												{/if}
 											</div>
 											<div class="text-xs text-zinc-500 truncate max-w-xs">{drive.display}</div>
-											{#if !drive.hideFromUI && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
-												<div onclick={(e) => e.stopPropagation()}><Button variant="default" size="xs" disabled={driveBusy !== null} onclick={() => blockAction(drive)}>{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}</Button></div>
-											{/if}
 										</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-400 max-w-0 truncate" title={drive.path || ""}>{drive.path || "—"}</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-400 uppercase hidden md:table-cell">{drive.fsType}</td>
@@ -400,12 +424,28 @@
 												<span class="text-xs text-zinc-500">{drive.isMounted ? "Mounted" : "Unmounted"}</span>
 											{/if}
 										</td>
-										<td class="py-2.5 pl-3 pr-4 text-xs text-zinc-200 text-right whitespace-nowrap tabular-nums">{drive.size}</td>
+										<td class="py-2.5 px-3 text-xs text-zinc-200 text-right whitespace-nowrap tabular-nums">{drive.size}</td>
+										<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
+											{#if !drive.hideFromUI && drive.mountpoints.every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
+												<!-- svelte-ignore a11y_click_events_have_key_events -->
+												<!-- svelte-ignore a11y_no_static_element_interactions -->
+												<div class="inline-flex items-center gap-1.5" onclick={(e) => e.stopPropagation()}>
+													<Button
+														variant={drive.isMounted ? "default" : "primary"}
+														size="xs"
+														disabled={driveBusy !== null}
+														onclick={() => blockAction(drive)}
+														class={drive.isMounted ? "" : "bg-white/10 hover:bg-white/15 font-normal text-zinc-100"}>
+														{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}
+													</Button>
+												</div>
+											{/if}
+										</td>
 									</tr>
 
 									{#if isExpanded}
 										<tr class="bg-white/3">
-											<td colspan="5" class="pl-18 pr-4 py-3">
+											<td colspan="6" class="pl-18 pr-4 py-3">
 												<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
 													<div><span class="text-zinc-500 block">Model / Vendor</span><span class="text-zinc-300">{[drive.vendor, drive.model].filter(Boolean).join(" ") || "—"}</span></div>
 													<div><span class="text-zinc-500 block">Transport / Media</span><span class="text-zinc-300 uppercase">{drive.transport} · {drive.mediaType}</span></div>
@@ -452,11 +492,12 @@
 					<tbody class="divide-y divide-white/5">
 						{#each allMtp as dev (dev.id)}
 							{@const isExpanded = expandedNode === dev.id}
+							{@const isHighlighted = activeHighlight === dev.id}
 							{@const busy = mtpBusy === dev.id}
 							{@const total = (dev.storages ?? []).reduce((s, x) => s + (x.sizeBytes || 0), 0)}
 							{@const used = (dev.storages ?? []).reduce((s, x) => s + (x.usedBytes || 0), 0)}
 							{@const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0}
-							<tr onclick={() => toggleExpand(dev.id)} class="hover:bg-white/5 transition-colors text-zinc-300 cursor-pointer {isExpanded ? 'bg-white/3' : ''}">
+							<tr data-drive-row={dev.id} onclick={() => toggleExpand(dev.id)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'}">
 								<td class="py-2.5 pl-4 pr-2">
 									<div class="flex items-center gap-2 min-w-0">
 										<span class="shrink-0 text-zinc-400">{@html icons.get("android", "size-4")}</span>
@@ -857,3 +898,18 @@
 		</Modal>
 	{/if}
 </main>
+
+<style>
+	@keyframes drive-blink {
+		0%, 100% {
+			background-color: transparent;
+		}
+		50% {
+			background-color: rgba(255, 255, 255, 0.08);
+		}
+	}
+
+	.drive-blink {
+		animation: drive-blink 0.45s ease-in-out 5;
+	}
+</style>

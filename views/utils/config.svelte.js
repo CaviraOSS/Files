@@ -8,6 +8,7 @@ const LOCAL_KEYS = {
 	zoom: "files:config.zoom",
 	sidebarWidth: "files:config.sidebarWidth",
 	windowOpacity: "files:config.windowOpacity",
+	brightness: "files:config.brightness",
 	view: "files:config.view",
 	general: "files:config.general",
 	keybinds: "files:config.keybinds",
@@ -24,6 +25,7 @@ export const CONFIG_DEFAULTS = {
 		zoom: 1,
 		sidebarWidth: 256,
 		windowOpacity: 0.9,
+		brightness: 100,
 	},
 	files: {
 		viewMode: "grid",
@@ -40,6 +42,7 @@ export const CONFIG_DEFAULTS = {
 		showExtensions: true,
 		showThumbnails: true,
 		showHoverPreviews: true,
+		loopGifs: false,
 		showHiddenBadges: true,
 		showSearch: false,
 		searchScope: "here",
@@ -49,6 +52,7 @@ export const CONFIG_DEFAULTS = {
 		defaultHome: "",
 		confirmPermanentDelete: true,
 		restoreTabs: true,
+		modalsInNewWindow: false,
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...THEME_DEFAULTS },
@@ -124,6 +128,10 @@ class ConfigStore {
 			if (o !== null && Number.isFinite(Number(o))) {
 				this.values.appearance.windowOpacity = Math.min(1, Math.max(0, Number(Number(o).toFixed(2))));
 			}
+			const br = localStorage.getItem(LOCAL_KEYS.brightness);
+			if (br !== null && Number.isFinite(Number(br))) {
+				this.values.appearance.brightness = Math.round(Math.min(150, Math.max(50, Number(br))));
+			}
 		} catch {}
 
 		const view = readJson(LOCAL_KEYS.view);
@@ -168,6 +176,7 @@ class ConfigStore {
 				localStorage.setItem(LOCAL_KEYS.zoom, String(this.values.appearance.zoom));
 				localStorage.setItem(LOCAL_KEYS.sidebarWidth, String(this.values.appearance.sidebarWidth));
 				localStorage.setItem(LOCAL_KEYS.windowOpacity, String(this.values.appearance.windowOpacity));
+				localStorage.setItem(LOCAL_KEYS.brightness, String(this.values.appearance.brightness));
 			} else if (key === "files") {
 				writeJson(LOCAL_KEYS.view, this.values.files);
 			} else if (key === "general") {
@@ -266,6 +275,10 @@ class ConfigStore {
 			if (Object.hasOwn(normalized, "windowOpacity")) {
 				const raw = Number(normalized.windowOpacity);
 				normalized.windowOpacity = Math.min(1, Math.max(0, Number.isFinite(raw) ? Number(raw.toFixed(2)) : CONFIG_DEFAULTS.appearance.windowOpacity));
+			}
+			if (Object.hasOwn(normalized, "brightness")) {
+				const raw = Number(normalized.brightness);
+				normalized.brightness = Math.round(Math.min(150, Math.max(50, Number.isFinite(raw) ? raw : CONFIG_DEFAULTS.appearance.brightness)));
 			}
 		}
 		const next = { ...this.values[key], ...normalized };

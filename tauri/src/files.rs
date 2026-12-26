@@ -692,6 +692,16 @@ fn empty_resp(status: StatusCode) -> Response<Vec<u8>> {
 }
 
 pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if req.method() == "OPTIONS" {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Range")
+            .body(Vec::new())
+            .unwrap();
+    }
+    let is_head = req.method() == "HEAD";
     let uri = req.uri();
     let path_str = uri.path();
     let query: HashMap<String, String> = uri
@@ -806,6 +816,8 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
             .unwrap();
     }
 
+    const MAX_RANGE: u64 = 2 * 1024 * 1024;
+    const MAX_MEDIA_FULL: u64 = 32 * 1024 * 1024;
     let size = meta.len();
     let mime = if ext == "ts" {
         ts_mime(&local, size)
@@ -813,12 +825,26 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
         mime_from_ext(&ext)
     };
     let sandbox = matches!(ext.as_str(), "svg" | "svgz" | "html" | "htm" | "xhtml" | "xml") || mime == "image/svg+xml";
-
+    let is_media = is_video_ext(&ext) || is_audio_ext(&ext) || mime.starts_with("video/") || mime.starts_with("audio/");
     let range_hdr = req
         .headers()
         .get("range")
         .and_then(|v| v.to_str().ok())
         .map(String::from);
+
+    if is_head {
+        let mut builder = Response::builder()
+            .status(StatusCode::OK)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Type", mime)
+            .header("Content-Length", size);
+        if sandbox {
+            builder = builder.header("Content-Security-Policy", "default-src 'none'; sandbox");
+        }
+        return builder.body(Vec::new()).unwrap();
+    }
 
     let (status, start, end) = if let Some(rh) = range_hdr {
         let Some(spec) = rh.strip_prefix("bytes=") else {
@@ -842,12 +868,12 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
             };
             size.saturating_sub(suffix)
         };
-        let end = if !s_str.is_empty() && !e_str.is_empty() {
+        let raw_end = if !s_str.is_empty() && !e_str.is_empty() {
             e_str.parse::<u64>().unwrap_or(size - 1).min(size - 1)
         } else {
             size - 1
         };
-        if start >= size || start > end {
+        if start >= size || start > raw_end {
             return Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header("Access-Control-Allow-Origin", "*")
@@ -855,7 +881,10 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 .body(Vec::new())
                 .unwrap();
         }
+        let end = raw_end.min(start.saturating_add(MAX_RANGE - 1)).min(size - 1);
         (StatusCode::PARTIAL_CONTENT, start, end)
+    } else if is_media && size > MAX_MEDIA_FULL {
+        (StatusCode::PARTIAL_CONTENT, 0, MAX_RANGE - 1)
     } else {
         (StatusCode::OK, 0, size.saturating_sub(1))
     };

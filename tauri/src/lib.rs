@@ -21,7 +21,88 @@ fn close_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn set_window_blur(window: tauri::WebviewWindow, enabled: bool, radius: f64) -> Result<bool, String> {
+fn open_sub_window(
+    app: tauri::AppHandle,
+    label: String,
+    url: String,
+    title: String,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(url.into()))
+        .title(title)
+        .inner_size(width.max(320.0), height.max(200.0))
+        .min_inner_size(320.0, 200.0)
+        .transparent(true)
+        .decorations(true)
+        .resizable(true)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn close_sub_window(app: tauri::AppHandle, label: String) {
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_hyprland_blur(enabled: bool) -> Result<bool, String> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return Ok(false);
+    }
+    let pid = std::process::id() as u64;
+    let mut addr = None;
+    for attempt in 0..4 {
+        let out = std::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(false);
+        }
+        let clients: serde_json::Value =
+            serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        addr = clients
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| c.get("pid").and_then(|v| v.as_u64()) == Some(pid))
+            })
+            .and_then(|c| c.get("address").and_then(|v| v.as_str()).map(String::from));
+        if addr.is_some() || attempt == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    let Some(addr) = addr else {
+        return Ok(false);
+    };
+    let target = format!("address:{addr}");
+    let val = if enabled { "false" } else { "true" };
+    for prop in ["no_blur", "noblur"] {
+        let res = std::process::Command::new("hyprctl")
+            .args(["setprop", &target, prop, val])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&res.stdout);
+        if res.status.success() && !text.contains("prop not found") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+async fn set_window_blur(window: tauri::WebviewWindow, enabled: bool, radius: f64) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         use tauri::window::{Effect, EffectState, EffectsBuilder};
@@ -48,7 +129,14 @@ fn set_window_blur(window: tauri::WebviewWindow, enabled: bool, radius: f64) -> 
         };
         return res.map(|_| true).map_err(|e| e.to_string());
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (window, radius);
+        return tokio::task::spawn_blocking(move || set_hyprland_blur(enabled))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (window, enabled, radius);
         Ok(false)
@@ -58,12 +146,17 @@ fn set_window_blur(window: tauri::WebviewWindow, enabled: bool, radius: f64) -> 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .register_uri_scheme_protocol("files", |ctx, req| {
-            let state = ctx.app_handle().state::<AppState>();
-            files::handle_protocol(&state, req)
+        .register_asynchronous_uri_scheme_protocol("files", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<AppState>();
+                responder.respond(files::handle_protocol(&state, req));
+            });
         })
         .invoke_handler(tauri::generate_handler![
             close_app,
+            open_sub_window,
+            close_sub_window,
             set_window_blur,
             config::config_get,
             config::config_post,

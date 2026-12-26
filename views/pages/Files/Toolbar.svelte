@@ -22,6 +22,7 @@
 		showExtensions = $bindable(true),
 		showThumbnails = $bindable(true),
 		showHoverPreviews = $bindable(true),
+		loopGifs = $bindable(false),
 		showHiddenBadges = $bindable(true),
 		sortKey = $bindable("name"),
 		sortDir = $bindable(1),
@@ -341,6 +342,10 @@
 						<div class="flex items-center justify-between">
 							<span class="text-sm text-zinc-400">Hover previews</span>
 							<Switch bind:checked={showHoverPreviews} disabled={!showThumbnails} />
+						</div>
+						<div class="flex items-center justify-between">
+							<span class="text-sm text-zinc-400">Loop GIFs</span>
+							<Switch bind:checked={loopGifs} disabled={!showThumbnails} />
 						</div>
 						<div class="flex items-center justify-between">
 							<span class="text-sm text-zinc-400">Hidden badges</span>

@@ -48,6 +48,25 @@ export function formatRatio(w, h) {
 
 export async function copyText(val) {
 	if (!val) return false;
-	await navigator.clipboard.writeText(val);
-	return true;
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(val);
+			return true;
+		}
+	} catch {}
+	try {
+		const el = document.createElement('textarea');
+		el.value = String(val);
+		el.setAttribute('readonly', '');
+		el.style.position = 'fixed';
+		el.style.top = '-9999px';
+		el.style.opacity = '0';
+		document.body.appendChild(el);
+		el.select();
+		const ok = document.execCommand('copy');
+		el.remove();
+		return ok;
+	} catch {
+		return false;
+	}
 }

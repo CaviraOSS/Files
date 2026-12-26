@@ -1,6 +1,6 @@
 <script>
 	import { PUBLIC_APP_NAME } from "$app/env/public";
-	import { apiPlacesGet, isTauri } from "#lib/utils/api.js";
+	import { apiPlacesGet, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { applyTheme } from "#lib/utils/theme.js";
 	import { onMount } from "svelte";
 
@@ -21,6 +21,8 @@
 	import Progress from "#lib/components/Progress.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import Alerts from "#lib/components/Alerts.svelte";
+	import Tooltip from "#lib/components/Tooltip.svelte";
 	import Aside from "#lib/includes/Aside_0.svelte";
 
 	applyTheme();
@@ -36,8 +38,57 @@
 		mtp: [],
 	});
 
+	const OPS_LOCK_KEY = "files:config.persistOpsPopup";
+	const isOpsWindow = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("win") === "operations";
 	let showOperations = $state(false);
+	let persistOpsPopup = $state(false);
+	let opsPanelEl = $state(null);
+	let opsBtnEl = $state(null);
+	let opsMirror = $state([]);
 	let isNativeApp = $state(false);
+	let focusedDrive = $state(null);
+	const opsList = $derived(isOpsWindow ? opsMirror : $operations);
+	const opsActiveCount = $derived(isOpsWindow ? opsMirror.filter((op) => ["running", "paused", "pausing", "resuming", "cancelling"].includes(op.status)).length : $activeOperationCount);
+	const useNativeOpsWin = $derived(isNativeApp && Boolean(appConfig.values.general.modalsInNewWindow));
+
+	function openOperations() {
+		if (useNativeOpsWin) {
+			tauriInvoke("open_sub_window", {
+				label: "ops-window",
+				url: "/?win=operations",
+				title: "File operations",
+				width: 420,
+				height: 520,
+			}).catch((err) => console.error("Failed to open operations window:", err));
+			return;
+		}
+		showOperations = !showOperations;
+	}
+
+	function emitOpsSync() {
+		if (!isNativeApp || isOpsWindow) return;
+		window.__TAURI__?.event?.emit("ops:sync", $operations).catch(() => {});
+	}
+
+	function opsAction(action, id = null) {
+		if (isOpsWindow) {
+			window.__TAURI__?.event?.emit("ops:action", { action, id }).catch(() => {});
+			return;
+		}
+		if (action === "clear") {
+			clearFinishedOperations();
+			if (!persistOpsPopup) showOperations = false;
+		} else if (id) {
+			controlOperation(id, action);
+		}
+	}
+
+	function toggleOpsLock() {
+		persistOpsPopup = !persistOpsPopup;
+		try {
+			localStorage.setItem(OPS_LOCK_KEY, String(persistOpsPopup));
+		} catch {}
+	}
 
 	function formatOperationSpeed(operation) {
 		if (operation.speedBytesPerSecond > 0) {
@@ -58,11 +109,41 @@
 	}
 
 	const defaultHome = $derived(appConfig.values.general.defaultHome || data.user?.home || "/");
+	const brightness = $derived(appConfig.values.appearance.brightness ?? 100);
 
 	onMount(async () => {
 		isNativeApp = Boolean(window.__TAURI__?.core?.invoke);
+		try {
+			persistOpsPopup = localStorage.getItem(OPS_LOCK_KEY) === "true";
+		} catch {}
 		appConfig.hydrateLocal();
+
+		if (isOpsWindow) {
+			let unlisten = null;
+			try {
+				await appConfig.load();
+			} catch {}
+			if (isNativeApp) {
+				unlisten = await tauriListen("ops:sync", (ev) => {
+					if (Array.isArray(ev.payload)) opsMirror = ev.payload;
+				});
+				window.__TAURI__?.event?.emit("ops:ready", {}).catch(() => {});
+			}
+			return () => unlisten?.();
+		}
+
 		tabManager.load();
+
+		let unReady = null;
+		let unAction = null;
+		if (isNativeApp) {
+			unReady = await tauriListen("ops:ready", () => emitOpsSync());
+			unAction = await tauriListen("ops:action", (ev) => {
+				const { action, id } = ev.payload || {};
+				if (action === "clear") clearFinishedOperations();
+				else if (id && action) controlOperation(id, action);
+			});
+		}
 
 		try {
 			await appConfig.load();
@@ -83,6 +164,10 @@
 		} catch (err) {
 			console.error("Failed to load places:", err);
 		}
+		return () => {
+			unReady?.();
+			unAction?.();
+		};
 	});
 
 	function closeApp() {
@@ -107,7 +192,28 @@
 	});
 
 	$effect(() => {
-		if ($latestOperationId) showOperations = true;
+		if (!isNativeApp || isOpsWindow) return;
+		$operations;
+		emitOpsSync();
+	});
+
+	$effect(() => {
+		if (isOpsWindow || !$latestOperationId) return;
+		if (useNativeOpsWin) {
+			openOperations();
+		} else {
+			showOperations = true;
+		}
+	});
+
+	$effect(() => {
+		if (isOpsWindow || !showOperations || persistOpsPopup || useNativeOpsWin) return;
+		function onDown(e) {
+			if (opsPanelEl?.contains(e.target) || opsBtnEl?.contains(e.target)) return;
+			showOperations = false;
+		}
+		document.addEventListener("pointerdown", onDown);
+		return () => document.removeEventListener("pointerdown", onDown);
 	});
 
 	const tabIcons = {
@@ -127,6 +233,7 @@
 	];
 
 	$effect(() => {
+		if (isOpsWindow) return;
 		window.addEventListener("keydown", handleGlobalKeydown);
 		return () => {
 			window.removeEventListener("keydown", handleGlobalKeydown);
@@ -209,11 +316,146 @@
 </script>
 
 <svelte:head>
-	<title>{tabManager.getTabTitle(tabManager.activeTab)} | {PUBLIC_APP_NAME}</title>
+	<title>{isOpsWindow ? "File operations" : tabManager.getTabTitle(tabManager.activeTab)} | {PUBLIC_APP_NAME}</title>
 </svelte:head>
 
+{#snippet opsBody()}
+	<div use:hoverScroll class="overflow-y-auto p-2 px-1 pl-1.5 flex flex-col gap-1 scrollbar-gutter-auto min-h-0 grow">
+		{#if opsList.length === 0}
+			<div class="py-10 px-4 flex flex-col items-center justify-center text-center gap-2">
+				<div class="size-9 rounded-xl bg-white/3 border border-white/10 flex items-center justify-center text-zinc-500">
+					{@html icons.get("check", "size-4")}
+				</div>
+				<div>
+					<div class="text-zinc-300 font-medium">No recent operations</div>
+					<div class="text-xs text-zinc-500 mt-0.5">Copies, moves, archives, and uploads appear here</div>
+				</div>
+			</div>
+		{:else}
+			{#each opsList as operation (operation.id)}
+				{@const isRunning = operation.status === "running"}
+				{@const isPaused = operation.status === "paused"}
+				{@const isActive = ["running", "paused", "pausing", "resuming", "cancelling"].includes(operation.status)}
+				{@const isFailed = operation.status === "failed"}
+				{@const isWaiting = operation.status === "waiting"}
+				{@const waveSpeed = operation.speedBytesPerSecond > 0 ? Math.min(120, Math.max(18, Math.round(Math.max(0, Math.log10(operation.speedBytesPerSecond) - 3) * 13 + 20))) : 12}
+				{@const statusLabel = isRunning
+					? "In progress"
+					: isPaused
+						? "Paused"
+						: operation.status === "pausing"
+							? "Pausing"
+							: operation.status === "resuming"
+								? "Resuming"
+								: operation.status === "cancelling"
+									? "Cancelling"
+									: isFailed
+										? "Failed"
+										: isWaiting
+											? "Needs attention"
+											: operation.status === "cancelled"
+												? "Cancelled"
+												: "Complete"}
+				{@const btnCls = "py-1.5 border border-white/5 shadow-sm shadow-black rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"}
+				<div class="p-3 rounded-md first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/5 border border-white/5 transition-colors">
+					<div class="flex items-start justify-between gap-2.5">
+						<div class="min-w-0">
+							<div class="font-medium text-zinc-100 truncate">{operation.title}</div>
+							{#if operation.details}
+								<div class="mt-0.5 text-xs text-zinc-500 truncate" title={operation.details}>
+									{operation.details}
+								</div>
+							{/if}
+						</div>
+
+						<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium border bg-white/5 border-white/10 text-zinc-300">
+							{statusLabel}
+						</span>
+					</div>
+
+					{#if isActive}
+						<div class="mt-2.5">
+							<div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-zinc-500">
+								<span class={operation.percent !== null ? "text-zinc-300" : ""}>
+									{operation.percent === null ? "Working…" : `${operation.percent}%`}
+								</span>
+								{#if isRunning}
+									<span class="truncate text-right">
+										{formatOperationSpeed(operation)} · ETA {formatOperationEta(operation.etaSeconds)}
+									</span>
+								{:else}
+									<span class="truncate text-right">Paused</span>
+								{/if}
+							</div>
+							<div class="w-full pr-2">
+								<Progress progress={operation.percent ?? 0} max={100} strokeWidth={3} speed={waveSpeed} amplitude={3.7} wavelength={40} paused={!isRunning} class="mt-1" />
+							</div>
+						</div>
+					{/if}
+
+					{#if isActive && (operation.controls?.pause || operation.controls?.resume || operation.controls?.cancel)}
+						<div class="mt-2 grid grid-cols-2 gap-2">
+							{#if isRunning && operation.controls?.pause}
+								<Button variant="default" size="none" onclick={() => opsAction("pause", operation.id)} class={btnCls}>Pause</Button>
+							{/if}
+							{#if isPaused && operation.controls?.resume}
+								<Button variant="default" size="none" onclick={() => opsAction("resume", operation.id)} class={btnCls}>Resume</Button>
+							{/if}
+							{#if !(isRunning && operation.controls?.pause) && !(isPaused && operation.controls?.resume)}
+								<div class=""></div>
+							{/if}
+							{#if operation.controls?.cancel}
+								<Button
+									variant="danger"
+									size="none"
+									disabled={operation.status === "cancelling"}
+									onclick={() => opsAction("cancel", operation.id)}
+									class="py-1.5 border border-red-500/10 shadow-sm shadow-black">
+									Cancel
+								</Button>
+							{/if}
+						</div>
+					{/if}
+
+					{#if operation.controlError}
+						<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-400 wrap-break-word select-text">
+							{operation.controlError}
+						</div>
+					{/if}
+
+					{#if operation.error}
+						<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-400 wrap-break-word select-text">
+							{operation.error}
+						</div>
+					{/if}
+				</div>
+			{/each}
+		{/if}
+	</div>
+{/snippet}
+
+{#if isOpsWindow}
+	<div
+		style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 0.9) * 100)}%, transparent)` : undefined}
+		style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
+		class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 flex flex-col overflow-hidden select-none">
+		<div class="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 shrink-0">
+			<div class="flex items-center gap-2 min-w-0">
+				<h2 class="text-sm font-medium text-zinc-100 truncate">File operations</h2>
+				{#if opsActiveCount > 0}
+					<span class="px-2 py-0.5 rounded-full text-xs bg-white/5 text-zinc-300 shrink-0">{opsActiveCount} active</span>
+				{/if}
+			</div>
+			{#if opsList.some((op) => op.status !== "running")}
+				<Button variant="pill" size="xs" onclick={() => opsAction("clear")} class="border border-white/5 shrink-0">Clear finished</Button>
+			{/if}
+		</div>
+		{@render opsBody()}
+	</div>
+{:else}
 <div
 	style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 0.9) * 100)}%, transparent)` : undefined}
+	style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
 	data-window-blur={isNativeApp && !windowBlurSupported ? "compositor" : undefined}
 	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative">
 	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
@@ -270,7 +512,7 @@
 
 		<div data-tauri-drag-region class="grow min-w-8 h-8"></div>
 		<div class="flex items-center gap-1 shrink-0 pl-1">
-			<Button variant="raw" size="none" aria-label="Show file operations" aria-expanded={showOperations} onclick={() => (showOperations = !showOperations)} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
+			<Button variant="raw" size="none" bind:ref={opsBtnEl} aria-label="Show file operations" aria-expanded={showOperations} onclick={openOperations} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
 				{@html icons.get("sandclock", "size-4")}
 				{#if $activeOperationCount > 0}
 					<span class="ml-1 pr-1 text-center">
@@ -306,9 +548,10 @@
 		</div>
 	{/if}
 
-	{#if showOperations}
+	{#if showOperations && !useNativeOpsWin}
 		<Modal
 			mode="popup"
+			bind:panelEl={opsPanelEl}
 			title="File operations"
 			ariaLabel="File operations"
 			badge={$activeOperationCount > 0 ? `${$activeOperationCount} active` : ""}
@@ -320,133 +563,40 @@
 					<Button
 						variant="pill"
 						size="xs"
-						onclick={() => {
-							clearFinishedOperations();
-							showOperations = false;
-						}}
+						onclick={() => opsAction("clear")}
 						class="border border-white/5">
 						Clear finished
 					</Button>
 				{/if}
+				<Button
+					variant="icon"
+					size="icon-sm"
+					active={persistOpsPopup}
+					aria-label="Lock popup"
+					aria-pressed={persistOpsPopup}
+					title="lock popup"
+					onclick={toggleOpsLock}>
+					{@html icons.get("lock", "size-3.5")}
+				</Button>
 			{/snippet}
 
-			<div use:hoverScroll class="overflow-y-auto p-2 px-1 pl-1.5 flex flex-col gap-1 scrollbar-gutter-auto">
-				{#if $operations.length === 0}
-					<div class="py-10 px-4 flex flex-col items-center justify-center text-center gap-2">
-						<div class="size-9 rounded-xl bg-white/3 border border-white/10 flex items-center justify-center text-zinc-500">
-							{@html icons.get("check", "size-4")}
-						</div>
-						<div>
-							<div class="text-zinc-300 font-medium">No recent operations</div>
-							<div class="text-xs text-zinc-500 mt-0.5">Copies, moves, archives, and uploads appear here</div>
-						</div>
-					</div>
-				{:else}
-					{#each $operations as operation (operation.id)}
-						{@const isRunning = operation.status === "running"}
-						{@const isPaused = operation.status === "paused"}
-						{@const isActive = ["running", "paused", "pausing", "resuming", "cancelling"].includes(operation.status)}
-						{@const isFailed = operation.status === "failed"}
-						{@const isWaiting = operation.status === "waiting"}
-						{@const waveSpeed = operation.speedBytesPerSecond > 0 ? Math.min(120, Math.max(18, Math.round(Math.max(0, Math.log10(operation.speedBytesPerSecond) - 3) * 13 + 20))) : 12}
-						{@const statusLabel = isRunning
-							? "In progress"
-							: isPaused
-								? "Paused"
-								: operation.status === "pausing"
-									? "Pausing"
-									: operation.status === "resuming"
-										? "Resuming"
-										: operation.status === "cancelling"
-											? "Cancelling"
-											: isFailed
-												? "Failed"
-												: isWaiting
-													? "Needs attention"
-													: operation.status === "cancelled"
-														? "Cancelled"
-														: "Complete"}
-						{@const btnCls = "py-1.5 border border-white/5 shadow-sm shadow-black rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"}
-						<div class="p-3 rounded-md first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/5 border border-white/5 transition-colors">
-							<div class="flex items-start justify-between gap-2.5">
-								<div class="min-w-0">
-									<div class="font-medium text-zinc-100 truncate">{operation.title}</div>
-									{#if operation.details}
-										<div class="mt-0.5 text-xs text-zinc-500 truncate" title={operation.details}>
-											{operation.details}
-										</div>
-									{/if}
-								</div>
-
-								<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium border bg-white/5 border-white/10 text-zinc-300">
-									{statusLabel}
-								</span>
-							</div>
-
-							{#if isActive}
-								<div class="mt-2.5">
-									<div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-zinc-500">
-										<span class={operation.percent !== null ? "text-zinc-300" : ""}>
-											{operation.percent === null ? "Working…" : `${operation.percent}%`}
-										</span>
-										{#if isRunning}
-											<span class="truncate text-right">
-												{formatOperationSpeed(operation)} · ETA {formatOperationEta(operation.etaSeconds)}
-											</span>
-										{:else}
-											<span class="truncate text-right">Paused</span>
-										{/if}
-									</div>
-									<div class="w-full pr-2">
-										<Progress progress={operation.percent ?? 0} max={100} strokeWidth={3} speed={waveSpeed} amplitude={3.7} wavelength={40} paused={!isRunning} class="mt-1" />
-									</div>
-								</div>
-							{/if}
-
-							{#if isActive && (operation.controls?.pause || operation.controls?.resume || operation.controls?.cancel)}
-								<div class="mt-2 grid grid-cols-2 gap-2">
-									{#if isRunning && operation.controls?.pause}
-										<Button variant="default" size="none" onclick={() => controlOperation(operation.id, "pause")} class={btnCls}>Pause</Button>
-									{/if}
-									{#if isPaused && operation.controls?.resume}
-										<Button variant="default" size="none" onclick={() => controlOperation(operation.id, "resume")} class={btnCls}>Resume</Button>
-									{/if}
-									{#if !(isRunning && operation.controls?.pause) && !(isPaused && operation.controls?.resume)}
-										<div class=""></div>
-									{/if}
-									{#if operation.controls?.cancel}
-										<Button
-											variant="danger"
-											size="none"
-											disabled={operation.status === "cancelling"}
-											onclick={() => controlOperation(operation.id, "cancel")}
-											class="py-1.5 border border-red-500/10 shadow-sm shadow-black">
-											Cancel
-										</Button>
-									{/if}
-								</div>
-							{/if}
-
-							{#if operation.controlError}
-								<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-400 wrap-break-word select-text">
-									{operation.controlError}
-								</div>
-							{/if}
-
-							{#if operation.error}
-								<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-400 wrap-break-word select-text">
-									{operation.error}
-								</div>
-							{/if}
-						</div>
-					{/each}
-				{/if}
-			</div>
+			{@render opsBody()}
 		</Modal>
 	{/if}
 
+	<Alerts />
+	<Tooltip />
 	<main class="relative flex h-[calc(100svh-3rem)] w-screen pt-2.5">
-		<Aside onDrivesChanged={async () => { data = await apiPlacesGet(); }} {tabManager} {data} {miscList} {tabIcons} />
+		<Aside
+			onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+			onOpenDriveProperties={(id) => {
+				focusedDrive = id;
+				tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
+			}}
+			{tabManager}
+			{data}
+			{miscList}
+			{tabIcons} />
 
 		{#if tabManager.currentMode === "files"}
 			{#if tabManager.activeTab}
@@ -457,7 +607,11 @@
 		{:else if tabManager.currentMode === "manage"}
 			<Manage />
 		{:else if tabManager.currentMode === "drives"}
-			<Drives onDrivesChanged={async () => { data = await apiPlacesGet(); }} onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			<Drives
+				highlightNode={focusedDrive}
+				onHighlightDone={() => (focusedDrive = null)}
+				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+				onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
 		{:else if tabManager.currentMode === "settings"}
 			<Settings />
 		{:else if tabManager.currentMode === "quickshare"}
@@ -465,3 +619,4 @@
 		{/if}
 	</main>
 </div>
+{/if}

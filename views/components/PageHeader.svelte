@@ -1,7 +1,8 @@
 <script>
 	import icons from "#lib/icons";
+	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 
-	let { title, icon = "folder", badge = "", error = "", class: classes = "", children } = $props();
+	let { title, icon = "folder", badge = "", error = "", onDismissError = null, class: classes = "", children } = $props();
 
 	
 	if (!classes.match(/p-|px-|py-|pt-|pb-|pl-|pr-/)) {
@@ -10,9 +11,6 @@
 </script>
 
 <div class="w-full bg-zinc-950/50 rounded-t-2xl rounded-b-sm flex flex-col gap-3 shrink-0 {classes}">
-	{#if error}
-		<div class="text-xs text-red-400">{error}</div>
-	{/if}
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex items-center gap-2.5">
 			<span class="text-zinc-300">{@html icons.get(icon, "size-5")}</span>
@@ -24,3 +22,4 @@
 		{@render children?.()}
 	</div>
 </div>
+<ErrorBanner {error} onDismiss={onDismissError} />
