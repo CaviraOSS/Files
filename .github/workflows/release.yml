@@ -62,6 +62,22 @@ jobs:
             cfg.version = v;
             fs.writeFileSync("tauri/tauri.conf.json", JSON.stringify(cfg, null, 2) + "\n");
           '
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: linux-npm-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: linux-npm-
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            tauri/target
+          key: linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml') }}
+          restore-keys: linux-cargo-
       - name: Install JavaScript dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
@@ -116,7 +132,7 @@ jobs:
           runuser -u builder -- makepkg --noconfirm
           pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
           test -n "$pkg"
-          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.zst"
+          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-v${PKGVER}.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-linux-x86_64
@@ -147,6 +163,22 @@ jobs:
             cfg.version = process.env.PKGVER;
             fs.writeFileSync('tauri/tauri.conf.json', JSON.stringify(cfg, null, 2) + '\n');
           "
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/npm-cache
+          key: windows-npm-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: windows-npm-
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            tauri/target
+          key: windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml') }}
+          restore-keys: windows-cargo-
       - name: Install JavaScript dependencies
         run: |
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
@@ -192,7 +224,7 @@ jobs:
           gh release create "$TAG" dist/* --title "${TAG}" --generate-notes
           notes=$(gh release view "$TAG" --json body -q .body)
           {
-            printf '%s\n\n### SHA-256 Checksums\n```text\n' "$notes"
+            printf '%s\n\n**SHA-256 Checksums**\n```text\n' "$notes"
             (cd dist && sha256sum files-x86_64-*)
             printf '```\n'
           } > /tmp/release-notes.md
