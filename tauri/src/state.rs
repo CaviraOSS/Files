@@ -21,6 +21,7 @@ pub struct AppState {
     pub ops: Arc<Mutex<HashMap<String, Arc<OpGate>>>>,
     pub thumbs_inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub watchers: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub dirsize_jobs: Arc<Mutex<HashMap<String, Arc<OpGate>>>>,
     pub stats_cache: Arc<Mutex<Option<Value>>>,
     pub quickshare: crate::quickshare::SharedQuickShare,
 }
@@ -32,6 +33,7 @@ impl AppState {
         fs::create_dir_all(&cache_dir)?;
         fs::create_dir_all(cache_dir.join("thumbnails"))?;
         fs::create_dir_all(cache_dir.join("smart"))?;
+        fs::create_dir_all(cache_dir.join("dirsize"))?;
         fs::create_dir_all(cache_dir.join("meta"))?;
         let db = JsonDb::load(db_dir)?;
         Ok(Self {
@@ -40,6 +42,7 @@ impl AppState {
             ops: Arc::new(Mutex::new(HashMap::new())),
             thumbs_inflight: Arc::new(Mutex::new(HashMap::new())),
             watchers: Arc::new(Mutex::new(HashMap::new())),
+            dirsize_jobs: Arc::new(Mutex::new(HashMap::new())),
             stats_cache: Arc::new(Mutex::new(None)),
             quickshare: Arc::new(Mutex::new(crate::quickshare::QuickShareState::default())),
         })

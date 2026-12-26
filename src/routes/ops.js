@@ -8,10 +8,10 @@ import { execFile, spawn, execSync } from "node:child_process";
 import { promisify } from "node:util";
 import { pipeline } from "node:stream/promises";
 import crypto from "node:crypto";
-import moveToTrash, { restoreFromTrash } from "../utils/trash.js";
+import moveToTrash, { moveToHostTrashWithMeta, moveToTrashWithMode, restoreFromTrash } from "../utils/trash.js";
 import { extractArchiveEntries, isArchivePath, listArchiveEntries, parseArchivePath, validateArchiveEntries } from "../utils/archive.js";
-import { deleteMtp, fetchMtpFile, getCachedMtpFile, isMtpPath, listMtpDir, measureMtp, mkdirMtp, newFileMtp, renameMtp, sendMtpFile, statMtp, uniqueMtpName } from "../utils/mtp.js";
-import { deleteAdb, fetchAdbFile, getCachedAdbFile, isAdbPath, listAdbDir, measureAdb, mkdirAdb, newFileAdb, renameAdb, sendAdbFile, statAdb, uniqueAdbName } from "../utils/adb.js";
+import { deleteMtp, fetchMtpFile, getCachedMtpFile, isMtpPath, listMtpDir, measureMtp, mkdirMtp, newFileMtp, renameMtp, sendMtpFile, statMtp, trashMtpDevice, uniqueMtpName } from "../utils/mtp.js";
+import { deleteAdb, fetchAdbFile, getCachedAdbFile, isAdbPath, listAdbDir, measureAdb, mkdirAdb, newFileAdb, pullAdbAny, renameAdb, sendAdbFile, statAdb, trashAdbDevice, uniqueAdbName } from "../utils/adb.js";
 const isRemote = (val) => isMtpPath(val) || isAdbPath(val);
 const sameRemote = (a, b) => (isAdbPath(a) ? "adb" : isMtpPath(a) ? "mtp" : "fs") === (isAdbPath(b) ? "adb" : isMtpPath(b) ? "mtp" : "fs");
 const fetchRemote = (val, opts) => (isAdbPath(val) ? fetchAdbFile(val, opts) : fetchMtpFile(val, opts));
@@ -531,7 +531,30 @@ app.post("/api/v1/fs", async (req, res) => {
 				case "new-folder": await (isRemote(p) ? mkdirRemote(p, name) : fs.mkdir(path.join(p, name), { recursive: false })); break;
 				case "new-file": await (isRemote(p) ? newFileRemote(p, name) : fs.writeFile(path.join(p, name), "", { flag: "wx" })); break;
 				case "rename": await (isRemote(p) ? renameRemote(p, name) : fs.rename(p, path.join(path.dirname(p), name))); break;
-				case "trash": await (isRemote(p) ? deleteRemote(p) : moveToTrash(p)); break;
+				case "trash": {
+					const gen = db.get("config", "general") || {};
+					if (isMtpPath(p)) {
+						if (gen.trashModeMtp === "host") {
+							const tmp = await fetchMtpFile(p);
+							await moveToHostTrashWithMeta(tmp, p);
+							await deleteMtp(p);
+						} else await trashMtpDevice(p);
+					} else if (isAdbPath(p)) {
+						if (gen.trashModeAdb === "host") {
+							const stage = path.join(os.tmpdir(), `files-adb-trash-${Date.now()}`);
+							try {
+								const pulled = await pullAdbAny(p, stage);
+								await moveToHostTrashWithMeta(pulled, p);
+							} finally {
+								await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+							}
+							await deleteAdb(p);
+						} else await trashAdbDevice(p);
+					} else {
+						await moveToTrashWithMode(p, gen.trashModeDrives || "device");
+					}
+					break;
+				}
 				case "restore": await restoreFromTrash(p); break;
 				case "delete-permanent": await (isRemote(p) ? deleteRemote(p) : fs.rm(p, { recursive: true, force: true })); break;
 				case "duplicate": {

@@ -210,6 +210,11 @@
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
 	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
 	const showPreferAdb = $derived(hit("general", "prefer adb over mtp android usb debugging"));
+	const showTrashModes = $derived(hit("general", "trash location device host mtp adb drives recycle bin"));
+	const trashModeOpts = [
+		{ value: "device", label: "Device trash" },
+		{ value: "host", label: "Host trash" },
+	];
 	const showCacheTotal = $derived(hit("storage", "total cached data storage clear all"));
 	const showLocations = $derived(hit("storage", "locations cache directory database directory path"));
 	const showAboutCard = $derived(hit("about", PUBLIC_APP_NAME, "about app logo version"));
@@ -228,7 +233,7 @@
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showPreferAdb || showTerminalSection);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showPreferAdb || showTrashModes || showTerminalSection);
 	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
 	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
 
@@ -1154,6 +1159,33 @@
 										<div class="text-xs text-zinc-500 mt-0.5">Open Android devices using ADB when authorized for faster browsing and transfers. Right-click a device to choose ADB or MTP.</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.preferAdb ?? true, (v) => setGeneral({ preferAdb: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showTrashModes}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Trash destination</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Choose whether deleted items move to each device's trash folder or the host Trash.</div>
+									</div>
+									<div class="flex flex-col gap-2">
+										{#each [
+											{ key: "trashModeMtp", label: "MTP devices", desc: "Storage .Trash folder on the device or host Trash" },
+											{ key: "trashModeAdb", label: "ADB devices", desc: "Storage .trash-storage folder on the device or host Trash" },
+											{ key: "trashModeDrives", label: "External drives", desc: "Drive's .Trash folder or host Trash" },
+										] as entry (entry.key)}
+											<div class="flex items-center justify-between gap-3 py-1">
+												<div class="min-w-0">
+													<div class="text-xs text-zinc-200">{entry.label}</div>
+													<div class="text-xs text-zinc-500">{entry.desc}</div>
+												</div>
+												<Tabs
+													items={trashModeOpts}
+													value={appConfig.values.general[entry.key] || "device"}
+													onchange={(val) => setGeneral({ [entry.key]: val }, { debounce: 0 })} />
+											</div>
+										{/each}
+									</div>
 								</div>
 							{/if}
 

@@ -122,7 +122,7 @@ fn cache_file_for(path: &str) -> PathBuf {
 
 fn bus_call(obj: &str, iface: &str, method: &str, args: &[&str]) -> Result<Value, String> {
     let mut cmd = Command::new("busctl");
-    cmd.args(["--user", "--json=short", "call", KMTP_DEST, obj, iface, method]);
+    cmd.args(["--user", "--timeout=2", "--json=short", "call", KMTP_DEST, obj, iface, method]);
     cmd.args(args);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -136,7 +136,7 @@ fn bus_call(obj: &str, iface: &str, method: &str, args: &[&str]) -> Result<Value
 
 fn bus_prop(obj: &str, iface: &str, prop: &str) -> Result<Value, String> {
     let out = Command::new("busctl")
-        .args(["--user", "--json=short", "get-property", KMTP_DEST, obj, iface, prop])
+        .args(["--user", "--timeout=2", "--json=short", "get-property", KMTP_DEST, obj, iface, prop])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -271,10 +271,7 @@ pub fn list_mtp_devices() -> Vec<Value> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let devs = list_kmtp_fresh();
-    if let Ok(mut guard) = kmtp_cache().lock() {
-        *guard = Some((Instant::now(), devs.clone()));
-    }
+    let devs = list_kmtp();
     devs.into_iter()
         .map(|d| {
             let total: u64 = d.storages.iter().map(|s| s.max).sum();
@@ -662,6 +659,46 @@ pub fn rename_mtp(raw: &str, new_name: &str) -> Result<(), String> {
     let stor = stor_opt.ok_or_else(|| "Invalid MTP item".to_string())?;
     bus_call(&stor.path, KMTP_STORAGE_IFACE, "setFileName", &["ss", &rel, new_name])?;
     Ok(())
+}
+
+pub fn trash_mtp_device(raw: &str) -> Result<(), String> {
+    let (dev, stor_opt, rel) = resolve_mtp(raw)?;
+    let stor = stor_opt.ok_or_else(|| "Invalid MTP item".to_string())?;
+    if rel == "/" || rel.is_empty() {
+        return Err("Cannot trash an MTP storage root".to_string());
+    }
+    if rel == "/.Trash" || rel.starts_with("/.Trash/") {
+        return delete_mtp(raw);
+    }
+    let trash_root = format!("/mtp/{}/{}/.Trash", dev.id, stor.name);
+    if stat_mtp(&trash_root)?.is_none() {
+        mkdir_mtp(&format!("/mtp/{}/{}", dev.id, stor.name), ".Trash")?;
+    }
+    let base = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");
+    let dst_name = unique_mtp_name(&trash_root, base, stat_mtp(raw)?.map(|s| s.is_dir).unwrap_or(false))?;
+    let dst = format!("{trash_root}/{dst_name}");
+    fn move_rec(src: &str, dst: &str) -> Result<(), String> {
+        let st = stat_mtp(src)?.ok_or_else(|| format!("ENOENT: {src}"))?;
+        if st.is_dir {
+            let p = Path::new(dst);
+            let par = p.parent().and_then(|x| x.to_str()).unwrap_or("/mtp");
+            let nm = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
+            if stat_mtp(dst)?.is_none() {
+                mkdir_mtp(par, nm)?;
+            }
+            for row in list_mtp_dir(src)? {
+                if let (Some(cn), Some(cp)) = (row.get("name").and_then(|v| v.as_str()), row.get("path").and_then(|v| v.as_str())) {
+                    move_rec(cp, &format!("{dst}/{cn}"))?;
+                }
+            }
+            Ok(())
+        } else {
+            let tmp = fetch_mtp_file(src, None, |_, _| {})?;
+            send_mtp_file(&tmp, dst, None, |_, _| {})
+        }
+    }
+    move_rec(raw, &dst)?;
+    delete_mtp(raw)
 }
 
 pub fn delete_mtp(raw: &str) -> Result<(), String> {

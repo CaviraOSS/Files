@@ -7,8 +7,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { extractArchiveEntries, getArchiveEntrySizes, isArchivePath, listArchiveEntries, parseArchivePath } from '../utils/archive.js';
-import { fetchMtpFile, isMtpPath, listMtpDir, summarizeMtp } from '../utils/mtp.js';
-import { fetchAdbFile, isAdbPath, listAdbDir, summarizeAdb } from '../utils/adb.js';
+import { fetchMtpFile, isMtpPath, listMtpDir, statMtp, summarizeMtp } from '../utils/mtp.js';
+import { fetchAdbFile, isAdbPath, listAdbDir, readAdbTrashInfo, statAdb, summarizeAdb } from '../utils/adb.js';
+import { readTrashInfo } from '../utils/trash.js';
 const isRemote = (val) => isMtpPath(val) || isAdbPath(val);
 const fetchRemote = (val) => (isAdbPath(val) ? fetchAdbFile(val) : fetchMtpFile(val));
 import { CORS, SSE, cacheDir, fail, sha256 } from '../utils/shared.js';
@@ -24,14 +25,128 @@ const RANGE = { ...CORS, ...SAFE_HEADERS, 'Accept-Ranges': 'bytes' };
 const SVG_EXTS = new Set(['.svg', '.svgz']);
 const SANDBOX_EXTS = new Set(['.svg', '.svgz', '.html', '.htm', '.xhtml', '.xml']);
 const THUMBS = cacheDir('thumbnails');
+const DIRSIZE_CACHE = cacheDir('dirsize');
+const dirSizeJobs = new Map();
 const SKIP_DIRS = new Set(['node_modules', '.git', '.cache', 'dist', 'build', '.svelte-kit', '.next']);
 const inflight = new Map();
 
+async function readDirSizeCache(target, mtimeMs = 0, ctimeMs = 0) {
+	try {
+		const raw = await fs.readFile(path.join(DIRSIZE_CACHE, `${sha256(target)}.json`), 'utf8');
+		const data = JSON.parse(raw);
+		if (!isRemote(target)) {
+			if (mtimeMs > (data.dirMtimeMs || 0) || ctimeMs > (data.dirCtimeMs || 0) || (data.calculatedAtMs || 0) < Math.max(mtimeMs, ctimeMs)) {
+				return null;
+			}
+		}
+		return { totalBytes: data.totalBytes || 0, totalFiles: data.totalFiles || 0, totalDirs: data.totalDirs || 0, unreadable: data.unreadable || 0, calculatedAt: data.calculatedAt || null, cached: true };
+	} catch { return null; }
+}
+
+async function writeDirSizeCache(target, stats, mtimeMs = 0, ctimeMs = 0) {
+	const iso = new Date().toISOString();
+	await fs.mkdir(DIRSIZE_CACHE, { recursive: true });
+	await fs.writeFile(path.join(DIRSIZE_CACHE, `${sha256(target)}.json`), JSON.stringify({ path: target, ...stats, calculatedAt: iso, calculatedAtMs: Date.now(), dirMtimeMs: mtimeMs, dirCtimeMs: ctimeMs }));
+	return iso;
+}
+
+app.post('/api/v1/files/dirsize', (req, res) => {
+	const { id, action } = req.body || {};
+	const job = dirSizeJobs.get(id);
+	if (!job) return fail(res, 404, 'Job not found');
+	if (action === 'pause') job.paused = true;
+	else if (action === 'resume') job.paused = false;
+	else if (action === 'cancel') { job.cancelled = true; job.paused = false; }
+	else return fail(res, 400, 'Invalid action');
+	return res.json({ ok: true });
+});
+
+app.get('/api/v1/files/dirsize', async (req, res) => {
+	const { id, path: target } = req.query;
+	if (!id || !target) return fail(res, 400, 'Missing id or path');
+	res.writeHead(200, SSE);
+	res.flushHeaders?.();
+	res.write(': connected\n\n');
+	const job = { paused: false, cancelled: false };
+	dirSizeJobs.set(id, job);
+	const emit = (payload) => { if (!res.writableEnded) res.write(`event: progress\ndata: ${JSON.stringify({ id, ...payload })}\n\n`); };
+	let totalBytes = 0, totalFiles = 0, totalDirs = 0, unreadable = 0, lastEmit = 0;
+	let closed = false;
+	res.on('close', () => { closed = true; job.cancelled = true; });
+	req.on('aborted', () => { closed = true; job.cancelled = true; });
+	const maybeEmit = () => {
+		const now = Date.now();
+		if (now - lastEmit >= 50) {
+			lastEmit = now;
+			emit({ status: 'running', totalBytes, totalFiles, totalDirs, unreadable });
+		}
+	};
+	const waitPause = async () => {
+		if (!job.paused) return;
+		emit({ status: 'paused', totalBytes, totalFiles, totalDirs, unreadable });
+		while (job.paused && !job.cancelled && !closed) await new Promise((r) => setTimeout(r, 60));
+		if (!job.cancelled && !closed) emit({ status: 'running', totalBytes, totalFiles, totalDirs, unreadable });
+	};
+	try {
+		const isAdb = isAdbPath(target);
+		const isRem = isRemote(target);
+		const st0 = isRem ? null : await fs.stat(target).catch(() => null);
+		const mtimeMs = st0?.mtimeMs || 0;
+		const ctimeMs = st0?.ctimeMs || 0;
+		emit({ status: 'running', totalBytes, totalFiles, totalDirs, unreadable });
+		const stack = [target];
+		while (stack.length && !job.cancelled && !closed) {
+			await waitPause();
+			if (job.cancelled || closed) break;
+			const cur = stack.pop();
+			if (isRem) {
+				let rows;
+				try { rows = await (isAdb ? listAdbDir(cur) : listMtpDir(cur)); }
+				catch { unreadable++; continue; }
+				for (const row of rows) {
+					if (job.cancelled || closed) break;
+					if (row.isDirectory) { totalDirs++; if (row.path) stack.push(row.path); }
+					else { totalFiles++; totalBytes += Number(row.size) || 0; }
+					maybeEmit();
+				}
+			} else {
+				let entries;
+				try { entries = await fs.readdir(cur, { withFileTypes: true }); }
+				catch { unreadable++; continue; }
+				for (const entry of entries) {
+					await waitPause();
+					if (job.cancelled || closed) break;
+					if (entry.isSymbolicLink()) { totalFiles++; maybeEmit(); continue; }
+					const full = path.join(cur, entry.name);
+					if (entry.isDirectory()) { totalDirs++; stack.push(full); }
+					else if (entry.isFile()) {
+						totalFiles++;
+						try { totalBytes += (await fs.lstat(full)).size; } catch { unreadable++; }
+					}
+					maybeEmit();
+				}
+			}
+			maybeEmit();
+		}
+		if (job.cancelled || closed) emit({ status: 'cancelled', totalBytes, totalFiles, totalDirs, unreadable });
+		else {
+			const calculatedAt = await writeDirSizeCache(target, { totalBytes, totalFiles, totalDirs, unreadable }, mtimeMs, ctimeMs);
+			emit({ status: 'completed', totalBytes, totalFiles, totalDirs, unreadable, calculatedAt, cached: false });
+		}
+	} catch (err) {
+		emit({ status: 'failed', error: err.message });
+	} finally {
+		dirSizeJobs.delete(id);
+		if (!res.writableEnded) res.end();
+	}
+});
+
 app.get('/api/v1/files', async (req, res) => {
 	try {
-		const { dir, path: file, algo, watch: live, thumb } = req.query;
+		const { dir, path: file, algo, watch: live, thumb, info, calcSize } = req.query;
 		if (dir && typeof dir === 'string') return live === '1' || live === 'true' ? await monitor(req, res, dir) : await list(res, dir);
 		if (file && typeof file === 'string') {
+			if (info === '1' || info === 'true') return await fileInfo(res, file, calcSize === '1' || calcSize === 'true');
 			if (thumb === '1' || thumb === 'true') return await thumbnail(res, file);
 			return Object.hasOwn(req.query, 'algo') ? await hash(res, file, algo) : await serve(req, res, file);
 		}
@@ -207,6 +322,148 @@ async function extract(res, body) {
 	if (!to.isDirectory()) return fail(res, 400, 'Export destination is not a directory');
 	const list = await extractArchiveEntries(src, entries ?? null, target);
 	return res.json({ exported: list.length });
+}
+
+function modeSymbolic(mode, isDir, isSym) {
+	const lead = isSym ? 'l' : isDir ? 'd' : '-';
+	const flags = [[0o400, 'r'], [0o200, 'w'], [0o100, 'x'], [0o040, 'r'], [0o020, 'w'], [0o010, 'x'], [0o004, 'r'], [0o002, 'w'], [0o001, 'x']];
+	return lead + flags.map(([bit, ch]) => (mode & bit ? ch : '-')).join('');
+}
+
+async function lookupIdName(file, target) {
+	try {
+		const raw = await fs.readFile(file, 'utf8');
+		for (const line of raw.split(/\r?\n/)) {
+			const cols = line.split(':');
+			if (cols.length >= 3 && Number(cols[2]) === target) return cols[0];
+		}
+	} catch {}
+	return null;
+}
+
+async function dirSizeLocal(root) {
+	let totalBytes = 0, totalFiles = 0, totalDirs = 0, unreadable = 0;
+	const stack = [root];
+	while (stack.length) {
+		const cur = stack.pop();
+		let entries;
+		try { entries = await fs.readdir(cur, { withFileTypes: true }); }
+		catch { unreadable++; continue; }
+		for (const entry of entries) {
+			const full = path.join(cur, entry.name);
+			if (entry.isDirectory()) {
+				totalDirs++;
+				stack.push(full);
+			} else if (entry.isFile()) {
+				totalFiles++;
+				try { totalBytes += (await fs.stat(full)).size; }
+				catch { unreadable++; }
+			}
+		}
+	}
+	return { totalBytes, totalFiles, totalDirs, unreadable };
+}
+
+async function dirSizeRemote(root, isAdb) {
+	let totalBytes = 0, totalFiles = 0, totalDirs = 0, unreadable = 0;
+	const stack = [root];
+	while (stack.length) {
+		const cur = stack.pop();
+		let rows;
+		try { rows = await (isAdb ? listAdbDir(cur) : listMtpDir(cur)); }
+		catch { unreadable++; continue; }
+		for (const row of rows) {
+			if (row.isDirectory) {
+				totalDirs++;
+				if (row.path) stack.push(row.path);
+			} else {
+				totalFiles++;
+				totalBytes += Number(row.size) || 0;
+			}
+		}
+	}
+	return { totalBytes, totalFiles, totalDirs, unreadable };
+}
+
+async function fileInfo(res, target, doSize) {
+	const name = path.basename(target) || target;
+	const location = path.dirname(target);
+	if (isAdbPath(target)) {
+		const st = await statAdb(target);
+		if (!st) return fail(res, 404, 'Not found');
+		let dirStats = null;
+		if (st.isDirectory) {
+			if (doSize) {
+				dirStats = await dirSizeRemote(target, true);
+				const calculatedAt = await writeDirSizeCache(target, dirStats, 0, 0);
+				dirStats = { ...dirStats, calculatedAt, cached: false };
+			} else dirStats = await readDirSizeCache(target, 0, 0);
+		}
+		return res.json({
+			name, path: target, location,
+			isDirectory: st.isDirectory, isFile: st.isFile, isSymbolicLink: false,
+			size: st.size, extension: st.isDirectory ? '' : path.extname(name).toLowerCase(),
+			isHidden: name.startsWith('.'),
+			trash: await readAdbTrashInfo(target),
+			dirStats,
+		});
+	}
+	if (isMtpPath(target)) {
+		const st = await statMtp(target);
+		if (!st) return fail(res, 404, 'Not found');
+		let dirStats = null;
+		if (st.isDirectory) {
+			if (doSize) {
+				dirStats = await dirSizeRemote(target, false);
+				const calculatedAt = await writeDirSizeCache(target, dirStats, 0, 0);
+				dirStats = { ...dirStats, calculatedAt, cached: false };
+			} else dirStats = await readDirSizeCache(target, 0, 0);
+		}
+		return res.json({
+			name, path: target, location,
+			isDirectory: st.isDirectory, isFile: st.isFile, isSymbolicLink: false,
+			size: st.size, extension: st.isDirectory ? '' : path.extname(name).toLowerCase(),
+			isHidden: name.startsWith('.'),
+			trash: null,
+			dirStats,
+		});
+	}
+	const lstat = await fs.lstat(target);
+	const isSym = lstat.isSymbolicLink();
+	const st = await fs.stat(target).catch(() => lstat);
+	const isDir = st.isDirectory();
+	const symlinkTarget = isSym ? await fs.readlink(target).catch(() => null) : null;
+	const ext = isDir ? '' : path.extname(name).toLowerCase();
+	const mime = isDir ? null : (ext === '.ts' ? await tsMime(target, st) : (MIMES[ext] || app.mime.all?.[ext] || 'application/octet-stream'));
+	const mode = process.platform !== 'win32' ? st.mode & 0o777 : null;
+	const [owner, group, trash] = await Promise.all([
+		process.platform === 'linux' ? lookupIdName('/etc/passwd', st.uid) : null,
+		process.platform === 'linux' ? lookupIdName('/etc/group', st.gid) : null,
+		readTrashInfo(target),
+	]);
+	let dirStats = null;
+	if (isDir) {
+		if (doSize) {
+			const stats = await dirSizeLocal(target);
+			const calculatedAt = await writeDirSizeCache(target, stats, st.mtimeMs || 0, st.ctimeMs || 0);
+			dirStats = { ...stats, calculatedAt, cached: false };
+		} else dirStats = await readDirSizeCache(target, st.mtimeMs || 0, st.ctimeMs || 0);
+	}
+	return res.json({
+		name, path: target, location,
+		isDirectory: isDir, isFile: st.isFile(), isSymbolicLink: isSym, symlinkTarget,
+		size: isDir ? 0 : st.size,
+		diskSize: !isDir && st.blocks ? st.blocks * 512 : null,
+		extension: ext, mime, isHidden: name.startsWith('.'),
+		readonly: mode !== null ? !(mode & 0o222) : false,
+		createdAt: st.birthtime, modifiedAt: st.mtime, accessedAt: st.atime, changedAt: st.ctime,
+		permissions: mode !== null ? mode.toString(8) : null,
+		permissionsSymbolic: mode !== null ? modeSymbolic(mode, isDir, isSym) : null,
+		uid: st.uid ?? null, gid: st.gid ?? null, owner, group,
+		inode: st.ino ?? null, hardlinks: st.nlink ?? null, deviceId: st.dev ?? null,
+		trash,
+		dirStats,
+	});
 }
 
 async function summary(res, body) {

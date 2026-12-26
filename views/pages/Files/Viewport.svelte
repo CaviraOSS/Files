@@ -591,7 +591,7 @@
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							onmouseenter={() => !item.isDirectory && loadVideoPreview(item, itemKey)}
 							onmouseleave={() => !item.isDirectory && stopVideoPreview(itemKey)}
-							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center transition-colors border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/20 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused ? ' border-white/10' : ''} {dropTargetKey ===
+							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center transition-colors border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused ? ' border-white/5' : ''} {dropTargetKey ===
 							itemKey
 								? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15'
 								: ''}">

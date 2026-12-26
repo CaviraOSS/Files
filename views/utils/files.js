@@ -441,6 +441,73 @@ async function uploadFile(dir, filename, body, track = true, onProgress = null, 
 	}
 }
 
+export async function apiGetFileInfo(filePath, calcSize = false, signal) {
+	if (isTauri) {
+		return tauriInvoke("files_info", { path: filePath, calcSize });
+	}
+	const res = await fetch(`${FILES_API}?path=${encodeURIComponent(filePath)}&info=1${calcSize ? "&calcSize=1" : ""}`, { signal });
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || `Failed to load info (${res.status})`);
+	return data;
+}
+
+export async function apiDirSizeControl(id, action) {
+	if (isTauri) {
+		return tauriInvoke("dirsize_control", { id, action });
+	}
+	const res = await fetch(`${FILES_API}/dirsize`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ id, action }),
+	});
+	return res.json().catch(() => ({}));
+}
+
+export function apiDirSizeStart(id, dirPath, onProgress) {
+	if (isTauri) {
+		let unlisten = null;
+		let stopped = false;
+		tauriListen(`dirsize:${id}`, (ev) => {
+			if (!stopped && ev.payload) onProgress(ev.payload);
+		}).then((fn) => {
+			if (stopped) {
+				fn();
+				return;
+			}
+			unlisten = fn;
+			tauriInvoke("dirsize_start", { id, path: dirPath }).catch((err) => {
+				if (!stopped) onProgress({ id, status: "failed", error: typeof err === "string" ? err : err?.message || "Failed to calculate size" });
+			});
+		}).catch((err) => {
+			if (!stopped) onProgress({ id, status: "failed", error: typeof err === "string" ? err : err?.message || "Failed to listen for progress" });
+		});
+		return () => {
+			stopped = true;
+			unlisten?.();
+			tauriInvoke("dirsize_control", { id, action: "cancel" }).catch(() => {});
+		};
+	}
+	const src = new EventSource(`${FILES_API}/dirsize?id=${encodeURIComponent(id)}&path=${encodeURIComponent(dirPath)}`);
+	src.addEventListener("progress", (ev) => {
+		try {
+			const data = JSON.parse(ev.data);
+			onProgress(data);
+			if (["completed", "cancelled", "failed"].includes(data.status)) src.close();
+		} catch {}
+	});
+	src.addEventListener("error", () => {
+		src.close();
+	});
+	return () => {
+		src.close();
+		fetch(`${FILES_API}/dirsize`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ id, action: "cancel" }),
+		}).catch(() => {});
+	};
+}
+
 export async function apiGetFsSummary(paths, signal) {
 	if (isTauri) {
 		const data = await tauriInvoke("files_summary", { paths });

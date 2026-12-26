@@ -1,15 +1,17 @@
 use crate::{
     adb::{
         AdbStat, delete_adb, fetch_adb_file, get_cached_adb_file, is_adb_path, list_adb_dir,
-        measure_adb, mkdir_adb, new_file_adb, rename_adb, send_adb_file, stat_adb, unique_adb_name,
+        measure_adb, mkdir_adb, new_file_adb, pull_adb_any, rename_adb, send_adb_file, stat_adb,
+        trash_adb_device, unique_adb_name,
     },
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path, safe_join, validate_archive_entries},
     mtp::{
         delete_mtp, fetch_mtp_file, get_cached_mtp_file, is_mtp_path, list_mtp_dir, measure_mtp,
-        mkdir_mtp, new_file_mtp, rename_mtp, send_mtp_file, stat_mtp, unique_mtp_name,
+        mkdir_mtp, new_file_mtp, rename_mtp, send_mtp_file, stat_mtp, trash_mtp_device,
+        unique_mtp_name,
     },
     state::{AppState, OpGate, home_dir, now_ms},
-    trash::{move_to_trash, restore_from_trash},
+    trash::{move_to_host_trash_with_meta, move_to_trash_with_mode, restore_from_trash},
 };
 
 fn is_remote(val: &str) -> bool {
@@ -874,7 +876,31 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                         }
                     }
                     "trash" => {
-                        if is_remote(p) { delete_remote(p)?; } else { move_to_trash(p)?; }
+                        let cfg = st.db.get("config", "general").unwrap_or(Value::Null);
+                        let mode_key = |k: &str| cfg.get(k).and_then(|v| v.as_str()).unwrap_or("device").to_string();
+                        if is_mtp_path(p) {
+                            if mode_key("trashModeMtp") == "host" {
+                                let tmp = fetch_mtp_file(p, gate.as_deref(), |_, _| {})?;
+                                move_to_host_trash_with_meta(&tmp, p)?;
+                                delete_mtp(p)?;
+                            } else {
+                                trash_mtp_device(p)?;
+                            }
+                        } else if is_adb_path(p) {
+                            if mode_key("trashModeAdb") == "host" {
+                                let stage = std::env::temp_dir().join(format!("files-adb-trash-{}", now_ms()));
+                                let pulled = pull_adb_any(p, &stage)?;
+                                let res = move_to_host_trash_with_meta(&pulled, p);
+                                let _ = fs::remove_dir_all(&stage);
+                                res?;
+                                delete_adb(p)?;
+                            } else {
+                                trash_adb_device(p)?;
+                            }
+                        } else {
+                            let dmode = mode_key("trashModeDrives");
+                            move_to_trash_with_mode(p, &dmode)?;
+                        }
                     }
                     "restore" => { restore_from_trash(p)?; }
                     "delete-permanent" => { rm_any(p)?; }

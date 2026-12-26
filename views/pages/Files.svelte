@@ -31,6 +31,7 @@
 		apiFsAction,
 		apiArchiveExport,
 		apiGetFsSummary,
+		apiDirSizeStart,
 		apiOpenWithApp,
 		apiOpenMtpFile,
 		apiOpenWithTerminal,
@@ -56,7 +57,12 @@
 		errorMsg = text;
 		showAlert(text, 5000, "error");
 	};
-	const inTrash = $derived(/(?:^|\/)Trash\/files(?:\/|$)/.test(normalizeDirPath(directory)));
+	const inTrash = $derived(/(?:^|\/)(?:Trash\/files|\.Trash(?:-\d+)?\/files|\.trash-storage)(?:\/|$)/.test(normalizeDirPath(directory)));
+	const atTrashRoot = $derived(/(?:^|\/)(?:Trash\/files|\.Trash(?:-\d+)?\/files|\.trash-storage)$/.test(normalizeDirPath(directory)));
+	const trashSig = $derived(inTrash && !isLoading ? `${normalizeDirPath(directory)}|${allItems.length}|${stats.totalSize}` : "");
+	let trashStats = $state(null);
+	let lastSummarySig = "";
+	const summaryCache = new Map();
 	let viewMode = $state("grid");
 	let showHidden = $state(true);
 	let showDotFiles = $state(true);
@@ -355,35 +361,101 @@
 	});
 
 	$effect(() => {
+		const sig = trashSig;
+		if (!inTrash) {
+			trashStats = null;
+			return;
+		}
+		if (!sig) return;
+		const dir = normalizeDirPath(directory);
+		if (allItems.length === 0) {
+			trashStats = { loading: false, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
+			return;
+		}
+		const id = `trash-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+		trashStats = { loading: true, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
+		let active = true;
+		const stop = apiDirSizeStart(id, dir, (ev) => {
+			if (!active) return;
+			if (ev.status === "completed") {
+				trashStats = {
+					loading: false,
+					totalBytes: ev.totalBytes || 0,
+					totalFiles: ev.totalFiles || 0,
+					totalDirs: ev.totalDirs || 0,
+				};
+			} else if (ev.status === "running" || ev.status === "paused") {
+				trashStats = {
+					loading: true,
+					totalBytes: ev.totalBytes || 0,
+					totalFiles: ev.totalFiles || 0,
+					totalDirs: ev.totalDirs || 0,
+				};
+			} else if (ev.status === "failed") {
+				trashStats = { loading: false, error: true, totalBytes: 0, totalFiles: 0, totalDirs: 0 };
+			}
+		});
+		return () => {
+			active = false;
+			stop();
+		};
+	});
+
+	$effect(() => {
 		const selectedFiles = selectedItems.filter((item) => !item.isDirectory);
 		const selectedDirectories = selectedItems.filter((item) => item.isDirectory);
 		const browsingArchive = Boolean(getArchiveVirtualPath(directory));
+		const dirPaths = browsingArchive ? [] : selectedDirectories.map((item) => getItemFullPath(item, directory));
+		const fileSize = selectedFiles.reduce((total, item) => total + (item.size || 0), 0);
 		if (!selectedFiles.length && !selectedDirectories.length) {
+			lastSummarySig = "";
 			selectedSummary = null;
 			return;
 		}
+		const dirKey = dirPaths.join("\0");
+		const sig = `${selectedFiles.length}|${fileSize}|${dirKey}|${browsingArchive}`;
+		if (sig === lastSummarySig && selectedSummary) return;
+		lastSummarySig = sig;
+		if (!dirPaths.length) {
+			selectedSummary = {
+				loading: false,
+				hasFiles: selectedFiles.length > 0,
+				hasDirectories: false,
+				size: fileSize,
+				contents: 0,
+			};
+			return;
+		}
+		if (summaryCache.has(dirKey)) {
+			selectedSummary = {
+				loading: false,
+				hasFiles: selectedFiles.length > 0,
+				hasDirectories: true,
+				size: fileSize,
+				contents: summaryCache.get(dirKey),
+			};
+			return;
+		}
 		selectedSummary = {
-			loading: selectedDirectories.length > 0 && !browsingArchive,
+			loading: true,
 			hasFiles: selectedFiles.length > 0,
-			hasDirectories: selectedDirectories.length > 0 && !browsingArchive,
-			size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
+			hasDirectories: true,
+			size: fileSize,
 			contents: 0,
 		};
-		if (!selectedDirectories.length || browsingArchive) return;
 
 		const controller = new AbortController();
-		apiGetFsSummary(
-			selectedDirectories.map((item) => getItemFullPath(item, directory)),
-			controller.signal,
-		)
+		apiGetFsSummary(dirPaths, controller.signal)
 			.then((summaries) => {
 				if (controller.signal.aborted) return;
+				const contents = summaries.reduce((total, item) => total + item.contents, 0);
+				summaryCache.set(dirKey, contents);
 				selectedSummary = {
 					loading: false,
 					hasFiles: selectedFiles.length > 0,
 					hasDirectories: true,
-					size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
-					contents: summaries.reduce((total, item) => total + item.contents, 0),
+					size: fileSize,
+					contents,
 				};
 			})
 			.catch((err) => {
@@ -392,7 +464,7 @@
 						loading: false,
 						hasFiles: selectedFiles.length > 0,
 						hasDirectories: true,
-						size: selectedFiles.reduce((total, item) => total + (item.size || 0), 0),
+						size: fileSize,
 						error: err.message,
 					};
 				}
@@ -1065,6 +1137,37 @@
 				<span class="text-amber-100/60 truncate">{archiveDirectory.archivePath.split(/[\\/]/).at(-1)}</span>
 			</div>
 			<Button variant="raw" size="none" onclick={() => requestArchiveExport()} class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-300/10 hover:bg-amber-300/20 text-amber-100 transition-colors cursor-pointer">Export all...</Button>
+		</div>
+	{:else if inTrash}
+		{@const count = allItems.length}
+		{@const totalFiles = trashStats?.totalFiles ?? 0}
+		{@const totalDirs = trashStats?.totalDirs ?? 0}
+		<div class="shrink-0 flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-red-500/10 text-xs">
+			<div class="flex items-center gap-2 min-w-0">
+				<span class="text-red-300 shrink-0">{@html icons.get("trash", "size-4")}</span>
+				<span class="text-red-100 font-medium shrink-0">Trash</span>
+				<span class="text-red-100/70 truncate tabular-nums">
+					{#if count === 0}
+						Empty
+					{:else if trashStats?.loading}
+						Calculating… ({totalFiles} {totalFiles === 1 ? "file" : "files"}, {totalDirs} {totalDirs === 1 ? "folder" : "folders"} · {formatSize(trashStats.totalBytes)})
+					{:else if trashStats && !trashStats.error}
+						{totalFiles} {totalFiles === 1 ? "file" : "files"}, {totalDirs} {totalDirs === 1 ? "folder" : "folders"} · {formatSize(trashStats.totalBytes)}
+					{:else}
+						{count} {count === 1 ? "item" : "items"}
+					{/if}
+				</span>
+			</div>
+			{#if atTrashRoot}
+				<Button
+					variant="raw"
+					size="none"
+					disabled={count === 0}
+					onclick={() => requestPermanentDelete(allItems.map((i) => getItemFullPath(i, directory)))}
+					class="shrink-0 px-2.5 py-1 rounded-lg bg-red-400/10 hover:bg-red-400/20 text-red-100 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none">
+					Clear trash
+				</Button>
+			{/if}
 		</div>
 	{/if}
 

@@ -371,6 +371,60 @@ export async function renameAdb(raw, name) {
 	await shell(dev.serial, `mv ${quote(joinRemote(storage.remote, rel))} ${quote(`${joinRemote(storage.remote, parentRel)}/${name}`)}`);
 }
 
+export async function pullAdbAny(raw, localDir) {
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev || !storage || !rel) throw new Error('Cannot pull an ADB storage root');
+	await fs.mkdir(localDir, { recursive: true });
+	const dest = path.join(localDir, path.basename(rel));
+	await run(['-s', dev.serial, 'pull', joinRemote(storage.remote, rel), dest], 300000);
+	return dest;
+}
+
+export async function trashAdbDevice(raw) {
+	const { dev, storage, rel } = await resolveAdb(raw);
+	if (!dev || !storage || !rel) throw new Error('Cannot trash an ADB storage root');
+	if (rel === '.trash-storage' || rel.startsWith('.trash-storage/')) return deleteAdb(raw);
+	const oldRem = joinRemote(storage.remote, rel);
+	const base = path.basename(rel);
+	const trashDir = `${storage.remote.replace(/\/+$/, '')}/.trash-storage`;
+	const infoDir = `${trashDir}/.info`;
+	let name = base;
+	const check = await shell(dev.serial, `test -e ${quote(`${trashDir}/${name}`)} && echo EXISTS`).catch(() => '');
+	if (check.includes('EXISTS')) name = `${Date.now()}_${base}`;
+	const date = new Date().toISOString().slice(0, 19);
+	const meta = `[Trash Info]\nPath=${raw}\nDeletionDate=${date}\n`;
+	await shell(dev.serial, `mkdir -p ${quote(trashDir)} ${quote(infoDir)} && mv ${quote(oldRem)} ${quote(`${trashDir}/${name}`)} && printf '%s' ${quote(meta)} > ${quote(`${infoDir}/${name}.trashinfo`)}`);
+}
+
+export async function readAdbTrashInfo(raw) {
+	let dev, storage, rel;
+	try { ({ dev, storage, rel } = await resolveAdb(raw)); }
+	catch { return null; }
+	if (!dev || !storage || !rel.startsWith('.trash-storage/')) return null;
+	const rest = rel.slice('.trash-storage/'.length);
+	if (!rest || rest === '.info' || rest.startsWith('.info/')) return null;
+	const slash = rest.indexOf('/');
+	const top = slash < 0 ? rest : rest.slice(0, slash);
+	const nested = slash < 0 ? '' : rest.slice(slash + 1);
+	const infoRem = `${storage.remote.replace(/\/+$/, '')}/.trash-storage/.info/${top}.trashinfo`;
+	const rawInfo = await shell(dev.serial, `cat ${quote(infoRem)} 2>/dev/null`).catch(() => '');
+	if (!rawInfo) return null;
+	const origMatch = rawInfo.match(/^Path=(.+)$/m);
+	if (!origMatch) return null;
+	const dateMatch = rawInfo.match(/^DeletionDate=(.+)$/m);
+	const baseOrig = origMatch[1].trim();
+	const originalPath = nested ? `${baseOrig.replace(/\/+$/, '')}/${nested}` : baseOrig;
+	return {
+		source: 'adb',
+		originalPath,
+		originalDir: path.dirname(originalPath),
+		deletionDate: dateMatch?.[1]?.trim() || null,
+		trashName: top,
+		trashRoot: `${storage.path}/.trash-storage`,
+		infoPath: infoRem,
+	};
+}
+
 export async function deleteAdb(raw) {
 	const { dev, storage, rel } = await resolveAdb(raw);
 	if (!dev || !storage || !rel) throw new Error('Cannot delete ADB storage root');

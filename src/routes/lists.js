@@ -11,7 +11,7 @@ import { cacheDir, fmtShort, sha256 } from '../utils/shared.js';
 const SMART_CACHE = cacheDir('smart');
 
 const exec = promisify(execFile);
-const WIN = process.platform === 'win32';
+const IS_WIN = process.platform === 'win32';
 const HOME = os.homedir();
 const USER = os.userInfo().username || path.basename(HOME);
 const UNITS = { B: 1 / 1048576, K: 0.001, M: 1, G: 1024, T: 1048576, P: 1073741824 };
@@ -415,7 +415,7 @@ async function winPlaces(cfg) {
 
 app.get('/api/v1/places', async (_req, res) => {
     try {
-        if (WIN) {
+        if (IS_WIN) {
             const [raw, list, swap, adb] = await Promise.all([fs.readFile(CONFIG, 'utf8'), winDrives(), winSwaps(), listAdbDevices()]);
             return res.json({ places: await winPlaces(JSON.parse(raw)), user: { home: HOME.replaceAll('\\', '/'), name: USER }, drives: list, swaps: swap, mtp: [], adb });
         }

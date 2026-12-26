@@ -42,6 +42,7 @@ const GROUP_KEYS: [&str; 10] = [
     "owner",
 ];
 const SEARCH_SCOPES: [&str; 2] = ["here", "all"];
+const TRASH_MODES: [&str; 2] = ["device", "host"];
 
 fn color_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -61,7 +62,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device" },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -226,6 +227,9 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                     })
                     .unwrap_or_default(),
                 "preferAdb": get_bool(get_s("preferAdb"), fb_b("preferAdb")),
+                "trashModeMtp": pick_str(get_s("trashModeMtp"), &TRASH_MODES, if fb_str("trashModeMtp").is_empty() { "device" } else { fb_str("trashModeMtp") }),
+                "trashModeAdb": pick_str(get_s("trashModeAdb"), &TRASH_MODES, if fb_str("trashModeAdb").is_empty() { "device" } else { fb_str("trashModeAdb") }),
+                "trashModeDrives": pick_str(get_s("trashModeDrives"), &TRASH_MODES, if fb_str("trashModeDrives").is_empty() { "device" } else { fb_str("trashModeDrives") }),
             })
         }
         "keybinds" => {

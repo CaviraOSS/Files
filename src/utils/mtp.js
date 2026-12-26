@@ -12,7 +12,7 @@ const KMTP_DEST = 'org.kde.kmtpd5';
 const KMTP_ROOT = '/modules/kmtpd';
 const SUFFIXES = ['B', 'K', 'M', 'G', 'T', 'P'];
 const CACHE_ROOT = path.join(os.tmpdir(), 'files-mtp_cache');
-const BUS_OPTS = { timeout: 10000, maxBuffer: 16 * 1024 * 1024 };
+const BUS_OPTS = { timeout: 2500, maxBuffer: 16 * 1024 * 1024 };
 
 // Tracks successful MTP -> /tmp transfers so subsequent opens/copies/moves reuse /tmp.
 const tempCache = new Map();
@@ -50,12 +50,12 @@ export function parseMtpPath(val) {
 }
 
 async function busCall(objPath, iface, method, args = []) {
-	const { stdout } = await exec('busctl', ['--user', '--json=short', 'call', KMTP_DEST, objPath, iface, method, ...args], BUS_OPTS);
+	const { stdout } = await exec('busctl', ['--user', '--timeout=2', '--json=short', 'call', KMTP_DEST, objPath, iface, method, ...args], BUS_OPTS);
 	return stdout.trim() ? JSON.parse(stdout) : null;
 }
 
 async function busProp(objPath, iface, prop) {
-	const { stdout } = await exec('busctl', ['--user', '--json=short', 'get-property', KMTP_DEST, objPath, iface, prop], BUS_OPTS);
+	const { stdout } = await exec('busctl', ['--user', '--timeout=2', '--json=short', 'get-property', KMTP_DEST, objPath, iface, prop], BUS_OPTS);
 	return stdout.trim() ? JSON.parse(stdout)?.data ?? null : null;
 }
 
@@ -497,6 +497,31 @@ export async function newFileMtp(parentPath, name) {
 	} finally {
 		await fs.rm(tmp, { force: true }).catch(() => {});
 	}
+}
+
+export async function trashMtpDevice(mtpPath) {
+	const clean = norm(mtpPath);
+	const { parsed, storage } = await resolveKmtpTarget(clean);
+	if (!storage || parsed.relPath === '/') throw new Error('Cannot trash an MTP storage root');
+	if (parsed.relPath === '/.Trash' || parsed.relPath.startsWith('/.Trash/')) return deleteMtp(clean);
+	const trashRoot = `${storage.path}/.Trash`;
+	if (!(await statMtp(trashRoot))) await mkdirMtp(storage.path, '.Trash');
+	const st = await statMtp(clean);
+	const dstName = await uniqueMtpName(trashRoot, path.basename(clean), Boolean(st?.isDirectory));
+	const dst = `${trashRoot}/${dstName}`;
+	const moveRec = async (src, target) => {
+		const info = await statMtp(src);
+		if (!info) throw new Error(`ENOENT: ${src}`);
+		if (info.isDirectory) {
+			if (!(await statMtp(target))) await mkdirMtp(path.dirname(target), path.basename(target));
+			for (const row of await listMtpDir(src)) await moveRec(row.path, `${target}/${row.name}`);
+		} else {
+			const tmp = await fetchMtpFile(src);
+			await sendMtpFile(tmp, target);
+		}
+	};
+	await moveRec(clean, dst);
+	await deleteMtp(clean);
 }
 
 export async function deleteMtp(mtpPath) {

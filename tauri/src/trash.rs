@@ -1,5 +1,6 @@
 use crate::state::{home_dir, system_time_iso};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -15,6 +16,138 @@ pub fn trash_dirs() -> (PathBuf, PathBuf) {
         .unwrap_or_else(|| home_dir().join(".local/share"));
     let root = base.join("Trash");
     (root.join("files"), root.join("info"))
+}
+
+fn find_trash_root(target: &Path) -> Option<(PathBuf, PathBuf, PathBuf, String, String)> {
+    let (host_files, host_info) = trash_dirs();
+    if let Ok(rel) = target.strip_prefix(&host_files) {
+        if !rel.as_os_str().is_empty() {
+            let mut comps = rel.components();
+            let top = comps.next()?.as_os_str().to_string_lossy().into_owned();
+            let rest = comps.as_path().to_string_lossy().replace('\\', "/");
+            return Some((host_files.parent()?.to_path_buf(), host_info, PathBuf::from(&top), rest, "host".to_string()));
+        }
+    }
+    let s = target.to_string_lossy().replace('\\', "/");
+    for marker in ["/.Trash-", "/.Trash/"] {
+        if let Some(idx) = s.find(marker) {
+            let after = &s[idx + 1..];
+            if let Some(fpos) = after.find("/files/") {
+                let trash_root = PathBuf::from(format!("{}/{}", &s[..idx], &after[..fpos]));
+                let rel_all = &after[fpos + "/files/".len()..];
+                let (top, rest) = match rel_all.split_once('/') {
+                    Some((t, r)) => (t.to_string(), r.to_string()),
+                    None => (rel_all.to_string(), String::new()),
+                };
+                if !top.is_empty() {
+                    let info_dir = trash_root.join("info");
+                    return Some((trash_root, info_dir, PathBuf::from(top), rest, "drive".to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn read_trash_info(target: &str) -> Option<Value> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let (root, info_dir, top_buf, nested, source) = find_trash_root(Path::new(target))?;
+    let top = top_buf.to_string_lossy().into_owned();
+    let meta_path = info_dir.join(format!("{top}.trashinfo"));
+    let raw = fs::read_to_string(&meta_path).ok()?;
+    let mut orig_raw = None;
+    let mut del_date = None;
+    for line in raw.lines() {
+        if let Some(v) = line.strip_prefix("Path=") {
+            orig_raw = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("DeletionDate=") {
+            del_date = Some(v.trim().to_string());
+        }
+    }
+    let decoded_top = orig_raw
+        .as_deref()
+        .and_then(|e| percent_decode_str(e).decode_utf8().ok())
+        .map(|s| s.into_owned())?;
+    let base_orig = if Path::new(&decoded_top).is_absolute()
+        || decoded_top.starts_with("/mtp/")
+        || decoded_top.starts_with("/adb/")
+    {
+        decoded_top
+    } else {
+        root.parent()
+            .unwrap_or_else(|| Path::new("/"))
+            .join(&decoded_top)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let original_path = if nested.is_empty() {
+        base_orig
+    } else {
+        format!("{}/{}", base_orig.trim_end_matches('/'), nested)
+    };
+    let original_dir = Path::new(&original_path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(json!({
+        "source": source,
+        "originalPath": original_path,
+        "originalDir": original_dir,
+        "deletionDate": del_date,
+        "trashName": top,
+        "trashRoot": root.to_string_lossy(),
+        "infoPath": meta_path.to_string_lossy(),
+    }))
+}
+
+pub fn move_to_host_trash_with_meta(src: &Path, orig_path: &str) -> Result<(), String> {
+    if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
+        return move_to_trash(&src.to_string_lossy());
+    }
+    let (files, info) = trash_dirs();
+    fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&info).map_err(|e| e.to_string())?;
+    let base_name = Path::new(orig_path)
+        .file_name()
+        .or_else(|| src.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("item");
+    let mut name = base_name.to_string();
+    if files.join(&name).exists() || info.join(format!("{name}.trashinfo")).exists() {
+        name = format!("{}_{}", crate::state::now_ms(), base_name);
+    }
+    let encoded = utf8_percent_encode(orig_path, TRASH_ENCODE).to_string();
+    let date = system_time_iso(SystemTime::now())
+        .chars()
+        .take(19)
+        .collect::<String>();
+    let meta = format!("[Trash Info]\nPath={encoded}\nDeletionDate={date}\n");
+    fs::write(info.join(format!("{name}.trashinfo")), meta).map_err(|e| e.to_string())?;
+    let dest = files.join(&name);
+    if let Err(err) = fs::rename(src, &dest) {
+        if err.raw_os_error() == Some(18) {
+            copy_dir_all(src, &dest).map_err(|e| e.to_string())?;
+            if src.is_dir() {
+                fs::remove_dir_all(src).map_err(|e| e.to_string())?;
+            } else {
+                fs::remove_file(src).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let _ = fs::remove_file(info.join(format!("{name}.trashinfo")));
+            return Err(err.to_string());
+        }
+    }
+    Ok(())
+}
+
+pub fn move_to_trash_with_mode(target: &str, mode: &str) -> Result<(), String> {
+    if cfg!(target_os = "linux") && mode == "host" {
+        let abs = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
+        return move_to_host_trash_with_meta(Path::new(target), &abs.to_string_lossy());
+    }
+    move_to_trash(target)
 }
 
 pub fn move_to_trash(target: &str) -> Result<(), String> {
@@ -53,43 +186,23 @@ pub fn move_to_trash(target: &str) -> Result<(), String> {
         }
     }
 
-    let (files, info) = trash_dirs();
-    fs::create_dir_all(&files).map_err(|e| e.to_string())?;
-    fs::create_dir_all(&info).map_err(|e| e.to_string())?;
-    let base_name = Path::new(target)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("item");
-    let name = format!("{}_{}", crate::state::now_ms(), base_name);
     let abs = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
-    let encoded = utf8_percent_encode(&abs.to_string_lossy(), TRASH_ENCODE).to_string();
-    let date = system_time_iso(SystemTime::now())
-        .chars()
-        .take(19)
-        .collect::<String>();
-    let meta = format!("[Trash Info]\nPath={encoded}\nDeletionDate={date}\n");
-    fs::write(info.join(format!("{name}.trashinfo")), meta).map_err(|e| e.to_string())?;
-    fs::rename(target, files.join(&name)).map_err(|e| e.to_string())?;
-    Ok(())
+    move_to_host_trash_with_meta(Path::new(target), &abs.to_string_lossy())
 }
 
 pub fn restore_from_trash(target: &str) -> Result<String, String> {
     if !cfg!(target_os = "linux") {
         return Err("Restore from Trash is currently supported on Linux only".to_string());
     }
-    let (files, info) = trash_dirs();
-    let src = PathBuf::from(target);
-    let rel = src
-        .strip_prefix(&files)
-        .map_err(|_| "Item is not inside Trash".to_string())?;
-    if rel.as_os_str().is_empty() {
+    let Some((root, info_dir, top_buf, nested, _)) = find_trash_root(Path::new(target)) else {
         return Err("Item is not inside Trash".to_string());
-    }
-    if rel.components().count() > 1 {
+    };
+    if !nested.is_empty() {
         return Err("Restore the parent folder from Trash instead".to_string());
     }
-    let name = rel.to_string_lossy();
-    let meta_path = info.join(format!("{name}.trashinfo"));
+    let name = top_buf.to_string_lossy().into_owned();
+    let src = root.join("files").join(&name);
+    let meta_path = info_dir.join(format!("{name}.trashinfo"));
     let raw = fs::read_to_string(&meta_path)
         .map_err(|_| format!("Missing trash metadata for \"{name}\""))?;
     let encoded = raw
@@ -107,8 +220,7 @@ pub fn restore_from_trash(target: &str) -> Result<String, String> {
     let dest = if Path::new(&decoded).is_absolute() {
         PathBuf::from(&decoded)
     } else {
-        files
-            .parent()
+        root.parent()
             .unwrap_or_else(|| Path::new("/"))
             .join(&decoded)
     };

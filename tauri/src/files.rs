@@ -1,11 +1,12 @@
 use crate::{
-    adb::{fetch_adb_file, is_adb_path, list_adb_dir, summarize_adb},
+    adb::{fetch_adb_file, is_adb_path, list_adb_dir, read_adb_trash_info, stat_adb, summarize_adb},
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path},
-    mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, summarize_mtp},
+    mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, stat_mtp, summarize_mtp},
     state::{
-        AppState, hex_encode, is_audio_ext, is_image_ext, is_video_ext, mime_from_ext, now_ms,
+        AppState, OpGate, hex_encode, is_audio_ext, is_image_ext, is_video_ext, mime_from_ext, now_ms,
         sha256_hex, system_time_iso, expand_tilde,
     },
+    trash::read_trash_info,
 };
 use md5::Md5;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -243,6 +244,487 @@ pub async fn files_export(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(unix)]
+fn mode_symbolic(mode: u32, is_dir: bool, is_sym: bool) -> String {
+    let lead = if is_sym { 'l' } else if is_dir { 'd' } else { '-' };
+    let flags = [
+        (0o400, 'r'), (0o200, 'w'), (0o100, 'x'),
+        (0o040, 'r'), (0o020, 'w'), (0o010, 'x'),
+        (0o004, 'r'), (0o002, 'w'), (0o001, 'x'),
+    ];
+    let mut s = String::with_capacity(10);
+    s.push(lead);
+    for (bit, ch) in flags {
+        s.push(if mode & bit != 0 { ch } else { '-' });
+    }
+    s
+}
+
+#[cfg(unix)]
+fn lookup_id_name(file: &str, target: u32) -> Option<String> {
+    let raw = fs::read_to_string(file).ok()?;
+    for line in raw.lines() {
+        let mut cols = line.split(':');
+        let name = cols.next()?;
+        let _pw = cols.next()?;
+        let id = cols.next()?.parse::<u32>().ok()?;
+        if id == target {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn dir_size_local(root: &Path) -> (u64, u64, u64, u64) {
+    let (mut bytes, mut files, mut dirs, mut errors) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            errors += 1;
+            continue;
+        };
+        for entry in rd {
+            let Ok(entry) = entry else {
+                errors += 1;
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                errors += 1;
+                continue;
+            };
+            if meta.is_dir() {
+                dirs += 1;
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                files += 1;
+                bytes += meta.len();
+            }
+        }
+    }
+    (bytes, files, dirs, errors)
+}
+
+fn dir_size_remote(root: &str, is_adb: bool) -> (u64, u64, u64, u64) {
+    let (mut bytes, mut files, mut dirs, mut errors) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut stack = vec![root.to_string()];
+    while let Some(cur) = stack.pop() {
+        let rows = if is_adb { list_adb_dir(&cur) } else { list_mtp_dir(&cur) };
+        let Ok(rows) = rows else {
+            errors += 1;
+            continue;
+        };
+        for row in rows {
+            let is_dir = row.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
+            let p = row.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if is_dir {
+                dirs += 1;
+                if !p.is_empty() {
+                    stack.push(p.to_string());
+                }
+            } else {
+                files += 1;
+                bytes += row.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            }
+        }
+    }
+    (bytes, files, dirs, errors)
+}
+
+fn dirsize_cache_path(state: &AppState, path: &str) -> PathBuf {
+    state.cache_subdir("dirsize").join(format!("{}.json", sha256_hex(path)))
+}
+
+fn dir_times_ms(target: &Path) -> (u64, u64) {
+    let Ok(meta) = fs::metadata(target) else {
+        return (0, 0);
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let ctime = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime() as u64).saturating_mul(1000)
+    };
+    #[cfg(not(unix))]
+    let ctime = mtime;
+    (mtime, ctime)
+}
+
+fn read_dirsize_cache(state: &AppState, path: &str, mtime_ms: u64, ctime_ms: u64) -> Option<Value> {
+    let raw = fs::read_to_string(dirsize_cache_path(state, path)).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let calc_ms = val.get("calculatedAtMs").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cm = val.get("dirMtimeMs").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cc = val.get("dirCtimeMs").and_then(|v| v.as_u64()).unwrap_or(0);
+    if !is_adb_path(path) && !is_mtp_path(path) {
+        if mtime_ms > cm || ctime_ms > cc || calc_ms < mtime_ms.max(ctime_ms) {
+            return None;
+        }
+    }
+    Some(json!({
+        "totalBytes": val.get("totalBytes").and_then(|v| v.as_u64()).unwrap_or(0),
+        "totalFiles": val.get("totalFiles").and_then(|v| v.as_u64()).unwrap_or(0),
+        "totalDirs": val.get("totalDirs").and_then(|v| v.as_u64()).unwrap_or(0),
+        "unreadable": val.get("unreadable").and_then(|v| v.as_u64()).unwrap_or(0),
+        "calculatedAt": val.get("calculatedAt"),
+        "cached": true,
+    }))
+}
+
+fn write_dirsize_cache(state: &AppState, path: &str, bytes: u64, files: u64, dirs: u64, unreadable: u64, mtime_ms: u64, ctime_ms: u64) -> String {
+    let calc_ms = now_ms();
+    let iso = system_time_iso(std::time::SystemTime::now());
+    let dir = state.cache_subdir("dirsize");
+    let _ = fs::create_dir_all(&dir);
+    let payload = json!({
+        "path": path,
+        "totalBytes": bytes,
+        "totalFiles": files,
+        "totalDirs": dirs,
+        "unreadable": unreadable,
+        "calculatedAt": iso,
+        "calculatedAtMs": calc_ms,
+        "dirMtimeMs": mtime_ms,
+        "dirCtimeMs": ctime_ms,
+    });
+    let _ = fs::write(dirsize_cache_path(state, path), serde_json::to_string(&payload).unwrap_or_default());
+    iso
+}
+
+#[tauri::command]
+pub async fn files_info(state: State<'_, AppState>, path: String, calc_size: Option<bool>) -> Result<Value, String> {
+    let do_size = calc_size.unwrap_or(false);
+    let st_app = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let parent = Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone());
+        if is_adb_path(&path) {
+            let st = stat_adb(&path)?.ok_or_else(|| format!("ENOENT: {path}"))?;
+            let ext = if st.is_dir {
+                String::new()
+            } else {
+                Path::new(&name).extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_ascii_lowercase())).unwrap_or_default()
+            };
+            let dir_stats = if st.is_dir {
+                if do_size {
+                    let (b, f, d, e) = dir_size_remote(&path, true);
+                    let iso = write_dirsize_cache(&st_app, &path, b, f, d, e, 0, 0);
+                    json!({ "totalBytes": b, "totalFiles": f, "totalDirs": d, "unreadable": e, "calculatedAt": iso, "cached": false })
+                } else {
+                    read_dirsize_cache(&st_app, &path, 0, 0).unwrap_or(Value::Null)
+                }
+            } else {
+                Value::Null
+            };
+            return Ok(json!({
+                "name": name, "path": path, "location": parent,
+                "isDirectory": st.is_dir, "isFile": st.is_file, "isSymbolicLink": false,
+                "size": st.size, "extension": ext, "isHidden": name.starts_with('.'),
+                "trash": read_adb_trash_info(&path),
+                "dirStats": dir_stats,
+            }));
+        }
+        if is_mtp_path(&path) {
+            let st = stat_mtp(&path)?.ok_or_else(|| format!("ENOENT: {path}"))?;
+            let ext = if st.is_dir {
+                String::new()
+            } else {
+                Path::new(&name).extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_ascii_lowercase())).unwrap_or_default()
+            };
+            let dir_stats = if st.is_dir {
+                if do_size {
+                    let (b, f, d, e) = dir_size_remote(&path, false);
+                    let iso = write_dirsize_cache(&st_app, &path, b, f, d, e, 0, 0);
+                    json!({ "totalBytes": b, "totalFiles": f, "totalDirs": d, "unreadable": e, "calculatedAt": iso, "cached": false })
+                } else {
+                    read_dirsize_cache(&st_app, &path, 0, 0).unwrap_or(Value::Null)
+                }
+            } else {
+                Value::Null
+            };
+            return Ok(json!({
+                "name": name, "path": path, "location": parent,
+                "isDirectory": st.is_dir, "isFile": st.is_file, "isSymbolicLink": false,
+                "size": st.size, "extension": ext, "isHidden": name.starts_with('.'),
+                "trash": Value::Null,
+                "dirStats": dir_stats,
+            }));
+        }
+
+        let target = PathBuf::from(&path);
+        let lmeta = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+        let is_sym = lmeta.file_type().is_symlink();
+        let meta = fs::metadata(&target).unwrap_or_else(|_| lmeta.clone());
+        let is_dir = meta.is_dir();
+        let is_file = meta.is_file();
+        let target_link = if is_sym {
+            fs::read_link(&target).ok().map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let ext = if is_dir {
+            String::new()
+        } else {
+            target.extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_ascii_lowercase())).unwrap_or_default()
+        };
+        let mime = if !is_dir {
+            let e = ext.trim_start_matches('.');
+            if e == "ts" { Some(ts_mime(&target, meta.len())) } else { Some(mime_from_ext(e)) }
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        let (perms_oct, perms_sym, uid, gid, owner, group, ino, nlink, dev, disk_size, ctime) = {
+            use std::os::unix::fs::MetadataExt;
+            let m = meta.mode() & 0o777;
+            let u = meta.uid();
+            let g = meta.gid();
+            let ct = chrono::DateTime::from_timestamp(meta.ctime(), 0)
+                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            (
+                Some(format!("{m:o}")),
+                Some(mode_symbolic(m, is_dir, is_sym)),
+                Some(u),
+                Some(g),
+                lookup_id_name("/etc/passwd", u),
+                lookup_id_name("/etc/group", g),
+                Some(meta.ino()),
+                Some(meta.nlink()),
+                Some(meta.dev()),
+                Some(meta.blocks().saturating_mul(512)),
+                ct,
+            )
+        };
+        #[cfg(not(unix))]
+        let (perms_oct, perms_sym, uid, gid, owner, group, ino, nlink, dev, disk_size, ctime): (Option<String>, Option<String>, Option<u32>, Option<u32>, Option<String>, Option<String>, Option<u64>, Option<u64>, Option<u64>, Option<u64>, Option<String>) =
+            (None, None, None, None, None, None, None, None, None, None, None);
+
+        let (mtime_ms, ctime_ms) = dir_times_ms(&target);
+        let dir_stats = if is_dir {
+            if do_size {
+                let (b, f, d, e) = dir_size_local(&target);
+                let iso = write_dirsize_cache(&st_app, &path, b, f, d, e, mtime_ms, ctime_ms);
+                json!({ "totalBytes": b, "totalFiles": f, "totalDirs": d, "unreadable": e, "calculatedAt": iso, "cached": false })
+            } else {
+                read_dirsize_cache(&st_app, &path, mtime_ms, ctime_ms).unwrap_or(Value::Null)
+            }
+        } else {
+            Value::Null
+        };
+
+        Ok(json!({
+            "name": name,
+            "path": path,
+            "location": parent,
+            "isDirectory": is_dir,
+            "isFile": is_file,
+            "isSymbolicLink": is_sym,
+            "symlinkTarget": target_link,
+            "size": if is_dir { 0 } else { meta.len() },
+            "diskSize": if is_dir { Value::Null } else { json!(disk_size) },
+            "extension": ext,
+            "mime": mime,
+            "isHidden": name.starts_with('.'),
+            "readonly": meta.permissions().readonly(),
+            "createdAt": meta.created().ok().map(system_time_iso),
+            "modifiedAt": meta.modified().ok().map(system_time_iso),
+            "accessedAt": meta.accessed().ok().map(system_time_iso),
+            "changedAt": ctime,
+            "permissions": perms_oct,
+            "permissionsSymbolic": perms_sym,
+            "uid": uid,
+            "gid": gid,
+            "owner": owner,
+            "group": group,
+            "inode": ino,
+            "hardlinks": nlink,
+            "deviceId": dev,
+            "trash": read_trash_info(&path),
+            "dirStats": dir_stats,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn dirsize_control(state: State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
+    let gate = state
+        .dirsize_jobs
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&id).cloned())
+        .ok_or_else(|| "Job not found".to_string())?;
+    match action.as_str() {
+        "pause" => gate.paused.store(true, Ordering::SeqCst),
+        "resume" => {
+            gate.paused.store(false, Ordering::SeqCst);
+            gate.wake();
+        }
+        "cancel" => {
+            gate.cancelled.store(true, Ordering::SeqCst);
+            gate.paused.store(false, Ordering::SeqCst);
+            gate.wake();
+        }
+        _ => return Err("Invalid action".to_string()),
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub fn dirsize_start(app: AppHandle, state: State<'_, AppState>, id: String, path: String) -> Result<Value, String> {
+    let gate = Arc::new(OpGate::new());
+    if let Ok(mut map) = state.dirsize_jobs.lock() {
+        map.insert(id.clone(), Arc::clone(&gate));
+    }
+    let st_app = state.inner().clone();
+    let event = format!("dirsize:{id}");
+    std::thread::spawn(move || {
+        let (mut bytes, mut files, mut dirs, mut errors) = (0_u64, 0_u64, 0_u64, 0_u64);
+        let mut last_emit = 0_u64;
+        let is_adb = is_adb_path(&path);
+        let is_mtp = is_mtp_path(&path);
+        let emit_state = |status: &str, calc_at: Option<&str>, b: u64, f: u64, d: u64, e: u64| {
+            let _ = app.emit(&event, json!({
+                "id": id,
+                "status": status,
+                "totalBytes": b,
+                "totalFiles": f,
+                "totalDirs": d,
+                "unreadable": e,
+                "calculatedAt": calc_at,
+                "cached": false,
+            }));
+        };
+        let (mtime_ms, ctime_ms) = if is_adb || is_mtp { (0, 0) } else { dir_times_ms(Path::new(&path)) };
+        emit_state("running", None, bytes, files, dirs, errors);
+
+        let mut stack = vec![path.clone()];
+        let mut cancelled = false;
+        while let Some(cur) = stack.pop() {
+            if gate.cancelled.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
+            if gate.paused.load(Ordering::SeqCst) {
+                emit_state("paused", None, bytes, files, dirs, errors);
+                while gate.paused.load(Ordering::SeqCst) && !gate.cancelled.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                if gate.cancelled.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break;
+                }
+                emit_state("running", None, bytes, files, dirs, errors);
+            }
+            if is_adb || is_mtp {
+                let rows = if is_adb { list_adb_dir(&cur) } else { list_mtp_dir(&cur) };
+                match rows {
+                    Ok(list) => {
+                        for row in list {
+                            if gate.cancelled.load(Ordering::SeqCst) {
+                                cancelled = true;
+                                break;
+                            }
+                            if row.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                dirs += 1;
+                                if let Some(p) = row.get("path").and_then(|v| v.as_str()) {
+                                    stack.push(p.to_string());
+                                }
+                            } else {
+                                files += 1;
+                                bytes += row.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                            }
+                            let now = now_ms();
+                            if now.saturating_sub(last_emit) >= 50 {
+                                last_emit = now;
+                                emit_state("running", None, bytes, files, dirs, errors);
+                            }
+                        }
+                    }
+                    Err(_) => errors += 1,
+                }
+            } else {
+                let Ok(rd) = fs::read_dir(&cur) else {
+                    errors += 1;
+                    continue;
+                };
+                for entry in rd {
+                    if gate.cancelled.load(Ordering::SeqCst) {
+                        cancelled = true;
+                        break;
+                    }
+                    if gate.paused.load(Ordering::SeqCst) {
+                        emit_state("paused", None, bytes, files, dirs, errors);
+                        while gate.paused.load(Ordering::SeqCst) && !gate.cancelled.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                        }
+                        if gate.cancelled.load(Ordering::SeqCst) {
+                            cancelled = true;
+                            break;
+                        }
+                        emit_state("running", None, bytes, files, dirs, errors);
+                    }
+                    let Ok(entry) = entry else {
+                        errors += 1;
+                        continue;
+                    };
+                    let Ok(ft) = entry.file_type() else {
+                        errors += 1;
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        files += 1;
+                        continue;
+                    }
+                    if ft.is_dir() {
+                        dirs += 1;
+                        stack.push(entry.path().to_string_lossy().into_owned());
+                    } else if ft.is_file() {
+                        files += 1;
+                        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
+                            bytes += meta.len();
+                        } else {
+                            errors += 1;
+                        }
+                    }
+                    let now = now_ms();
+                    if now.saturating_sub(last_emit) >= 50 {
+                        last_emit = now;
+                        emit_state("running", None, bytes, files, dirs, errors);
+                    }
+                }
+            }
+            let now = now_ms();
+            if now.saturating_sub(last_emit) >= 50 {
+                last_emit = now;
+                emit_state("running", None, bytes, files, dirs, errors);
+            }
+        }
+        if let Ok(mut map) = st_app.dirsize_jobs.lock() {
+            map.remove(&id);
+        }
+        gate.completed.store(true, Ordering::SeqCst);
+        if cancelled {
+            emit_state("cancelled", None, bytes, files, dirs, errors);
+        } else {
+            let iso = write_dirsize_cache(&st_app, &path, bytes, files, dirs, errors, mtime_ms, ctime_ms);
+            emit_state("completed", Some(&iso), bytes, files, dirs, errors);
+        }
+    });
+    Ok(json!({ "ok": true }))
 }
 
 #[tauri::command]

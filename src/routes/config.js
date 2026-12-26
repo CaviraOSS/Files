@@ -11,6 +11,7 @@ const VIEW_MODES = new Set(['list', 'grid', 'columns']);
 const SORT_KEYS = new Set(['name', 'modified', 'created', 'accessed', 'size', 'type', 'extension', 'permissions', 'owner']);
 const GROUP_KEYS = new Set(['none', 'name', 'type', 'extension', 'date', 'created', 'accessed', 'size', 'permissions', 'owner']);
 const SEARCH_SCOPES = new Set(['here', 'all']);
+const TRASH_MODES = new Set(['device', 'host']);
 const COLOR_RE = /^(transparent|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\([^)]+\))$/;
 
 const DEFAULT_BLUR = {
@@ -119,6 +120,9 @@ const DEFAULTS = {
 		preferredTerminal: '',
 		terminalOrder: [],
 		preferAdb: true,
+		trashModeMtp: 'device',
+		trashModeAdb: 'device',
+		trashModeDrives: 'device',
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...DEFAULT_THEME },
@@ -204,6 +208,9 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)
 				: [...(base.terminalOrder || [])],
 			preferAdb: bool(src.preferAdb, base.preferAdb),
+			trashModeMtp: pick(src.trashModeMtp, TRASH_MODES, base.trashModeMtp || 'device'),
+			trashModeAdb: pick(src.trashModeAdb, TRASH_MODES, base.trashModeAdb || 'device'),
+			trashModeDrives: pick(src.trashModeDrives, TRASH_MODES, base.trashModeDrives || 'device'),
 		};
 	}
 	if (key === 'keybinds') {

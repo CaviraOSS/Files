@@ -674,6 +674,106 @@ pub fn rename_adb(raw: &str, new_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn pull_adb_any(raw: &str, local_dir: &Path) -> Result<PathBuf, String> {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Cannot pull an ADB storage root".to_string());
+    };
+    if rel.is_empty() {
+        return Err("Cannot pull an ADB storage root".to_string());
+    }
+    fs::create_dir_all(local_dir).map_err(|e| e.to_string())?;
+    let rem = join_remote(&stor.remote, &rel);
+    let name = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");
+    let dest = local_dir.join(name);
+    adb_cmd(&["-s", &dev.serial, "pull", &rem, &dest.to_string_lossy()])?;
+    Ok(dest)
+}
+
+pub fn trash_adb_device(raw: &str) -> Result<(), String> {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return Err("Cannot trash an ADB storage root".to_string());
+    };
+    if rel.is_empty() {
+        return Err("Cannot trash an ADB storage root".to_string());
+    }
+    if rel == ".trash-storage" || rel.starts_with(".trash-storage/") {
+        return delete_adb(raw);
+    }
+    let old_rem = join_remote(&stor.remote, &rel);
+    let base = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");
+    let trash_dir = format!("{}/.trash-storage", stor.remote.trim_end_matches('/'));
+    let info_dir = format!("{trash_dir}/.info");
+    let mut name = base.to_string();
+    let check = adb_shell(&dev.serial, &format!("test -e {} && echo EXISTS", sh_quote(&format!("{trash_dir}/{name}")))).unwrap_or_default();
+    if check.contains("EXISTS") {
+        name = format!("{}_{base}", crate::state::now_ms());
+    }
+    let dst_rem = format!("{trash_dir}/{name}");
+    let info_rem = format!("{info_dir}/{name}.trashinfo");
+    let date = crate::state::system_time_iso(std::time::SystemTime::now()).chars().take(19).collect::<String>();
+    let meta = format!("[Trash Info]\nPath={raw}\nDeletionDate={date}\n");
+    adb_shell(
+        &dev.serial,
+        &format!(
+            "mkdir -p {} {} && mv {} {} && printf '%s' {} > {}",
+            sh_quote(&trash_dir),
+            sh_quote(&info_dir),
+            sh_quote(&old_rem),
+            sh_quote(&dst_rem),
+            sh_quote(&meta),
+            sh_quote(&info_rem),
+        ),
+    )?;
+    Ok(())
+}
+
+pub fn read_adb_trash_info(raw: &str) -> Option<Value> {
+    let (dev_opt, stor_opt, rel) = resolve_adb(raw).ok()?;
+    let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
+        return None;
+    };
+    let rest = rel.strip_prefix(".trash-storage/")?;
+    if rest.is_empty() || rest == ".info" || rest.starts_with(".info/") {
+        return None;
+    }
+    let (top, nested) = match rest.split_once('/') {
+        Some((t, r)) => (t, r),
+        None => (rest, ""),
+    };
+    let info_rem = format!("{}/.trash-storage/.info/{top}.trashinfo", stor.remote.trim_end_matches('/'));
+    let content = adb_shell(&dev.serial, &format!("cat {} 2>/dev/null", sh_quote(&info_rem))).ok()?;
+    let mut orig = None;
+    let mut del_date = None;
+    for line in content.lines() {
+        if let Some(v) = line.strip_prefix("Path=") {
+            orig = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("DeletionDate=") {
+            del_date = Some(v.trim().to_string());
+        }
+    }
+    let base_orig = orig?;
+    let original_path = if nested.is_empty() {
+        base_orig
+    } else {
+        format!("{}/{}", base_orig.trim_end_matches('/'), nested)
+    };
+    let original_dir = Path::new(&original_path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(json!({
+        "source": "adb",
+        "originalPath": original_path,
+        "originalDir": original_dir,
+        "deletionDate": del_date,
+        "trashName": top,
+        "trashRoot": format!("/adb/{}/{}/.trash-storage", dev.serial, stor.name),
+        "infoPath": info_rem,
+    }))
+}
+
 pub fn delete_adb(raw: &str) -> Result<(), String> {
     let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
     let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {

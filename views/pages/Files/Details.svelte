@@ -8,7 +8,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
 	let { item = null, directory = "/", defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
@@ -108,6 +108,14 @@
 	let copiedHash = $state(null);
 
 	let availableApps = $state([]);
+	let info = $state(null);
+	let loadingInfo = $state(false);
+	let dirStats = $state(null);
+	let calcStatus = $state("idle");
+	let calcJobId = $state(null);
+	let stopDirSize = null;
+	let prevValidStats = null;
+	let copiedField = $state(null);
 
 	const itemKey = $derived(item ? getItemFullPath(item, directory) : "");
 	const ext = $derived(item && !item.isDirectory ? getFileExtension(item) : "");
@@ -133,7 +141,115 @@
 		checksums = {};
 		loadingHash = {};
 		copiedHash = null;
+		stopDirSize?.();
+		stopDirSize = null;
+		calcJobId = null;
+		calcStatus = "idle";
+		prevValidStats = null;
+		info = null;
+		dirStats = null;
+		copiedField = null;
 	});
+
+	$effect(() => {
+		const key = itemKey;
+		if (!item || !key) {
+			info = null;
+			return;
+		}
+		const controller = new AbortController();
+		loadingInfo = true;
+		apiGetFileInfo(key, false, controller.signal)
+			.then((res) => {
+				if (!controller.signal.aborted && itemKey === key) {
+					info = res;
+					if (res?.dirStats && calcStatus === "idle") {
+						dirStats = res.dirStats;
+						prevValidStats = res.dirStats;
+					}
+				}
+			})
+			.catch(() => {
+				if (!controller.signal.aborted && itemKey === key) info = null;
+			})
+			.finally(() => {
+				if (!controller.signal.aborted) loadingInfo = false;
+			});
+		return () => controller.abort();
+	});
+
+	function calculateDirSize() {
+		const key = itemKey;
+		if (!item?.isDirectory || !key || calcStatus === "running" || calcStatus === "paused") return;
+		stopDirSize?.();
+		prevValidStats = dirStats && !dirStats.error ? dirStats : prevValidStats;
+		const id = `ds-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		calcJobId = id;
+		calcStatus = "running";
+		dirStats = { totalBytes: 0, totalFiles: 0, totalDirs: 0, unreadable: 0, cached: false };
+		stopDirSize = apiDirSizeStart(id, key, (ev) => {
+			if (calcJobId !== id) return;
+			if (ev.status === "failed") {
+				calcStatus = "idle";
+				calcJobId = null;
+				stopDirSize = null;
+				dirStats = { error: ev.error || "Failed to calculate size" };
+				return;
+			}
+			if (ev.status === "cancelled") {
+				calcStatus = "idle";
+				calcJobId = null;
+				stopDirSize = null;
+				dirStats = prevValidStats;
+				return;
+			}
+			dirStats = {
+				totalBytes: ev.totalBytes || 0,
+				totalFiles: ev.totalFiles || 0,
+				totalDirs: ev.totalDirs || 0,
+				unreadable: ev.unreadable || 0,
+				calculatedAt: ev.calculatedAt || null,
+				cached: Boolean(ev.cached),
+			};
+			if (ev.status === "paused") {
+				calcStatus = "paused";
+			} else if (ev.status === "completed") {
+				calcStatus = "idle";
+				calcJobId = null;
+				stopDirSize = null;
+				prevValidStats = dirStats;
+			} else {
+				calcStatus = "running";
+			}
+		});
+	}
+
+	function toggleDirSizePause() {
+		if (!calcJobId) return;
+		const next = calcStatus === "paused" ? "resume" : "pause";
+		calcStatus = next === "pause" ? "paused" : "running";
+		apiDirSizeControl(calcJobId, next).catch(() => {});
+	}
+
+	function cancelDirSize() {
+		if (!calcJobId) return;
+		const id = calcJobId;
+		stopDirSize?.();
+		stopDirSize = null;
+		calcJobId = null;
+		calcStatus = "idle";
+		dirStats = prevValidStats;
+		apiDirSizeControl(id, "cancel").catch(() => {});
+	}
+
+	async function copyVal(field, val) {
+		if (!val) return;
+		await copyText(String(val));
+		copiedField = field;
+		setTimeout(() => {
+			if (copiedField === field) copiedField = null;
+		}, 1500);
+	}
 
 	$effect(() => {
 		const img = previewImg;
@@ -413,50 +529,177 @@
 
 			<div class="flex flex-col gap-3.5 text-xs">
 				<span class="font-medium uppercase tracking-wider text-zinc-400">{item.isDirectory ? "Directory Details" : "File Details"}</span>
-				<div class="flex flex-col gap-1">
+				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 items-start">
 					<span class="text-zinc-500">Type</span>
-					<span class="text-zinc-200">{getFileType(item)}</span>
-				</div>
-				{#if !item.isDirectory}
-					<div class="flex flex-col gap-1">
-						<span class="text-zinc-500">Size</span>
-						<span class="text-zinc-200 tabular-nums">
-							{formatSize(item.size)}
-							{#if item.size}<span class="text-zinc-500">({item.size.toLocaleString("en-IN")} bytes)</span>{/if}
-						</span>
-					</div>
-				{/if}
-				<div class="flex flex-col gap-1">
-					<span class="text-zinc-500">Modified</span>
-					<span class="text-zinc-200">{formatDate(item.mtime || item.modifiedAt || item.updatedAt)}</span>
-				</div>
-				{#if item.birthtime || item.createdAt || item.ctime}
-					<div class="flex flex-col gap-1">
-						<span class="text-zinc-500">Created</span>
-						<span class="text-zinc-200">{formatDate(item.birthtime || item.createdAt || item.ctime)}</span>
-					</div>
-				{/if}
-				{#if item.atime || item.accessedAt}
-					<div class="flex flex-col gap-1">
-						<span class="text-zinc-500">Accessed</span>
-						<span class="text-zinc-200">{formatDate(item.atime || item.accessedAt)}</span>
-					</div>
-				{/if}
-				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
-					<span class="text-zinc-500">Permissions</span>
-					<span class="text-zinc-200 font-mono text-right">{item.permissions || item.mode || "—"}</span>
-					{#if item.owner || item.uid !== undefined || item.group || item.gid !== undefined}
-						<span class="text-zinc-500">Owner / Group</span>
-						<span class="text-zinc-200 font-mono text-right">{item.owner ?? item.uid ?? "—"}:{item.group ?? item.gid ?? "—"}</span>
+					<span class="text-zinc-200 text-right">{getFileType(item)}</span>
+					{#if info?.mime && !item.isDirectory}
+						<span class="text-zinc-500">MIME type</span>
+						<span class="text-zinc-200 text-right break-all">{info.mime}</span>
 					{/if}
-					{#if item.isSymbolicLink && item.target}
+					{#if item.extension && !item.isDirectory}
+						<span class="text-zinc-500">Extension</span>
+						<span class="text-zinc-200 text-right">{item.extension}</span>
+					{/if}
+				</div>
+
+				<div class="flex flex-col gap-1">
+					<div class="flex items-center justify-between gap-2">
+						<span class="text-zinc-500">Location</span>
+						<Button variant="raw" size="none" onclick={() => copyVal("loc", info?.location || directory)} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedField === "loc" ? "Copied" : "Copy"}</Button>
+					</div>
+					<span class="text-zinc-200 break-all select-text">{info?.location || directory}</span>
+				</div>
+
+				{#if !item.isDirectory}
+					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+						<span class="text-zinc-500">Size</span>
+						<span class="text-zinc-200 tabular-nums text-right">
+							{formatSize(item.size)}
+							{#if item.size}<span class="text-zinc-500 block">{item.size.toLocaleString("en-IN")} bytes</span>{/if}
+						</span>
+						{#if info?.diskSize != null}
+							<span class="text-zinc-500">Size on disk</span>
+							<span class="text-zinc-200 tabular-nums text-right">{formatSize(info.diskSize)}</span>
+						{/if}
+					</div>
+				{:else}
+					<div class="flex flex-col gap-2 bg-white/5 p-2.5 rounded-xl">
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-zinc-400 font-medium">Directory size</span>
+							{#if calcStatus === "running" || calcStatus === "paused"}
+								<div class="flex items-center gap-1">
+									<Button variant="default" size="none" onclick={toggleDirSizePause} class="px-2 py-0.5 rounded text-xs">
+										{calcStatus === "paused" ? "Resume" : "Pause"}
+									</Button>
+									<Button variant="default" size="none" onclick={cancelDirSize} class="px-2 py-0.5 rounded text-xs text-red-300 hover:text-red-200">
+										Cancel
+									</Button>
+								</div>
+							{:else}
+								<Button variant="default" size="none" onclick={calculateDirSize} class="px-2 py-0.5 rounded text-xs">
+									{dirStats && !dirStats.error ? "Recalculate" : "Calculate"}
+								</Button>
+							{/if}
+						</div>
+						{#if dirStats?.error}
+							<span class="text-red-400 text-xs">{dirStats.error}</span>
+						{:else if dirStats}
+							<div class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1.5 tabular-nums">
+								<span class="text-zinc-500">Total size</span>
+								<span class="text-zinc-200 text-right">{formatSize(dirStats.totalBytes)}</span>
+								<span class="text-zinc-500">Exact bytes</span>
+								<span class="text-zinc-300 text-right">{dirStats.totalBytes.toLocaleString("en-IN")}</span>
+								<span class="text-zinc-500">Contents</span>
+								<span class="text-zinc-200 text-right">{dirStats.totalFiles} files · {dirStats.totalDirs} folders</span>
+								{#if dirStats.unreadable > 0}
+									<span class="text-zinc-500">Skipped</span>
+									<span class="text-amber-300 text-right">{dirStats.unreadable} unreadable</span>
+								{/if}
+								{#if calcStatus === "running" || calcStatus === "paused"}
+									<span class="text-zinc-500">Status</span>
+									<span class="text-zinc-400 text-right">{calcStatus === "paused" ? "Paused" : "Calculating..."}</span>
+								{:else if dirStats.calculatedAt}
+									<span class="text-zinc-500">{dirStats.cached ? "Cached" : "Calculated"}</span>
+									<span class="text-zinc-400 text-right">{formatDate(dirStats.calculatedAt)}</span>
+								{/if}
+							</div>
+						{:else}
+							<span class="text-zinc-500 text-xs">Click Calculate to scan total size and item count.</span>
+						{/if}
+					</div>
+				{/if}
+
+				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 border-t border-white/5 pt-3">
+					<span class="text-zinc-500">Modified</span>
+					<span class="text-zinc-200 text-right">{formatDate(info?.modifiedAt || item.mtime || item.modifiedAt || item.updatedAt)}</span>
+					{#if info?.createdAt || item.birthtime || item.createdAt || item.ctime}
+						<span class="text-zinc-500">Created</span>
+						<span class="text-zinc-200 text-right">{formatDate(info?.createdAt || item.birthtime || item.createdAt || item.ctime)}</span>
+					{/if}
+					{#if info?.accessedAt || item.atime || item.accessedAt}
+						<span class="text-zinc-500">Accessed</span>
+						<span class="text-zinc-200 text-right">{formatDate(info?.accessedAt || item.atime || item.accessedAt)}</span>
+					{/if}
+					{#if info?.changedAt}
+						<span class="text-zinc-500">Changed</span>
+						<span class="text-zinc-200 text-right">{formatDate(info.changedAt)}</span>
+					{/if}
+				</div>
+
+				<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 border-t border-white/5 pt-3">
+					<span class="text-zinc-500">Permissions</span>
+					<span class="text-zinc-200 text-right tabular-nums">
+						{info?.permissionsSymbolic || item.permissions || item.mode || "—"}
+						{#if info?.permissions && info?.permissionsSymbolic}
+							<span class="text-zinc-500 ml-1">({info.permissions})</span>
+						{/if}
+					</span>
+					{#if info?.owner || info?.uid != null || item.owner || item.uid != null}
+						<span class="text-zinc-500">Owner</span>
+						<span class="text-zinc-200 text-right">{info?.owner ? `${info.owner} (${info.uid})` : (info?.uid ?? item.owner ?? item.uid)}</span>
+					{/if}
+					{#if info?.group || info?.gid != null || item.group || item.gid != null}
+						<span class="text-zinc-500">Group</span>
+						<span class="text-zinc-200 text-right">{info?.group ? `${info.group} (${info.gid})` : (info?.gid ?? item.group ?? item.gid)}</span>
+					{/if}
+					{#if info?.hardlinks != null}
+						<span class="text-zinc-500">Hard links</span>
+						<span class="text-zinc-200 text-right tabular-nums">{info.hardlinks}</span>
+					{/if}
+					{#if info?.inode != null || item.inode != null}
+						<span class="text-zinc-500">Inode</span>
+						<span class="text-zinc-200 text-right tabular-nums">{info?.inode ?? item.inode}</span>
+					{/if}
+					{#if info?.deviceId != null}
+						<span class="text-zinc-500">Device ID</span>
+						<span class="text-zinc-200 text-right tabular-nums">{info.deviceId}</span>
+					{/if}
+					{#if info?.readonly != null}
+						<span class="text-zinc-500">Read-only</span>
+						<span class="text-zinc-200 text-right">{info.readonly ? "Yes" : "No"}</span>
+					{/if}
+					{#if item.isSymbolicLink && (info?.symlinkTarget || item.target)}
 						<span class="text-zinc-500">Target</span>
-						<span class="text-zinc-200 font-mono break-all text-right">{item.target}</span>
+						<span class="text-zinc-200 break-all text-right select-text">{info?.symlinkTarget || item.target}</span>
 					{/if}
 					<span class="text-zinc-500">Hidden</span>
 					<span class="text-zinc-200 text-right">{item.isHidden || item.name?.startsWith(".") ? "Yes" : "No"}</span>
 				</div>
+				{#if loadingInfo && !info}
+					<span class="text-zinc-500 text-xs">Loading metadata...</span>
+				{/if}
 			</div>
+
+			{#if info?.trash}
+				<div class="flex flex-col gap-3 border-t border-white/10 pt-4 text-xs">
+					<span class="font-medium uppercase tracking-wider text-zinc-400">Trash Details</span>
+					<div class="flex flex-col gap-1">
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-zinc-500">Restore path</span>
+							<Button variant="raw" size="none" onclick={() => copyVal("restore", info.trash.originalPath)} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedField === "restore" ? "Copied" : "Copy"}</Button>
+						</div>
+						<span class="text-zinc-200 break-all select-text">{info.trash.originalPath}</span>
+					</div>
+					<div class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+						{#if info.trash.deletionDate}
+							<span class="text-zinc-500">Deleted on</span>
+							<span class="text-zinc-200 text-right">{formatDate(info.trash.deletionDate)}</span>
+						{/if}
+						<span class="text-zinc-500">Trash location</span>
+						<span class="text-zinc-200 text-right capitalize">{info.trash.source || "host"}</span>
+						{#if info.trash.trashName}
+							<span class="text-zinc-500">Entry name</span>
+							<span class="text-zinc-200 text-right break-all">{info.trash.trashName}</span>
+						{/if}
+					</div>
+					{#if info.trash.infoPath}
+						<div class="flex flex-col gap-1">
+							<span class="text-zinc-500">Metadata file</span>
+							<span class="text-zinc-400 break-all select-text">{info.trash.infoPath}</span>
+						</div>
+					{/if}
+				</div>
+			{/if}
 
 			{#if !item.isDirectory && isSupportedImage(item)}
 				<div class="flex flex-col gap-3.5 border-t border-white/10 pt-4 text-xs">
@@ -531,7 +774,7 @@
 									{/if}
 								</div>
 								{#if checksums[algo]}
-									<span class="font-mono text-xs text-zinc-200 break-all select-all">{checksums[algo]}</span>
+									<span class="text-xs text-zinc-200 break-all select-all">{checksums[algo]}</span>
 								{/if}
 							</div>
 						{/each}
