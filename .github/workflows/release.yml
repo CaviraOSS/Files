@@ -49,6 +49,8 @@ jobs:
       - name: Install Arch build dependencies
         run: pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl patchelf udisks2
       - uses: actions/checkout@v4
+      - name: Initialize environment
+        run: cp .env.example .env
       - name: Install JavaScript dependencies
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
@@ -122,6 +124,9 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - name: Initialize environment
+        shell: pwsh
+        run: Copy-Item .env.example .env
       - name: Install JavaScript dependencies
         run: |
           if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
