@@ -44,7 +44,11 @@ fn join_remote(base: &str, rel: &str) -> String {
     let b = base.trim_end_matches('/');
     let r = norm_rel(rel);
     if r.is_empty() {
-        b.to_string()
+        if b.is_empty() {
+            "/".to_string()
+        } else {
+            b.to_string()
+        }
     } else {
         format!("{b}/{r}")
     }
@@ -112,7 +116,12 @@ fn parse_df_map(df_text: &str) -> HashMap<String, (u64, u64, u64)> {
         let total = cols[1].parse::<u64>().unwrap_or(0).saturating_mul(1024);
         let used = cols[2].parse::<u64>().unwrap_or(0).saturating_mul(1024);
         let free = cols[3].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-        let mount = cols[cols.len() - 1].trim_end_matches('/').to_string();
+        let raw_mount = cols[cols.len() - 1];
+        let mount = if raw_mount == "/" {
+            "/".to_string()
+        } else {
+            raw_mount.trim_end_matches('/').to_string()
+        };
         map.insert(mount, (total, used, free));
     }
     map
@@ -164,6 +173,14 @@ fn probe_storages(serial: &str, ls_text: &str, df_text: &str) -> Vec<AdbStorage>
             free: stats.2,
         });
     }
+    let root_stats = df_map.get("/").copied().unwrap_or((0, 0, 0));
+    out.push(AdbStorage {
+        name: "root".to_string(),
+        remote: "/".to_string(),
+        total: root_stats.0,
+        used: root_stats.1,
+        free: root_stats.2,
+    });
     let _ = serial;
     out
 }
@@ -204,7 +221,7 @@ fn list_raw() -> Vec<AdbDev> {
         if state == "device" {
             if let Ok(info) = adb_shell(
                 serial,
-                "ls -1 /storage 2>/dev/null; echo __SEP__; df -k /storage/emulated/0 /storage/* 2>/dev/null; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model",
+                "ls -1 /storage 2>/dev/null; echo __SEP__; df -k / /storage/emulated/0 /storage/* 2>/dev/null; echo __SEP__; getprop ro.product.manufacturer; echo __SEP__; getprop ro.product.model",
             ) {
                 let mut segs = info.split("__SEP__");
                 let ls_text = segs.next().unwrap_or("");
