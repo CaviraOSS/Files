@@ -105,6 +105,7 @@ const DEFAULTS = {
 		showFolders: true,
 		showExtensions: true,
 		showThumbnails: true,
+		showApkIcons: true,
 		showHoverPreviews: true,
 		loopGifs: false,
 		showHiddenBadges: true,
@@ -117,6 +118,7 @@ const DEFAULTS = {
 		confirmPermanentDelete: true,
 		restoreTabs: true,
 		modalsInNewWindow: false,
+		autoHideOpsModal: true,
 		preferredTerminal: '',
 		terminalOrder: [],
 		preferAdb: true,
@@ -188,6 +190,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			showFolders: bool(src.showFolders, base.showFolders),
 			showExtensions: bool(src.showExtensions, base.showExtensions),
 			showThumbnails: bool(src.showThumbnails, base.showThumbnails),
+			showApkIcons: bool(src.showApkIcons, base.showApkIcons),
 			showHoverPreviews: bool(src.showHoverPreviews, base.showHoverPreviews),
 			loopGifs: bool(src.loopGifs, base.loopGifs),
 			showHiddenBadges: bool(src.showHiddenBadges, base.showHiddenBadges),
@@ -203,6 +206,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			confirmPermanentDelete: bool(src.confirmPermanentDelete, base.confirmPermanentDelete),
 			restoreTabs: bool(src.restoreTabs, base.restoreTabs),
 			modalsInNewWindow: bool(src.modalsInNewWindow, base.modalsInNewWindow),
+			autoHideOpsModal: bool(src.autoHideOpsModal, base.autoHideOpsModal),
 			preferredTerminal: typeof src.preferredTerminal === 'string' ? src.preferredTerminal.trim().slice(0, 64) : (base.preferredTerminal ?? ''),
 			terminalOrder: Array.isArray(src.terminalOrder)
 				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)

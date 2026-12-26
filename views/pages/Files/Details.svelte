@@ -8,10 +8,10 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { getItemFullPath, getRawFileUrl, getFileExtension, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
-	let { item = null, directory = "/", defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
+	let { item = null, directory = "/", showApkIcons = true, defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
 	const inMtp = $derived(isRemotePath(directory));
 
 	const HASH_ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
@@ -21,6 +21,8 @@
 	let imageMetadata = $state(null);
 	let previewImg = $state(null);
 	let audioCoverError = $state(false);
+	let apkIconError = $state(false);
+	let apkIconLoaded = $state(false);
 	let showExpandedPreview = $state(false);
 	let imageZoom = $state(1);
 	let lastItemKey = "";
@@ -136,6 +138,8 @@
 		imgLoadError = false;
 		imageMetadata = null;
 		audioCoverError = false;
+		apkIconError = false;
+		apkIconLoaded = false;
 		showExpandedPreview = false;
 		imageZoom = 1;
 		checksums = {};
@@ -511,7 +515,22 @@
 			{:else if !item.isDirectory && isAudioFile(item)}
 				{#if !audioCoverError}
 					<img src={getAudioCoverUrl(item, directory)} alt={item.name} onerror={() => (audioCoverError = true)} class="w-full max-h-52 object-cover rounded-lg" />
-				{:else}
+				{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{:else}
 					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
 				{/if}
 				<audio
@@ -520,6 +539,21 @@
 					preload="metadata"
 					class="w-full min-h-10 -mt-3 rounded-xl scheme-dark opacity-90 hover:opacity-100 transition-opacity">
 				</audio>
+			{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
 			{:else}
 				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
 					{@html icons.material(item.name, "size-12", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : item.isSymbolicLink ? "urlLink" : "textFile"), "size-12")}
@@ -562,7 +596,22 @@
 							<span class="text-zinc-200 tabular-nums text-right">{formatSize(info.diskSize)}</span>
 						{/if}
 					</div>
-				{:else}
+				{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{:else}
 					<div class="flex flex-col gap-2 bg-white/5 p-2.5 rounded-xl">
 						<div class="flex items-center justify-between gap-2">
 							<span class="text-zinc-400 font-medium">Directory size</span>
@@ -575,7 +624,22 @@
 										Cancel
 									</Button>
 								</div>
-							{:else}
+							{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{:else}
 								<Button variant="default" size="none" onclick={calculateDirSize} class="px-2 py-0.5 rounded text-xs">
 									{dirStats && !dirStats.error ? "Recalculate" : "Calculate"}
 								</Button>
@@ -603,7 +667,22 @@
 									<span class="text-zinc-400 text-right">{formatDate(dirStats.calculatedAt)}</span>
 								{/if}
 							</div>
-						{:else}
+						{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{:else}
 							<span class="text-zinc-500 text-xs">Click Calculate to scan total size and item count.</span>
 						{/if}
 					</div>
@@ -769,7 +848,22 @@
 									<span class="text-zinc-400 font-medium">{algo}</span>
 									{#if checksums[algo]}
 										<Button variant="raw" size="none" onclick={() => copyHash(algo, checksums[algo])} class="text-xs text-zinc-400 hover:text-white cursor-pointer">{copiedHash === algo ? "Copied" : "Copy"}</Button>
-									{:else}
+									{:else if !item.isDirectory && isApkFile(item)}
+				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
+					{#if !apkIconLoaded}
+						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
+					{/if}
+					{#if showApkIcons && !apkIconError}
+						<img
+							src={getThumbnailUrl(item, directory)}
+							alt={item.name}
+							onload={() => (apkIconLoaded = true)}
+							onerror={() => (apkIconError = true)}
+							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
+					{/if}
+					<span class="text-xs">{getFileType(item)}</span>
+				</div>
+			{:else}
 										<Button variant="raw" size="none" disabled={loadingHash[algo]} onclick={() => computeChecksum(algo)} class="text-xs text-zinc-300 hover:text-white disabled:text-zinc-600 cursor-pointer">{loadingHash[algo] ? "Hashing..." : "Calculate"}</Button>
 									{/if}
 								</div>

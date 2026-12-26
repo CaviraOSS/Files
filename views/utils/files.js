@@ -627,6 +627,10 @@ export function isAudioFile(item) {
 	return new Set(["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]).has(getFileExtension(item));
 }
 
+export function isApkFile(item) {
+	return Boolean(item && !item.isDirectory && getFileExtension(item) === "apk");
+}
+
 export function getAudioCoverUrl(item, directory) {
 	return getThumbnailUrl(item, directory);
 }
@@ -662,6 +666,26 @@ export async function apiOpenWithApp(filePath, app = null) {
 	});
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || "Failed to open file");
+	return data;
+}
+
+export async function apiListPackages() {
+	if (isTauri) return tauriInvoke("packages_list");
+	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/packages`);
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || "Failed to load plugins");
+	return data;
+}
+
+export async function apiInstallPackage(id, manager = null) {
+	if (isTauri) return tauriInvoke("packages_install", { id, manager });
+	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/packages/install`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ id, manager }),
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || "Failed to install plugin");
 	return data;
 }
 

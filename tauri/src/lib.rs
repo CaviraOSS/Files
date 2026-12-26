@@ -4,6 +4,7 @@ mod config;
 mod files;
 mod mtp;
 mod ops;
+mod packages;
 mod places;
 mod quickshare;
 mod quickshare_crypto;
@@ -269,6 +270,7 @@ pub fn run() {
             files::files_git,
             files::files_watch_start,
             files::files_watch_stop,
+            files::video_preview_frames,
             ops::fs_operations_get,
             ops::fs_operations_post,
             ops::fs_suggest,
@@ -281,6 +283,8 @@ pub fn run() {
             ops::open_item,
             ops::list_terminals,
             ops::open_terminal,
+            packages::packages_list,
+            packages::packages_install,
             ops::clipboard_copy,
             ops::upload_file,
             stats::stats_get,

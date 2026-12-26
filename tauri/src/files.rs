@@ -114,19 +114,21 @@ fn meta_json(name: &str, target: &str, meta: Option<&fs::Metadata>, is_dir: bool
 #[tauri::command]
 pub async fn files_list(dir: String) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
-        if is_mtp_path(&dir) {
-            return Ok(Value::Array(list_mtp_dir(&dir)?));
-        }
-        if is_adb_path(&dir) {
-            return Ok(Value::Array(list_adb_dir(&dir)?));
-        }
         if let Some(arch) = parse_archive_path(&dir) {
-            let src = &arch.archive_path;
-            let st = fs::metadata(src).map_err(|e| e.to_string())?;
-            if !is_archive_path(src) || !st.is_file() {
+            let orig_src = &arch.archive_path;
+            let local_src = if is_mtp_path(orig_src) {
+                fetch_mtp_file(orig_src, None, |_, _| {})?
+            } else if is_adb_path(orig_src) {
+                fetch_adb_file(orig_src, None, |_, _| {})?
+            } else {
+                PathBuf::from(orig_src)
+            };
+            let local_str = local_src.to_string_lossy().into_owned();
+            let st = fs::metadata(&local_src).map_err(|e| e.to_string())?;
+            if !is_archive_path(orig_src) || !st.is_file() {
                 return Err("Provided path is not a supported archive file".to_string());
             }
-            let (entries, sizes) = list_archive(src)?;
+            let (entries, sizes) = list_archive(&local_str)?;
             let prefix = if arch.entry_path.is_empty() {
                 String::new()
             } else {
@@ -146,11 +148,17 @@ pub async fn files_list(dir: String) -> Result<Value, String> {
                 let name = slash.map(|i| &rest[..i]).unwrap_or(rest);
                 let is_dir = slash.is_some() || norm.ends_with('/');
                 let key = format!("{prefix}{name}");
-                let target = format!("{src}!/{key}");
+                let target = format!("{orig_src}!/{key}");
                 let sz = if is_dir { 0 } else { *sizes.get(&key).unwrap_or(&0) };
                 map.insert(name.to_string(), meta_json(name, &target, None, is_dir, false, Some(sz), None));
             }
             return Ok(Value::Array(map.into_values().collect()));
+        }
+        if is_mtp_path(&dir) {
+            return Ok(Value::Array(list_mtp_dir(&dir)?));
+        }
+        if is_adb_path(&dir) {
+            return Ok(Value::Array(list_adb_dir(&dir)?));
         }
 
         let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
@@ -230,8 +238,15 @@ pub async fn files_export(
         if !is_archive_path(&archive_path) || dest_path.trim().is_empty() {
             return Err("Invalid archive export request".to_string());
         }
+        let local_arc = if is_mtp_path(&archive_path) {
+            fetch_mtp_file(&archive_path, None, |_, _| {})?
+        } else if is_adb_path(&archive_path) {
+            fetch_adb_file(&archive_path, None, |_, _| {})?
+        } else {
+            PathBuf::from(&archive_path)
+        };
         let target = expand_tilde(dest_path.trim());
-        let from = fs::metadata(&archive_path).map_err(|e| e.to_string())?;
+        let from = fs::metadata(&local_arc).map_err(|e| e.to_string())?;
         let to = fs::metadata(&target).map_err(|e| e.to_string())?;
         if !from.is_file() {
             return Err("Archive path is not a file".to_string());
@@ -239,7 +254,7 @@ pub async fn files_export(
         if !to.is_dir() {
             return Err("Export destination is not a directory".to_string());
         }
-        let list = extract_archive_entries(&archive_path, entries.as_deref(), Path::new(&target))?;
+        let list = extract_archive_entries(&local_arc.to_string_lossy(), entries.as_deref(), Path::new(&target))?;
         Ok(json!({ "exported": list.len() }))
     })
     .await
@@ -1101,6 +1116,576 @@ pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
     }
 }
 
+#[tauri::command]
+pub async fn video_preview_frames(
+    state: State<'_, AppState>,
+    path: String,
+    positions: Vec<f64>,
+) -> Result<Vec<String>, String> {
+    if is_mtp_path(&path) || is_adb_path(&path) || parse_archive_path(&path).is_some() {
+        return Ok(Vec::new());
+    }
+    let thumbs_dir = state.cache_subdir("thumbnails");
+    tokio::task::spawn_blocking(move || {
+        let src = PathBuf::from(&path);
+        let meta = fs::metadata(&src).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Ok(Vec::new());
+        }
+        let dur_out = Command::new("ffprobe")
+            .args([
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(&src)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !dur_out.status.success() {
+            return Ok(Vec::new());
+        }
+        let duration: f64 = String::from_utf8_lossy(&dur_out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0.0);
+        if !duration.is_finite() || duration <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let _ = fs::create_dir_all(&thumbs_dir);
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        use base64::Engine;
+        let mut frames = Vec::with_capacity(positions.len());
+        for (idx, pos) in positions.iter().enumerate() {
+            let clamped = pos.clamp(0.0, 0.98);
+            let key = sha256_hex(&format!("preview:{}:{}:{}:{idx}", path, mtime, meta.len()));
+            let out = thumbs_dir.join(format!("{key}.tmp"));
+            let bytes = match fs::read(&out) {
+                Ok(b) if !b.is_empty() => b,
+                _ => {
+                    let ts = format!("{:.3}", duration * clamped);
+                    let part = out.with_extension(format!("{}.{}.part", std::process::id(), now_ms()));
+                    let ok = Command::new("ffmpeg")
+                        .args(["-v", "error", "-y", "-ss", &ts, "-i"])
+                        .arg(&src)
+                        .args(["-vf", "scale=240:-2", "-q:v", "6", "-frames:v", "1", "-f", "image2"])
+                        .arg(&part)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    if !ok {
+                        let _ = fs::remove_file(&part);
+                        continue;
+                    }
+                    let Ok(b) = fs::read(&part) else {
+                        let _ = fs::remove_file(&part);
+                        continue;
+                    };
+                    if b.is_empty() {
+                        let _ = fs::remove_file(&part);
+                        continue;
+                    }
+                    let _ = fs::rename(&part, &out);
+                    b
+                }
+            };
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            frames.push(format!("data:image/jpeg;base64,{b64}"));
+        }
+        Ok(frames)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn read_u16(b: &[u8], i: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]))
+}
+
+fn read_u32(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([*b.get(i)?, *b.get(i + 1)?, *b.get(i + 2)?, *b.get(i + 3)?]))
+}
+
+fn parse_res_string_pool(b: &[u8], off: usize) -> Vec<String> {
+    let (Some(hdr), Some(count), Some(flags), Some(str_start)) = (
+        read_u16(b, off + 2),
+        read_u32(b, off + 8),
+        read_u32(b, off + 16),
+        read_u32(b, off + 20),
+    ) else {
+        return Vec::new();
+    };
+    let is_utf8 = (flags & (1 << 8)) != 0;
+    let base = off.saturating_add(str_start as usize);
+    let offsets_base = off.saturating_add(hdr as usize);
+    let mut out = Vec::with_capacity((count as usize).min(65536));
+    for i in 0..count as usize {
+        let Some(rel) = read_u32(b, offsets_base + i * 4) else {
+            break;
+        };
+        let mut p = base.saturating_add(rel as usize);
+        if p >= b.len() {
+            out.push(String::new());
+            continue;
+        }
+        if is_utf8 {
+            let Some(&a) = b.get(p) else { out.push(String::new()); continue };
+            p += if (a & 0x80) != 0 { 2 } else { 1 };
+            let Some(&c) = b.get(p) else { out.push(String::new()); continue };
+            let len = if (c & 0x80) != 0 {
+                let d = *b.get(p + 1).unwrap_or(&0) as usize;
+                p += 2;
+                (((c & 0x7f) as usize) << 8) | d
+            } else {
+                p += 1;
+                c as usize
+            };
+            let end = p.saturating_add(len).min(b.len());
+            out.push(String::from_utf8_lossy(&b[p..end]).into_owned());
+        } else {
+            let Some(u1) = read_u16(b, p) else { out.push(String::new()); continue };
+            let len = if (u1 & 0x8000) != 0 {
+                let u2 = read_u16(b, p + 2).unwrap_or(0) as usize;
+                p += 4;
+                (((u1 & 0x7fff) as usize) << 16) | u2
+            } else {
+                p += 2;
+                u1 as usize
+            };
+            let end = p.saturating_add(len * 2).min(b.len());
+            let units: Vec<u16> = b[p..end]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            out.push(String::from_utf16_lossy(&units));
+        }
+    }
+    out
+}
+
+fn is_raster_res(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.ends_with(".png") || low.ends_with(".webp") || low.ends_with(".jpg") || low.ends_with(".jpeg")
+}
+
+fn density_rank(d: u16) -> i32 {
+    match d {
+        640 => 100,
+        480 => 90,
+        320 => 80,
+        240 => 70,
+        160 => 60,
+        65535 => 50,
+        0 => 40,
+        120 => 30,
+        65534 => 10,
+        v => (v as i32 / 10).clamp(15, 95),
+    }
+}
+
+#[derive(Clone)]
+enum ResRef {
+    Id(u32),
+    Str(String),
+}
+
+fn parse_axml_icon_refs(b: &[u8], want_tag: &str, want_attrs: &[(u32, &str)]) -> Vec<ResRef> {
+    let mut out = Vec::new();
+    let Some(hdr_type) = read_u16(b, 0) else { return out };
+    if hdr_type != 0x0003 {
+        return out;
+    }
+    let Some(mut off) = read_u16(b, 2).map(|v| v as usize) else { return out };
+    let file_size = read_u32(b, 4).unwrap_or(b.len() as u32) as usize;
+    let limit = file_size.min(b.len());
+    let mut strings: Vec<String> = Vec::new();
+    let mut res_ids: Vec<u32> = Vec::new();
+    while off + 8 <= limit {
+        let (Some(ctype), Some(chdr), Some(csize)) = (read_u16(b, off), read_u16(b, off + 2), read_u32(b, off + 4)) else {
+            break;
+        };
+        let csize = csize as usize;
+        if csize < 8 || off + csize > limit {
+            break;
+        }
+        match ctype {
+            0x0001 => {
+                strings = parse_res_string_pool(b, off);
+            }
+            0x0180 => {
+                let mut p = off + chdr as usize;
+                while p + 4 <= off + csize {
+                    if let Some(id) = read_u32(b, p) {
+                        res_ids.push(id);
+                    }
+                    p += 4;
+                }
+            }
+            0x0102 => {
+                if let (Some(name_idx), Some(attr_start), Some(attr_size), Some(attr_count)) = (
+                    read_u32(b, off + 20),
+                    read_u16(b, off + 24),
+                    read_u16(b, off + 26),
+                    read_u16(b, off + 28),
+                ) {
+                    let tag = strings.get(name_idx as usize).map(|s| s.as_str()).unwrap_or("");
+                    if tag == want_tag && attr_size >= 20 {
+                        let base = off + 16 + attr_start as usize;
+                        let mut matches: Vec<(usize, ResRef)> = Vec::new();
+                        for i in 0..attr_count as usize {
+                            let a = base + i * attr_size as usize;
+                            if a + 20 > off + csize {
+                                break;
+                            }
+                            let aname_idx = read_u32(b, a + 4).unwrap_or(u32::MAX) as usize;
+                            let aname = strings.get(aname_idx).map(|s| s.as_str()).unwrap_or("");
+                            let ares = res_ids.get(aname_idx).copied().unwrap_or(0);
+                            if let Some((pri, _)) = want_attrs.iter().enumerate().find(|(_, (rid, nm))| (*rid != 0 && ares == *rid) || aname == *nm) {
+                                let vtype = *b.get(a + 15).unwrap_or(&0);
+                                let vdata = read_u32(b, a + 16).unwrap_or(0);
+                                if vtype == 0x01 && vdata != 0 {
+                                    matches.push((pri, ResRef::Id(vdata)));
+                                } else if vtype == 0x03 {
+                                    if let Some(s) = strings.get(vdata as usize) {
+                                        if !s.is_empty() {
+                                            matches.push((pri, ResRef::Str(s.clone())));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        matches.sort_by_key(|(pri, _)| *pri);
+                        out.extend(matches.into_iter().map(|(_, r)| r));
+                        if !out.is_empty() {
+                            return out;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        off += csize;
+    }
+    out
+}
+
+fn lookup_arsc_values(arsc: &[u8], target_id: u32) -> Vec<(i32, ResRef)> {
+    let mut results = Vec::new();
+    let Some(ttype) = read_u16(arsc, 0) else { return results };
+    if ttype != 0x0002 {
+        return results;
+    }
+    let Some(mut off) = read_u16(arsc, 2).map(|v| v as usize) else { return results };
+    let total = read_u32(arsc, 4).unwrap_or(arsc.len() as u32) as usize;
+    let limit = total.min(arsc.len());
+    let want_pkg = (target_id >> 24) & 0xff;
+    let want_type = (target_id >> 16) & 0xff;
+    let want_entry = (target_id & 0xffff) as usize;
+    let mut global_strings: Vec<String> = Vec::new();
+
+    while off + 8 <= limit {
+        let (Some(ctype), Some(chdr), Some(csize)) = (read_u16(arsc, off), read_u16(arsc, off + 2), read_u32(arsc, off + 4)) else {
+            break;
+        };
+        let csize = csize as usize;
+        if csize < 8 || off + csize > limit {
+            break;
+        }
+        match ctype {
+            0x0001 if global_strings.is_empty() => {
+                global_strings = parse_res_string_pool(arsc, off);
+            }
+            0x0200 => {
+                let pkg_id = read_u32(arsc, off + 8).unwrap_or(0);
+                if pkg_id == want_pkg {
+                    let mut p = off + chdr as usize;
+                    let pkg_end = off + csize;
+                    while p + 8 <= pkg_end {
+                        let (Some(st), Some(sh), Some(ss)) = (read_u16(arsc, p), read_u16(arsc, p + 2), read_u32(arsc, p + 4)) else {
+                            break;
+                        };
+                        let ss = ss as usize;
+                        if ss < 8 || p + ss > pkg_end {
+                            break;
+                        }
+                        if st == 0x0201 {
+                            let tid = *arsc.get(p + 8).unwrap_or(&0) as u32;
+                            let entry_count = read_u32(arsc, p + 12).unwrap_or(0) as usize;
+                            let entries_start = read_u32(arsc, p + 16).unwrap_or(0) as usize;
+                            if tid == want_type && want_entry < entry_count {
+                                let cfg_size = read_u32(arsc, p + 20).unwrap_or(0) as usize;
+                                let density = if cfg_size >= 18 { read_u16(arsc, p + 20 + 16).unwrap_or(0) } else { 0 };
+                                let rel_off = read_u32(arsc, p + sh as usize + want_entry * 4).unwrap_or(u32::MAX);
+                                if rel_off != u32::MAX {
+                                    let e = p + entries_start + rel_off as usize;
+                                    if e + 16 <= p + ss {
+                                        let esize = read_u16(arsc, e).unwrap_or(0) as usize;
+                                        let eflags = read_u16(arsc, e + 2).unwrap_or(0);
+                                        if (eflags & 1) == 0 && e + esize + 8 <= p + ss {
+                                            let vtype = *arsc.get(e + esize + 3).unwrap_or(&0);
+                                            let vdata = read_u32(arsc, e + esize + 4).unwrap_or(0);
+                                            let rank = density_rank(density);
+                                            if vtype == 0x03 {
+                                                if let Some(s) = global_strings.get(vdata as usize) {
+                                                    if !s.is_empty() {
+                                                        results.push((rank, ResRef::Str(s.clone())));
+                                                    }
+                                                }
+                                            } else if vtype == 0x01 && vdata != 0 {
+                                                results.push((rank, ResRef::Id(vdata)));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p += ss;
+                    }
+                }
+            }
+            _ => {}
+        }
+        off += csize;
+    }
+    results.sort_by(|a, b| b.0.cmp(&a.0));
+    results
+}
+
+fn read_zip_bytes(arc: &mut zip::ZipArchive<File>, name: &str, max: u64) -> Option<Vec<u8>> {
+    let mut entry = arc.by_name(name).ok()?;
+    if entry.size() == 0 || entry.size() > max {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(entry.size() as usize);
+    entry.read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn resolve_res_to_raster(
+    arc: &mut zip::ZipArchive<File>,
+    arsc: &[u8],
+    rref: ResRef,
+    depth: u8,
+) -> Option<String> {
+    if depth > 4 {
+        return None;
+    }
+    match rref {
+        ResRef::Str(path) => {
+            if is_raster_res(&path) && arc.by_name(&path).is_ok() {
+                return Some(path);
+            }
+            if path.to_ascii_lowercase().ends_with(".xml") {
+                let xml = read_zip_bytes(arc, &path, 512 * 1024)?;
+                for next in parse_axml_icon_refs(&xml, "foreground", &[(0x01010199, "drawable")]) {
+                    if let Some(found) = resolve_res_to_raster(arc, arsc, next, depth + 1) {
+                        return Some(found);
+                    }
+                }
+                for next in parse_axml_icon_refs(&xml, "item", &[(0x01010199, "drawable")]) {
+                    if let Some(found) = resolve_res_to_raster(arc, arsc, next, depth + 1) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        ResRef::Id(id) => {
+            let candidates = lookup_arsc_values(arsc, id);
+            for (_, val) in &candidates {
+                if let ResRef::Str(p) = val {
+                    if is_raster_res(p) && arc.by_name(p).is_ok() {
+                        return Some(p.clone());
+                    }
+                }
+            }
+            for (_, val) in candidates {
+                if let Some(found) = resolve_res_to_raster(arc, arsc, val, depth + 1) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn score_apk_entry(name: &str) -> i32 {
+    let low = name.to_ascii_lowercase();
+    if !is_raster_res(&low) {
+        return -1000;
+    }
+    for bad in [
+        "background", "bg_", "monochrome", "notification", "notif", "ic_stat",
+        "badge", "splash", "banner", "shortcut", "widget", "abc_", "design_",
+        "mtrl_", "ic_arrow", "ic_close", "ic_menu", "ic_search", "ic_call",
+        "shadow", "mask", "small",
+    ] {
+        if low.contains(bad) {
+            return -200;
+        }
+    }
+    let stem = low.rsplit('/').next().unwrap_or(&low).split('.').next().unwrap_or("");
+    let mut score = 0_i32;
+    if low.starts_with("res/mipmap") {
+        score += 50;
+    } else if low.starts_with("res/drawable") {
+        score += 15;
+    } else if !low.starts_with("res/") {
+        score -= 10;
+    }
+    if stem == "ic_launcher_round" {
+        score += 80;
+    } else if stem == "ic_launcher" {
+        score += 75;
+    } else if stem == "app_icon" || stem == "icon" {
+        score += 65;
+    } else if low.contains("ic_launcher_round") {
+        score += 55;
+    } else if low.contains("ic_launcher_foreground") {
+        score += 25;
+    } else if low.contains("ic_launcher") {
+        score += 45;
+    } else if low.contains("launcher") || low.contains("app_icon") {
+        score += 35;
+    } else if low.contains("icon") || low.contains("logo") {
+        score += 15;
+    }
+    if low.contains("xxxhdpi") {
+        score += 12;
+    } else if low.contains("xxhdpi") {
+        score += 10;
+    } else if low.contains("xhdpi") {
+        score += 8;
+    } else if low.contains("hdpi") {
+        score += 6;
+    } else if low.contains("mdpi") {
+        score += 4;
+    }
+    if low.ends_with(".png") {
+        score += 4;
+    } else if low.ends_with(".webp") {
+        score += 2;
+    }
+    score
+}
+
+fn extract_apk_icon(src: &Path, out: &Path) -> bool {
+    let Ok(f) = File::open(src) else {
+        return false;
+    };
+    let Ok(mut arc) = zip::ZipArchive::new(f) else {
+        return false;
+    };
+    let mut chosen_name: Option<String> = None;
+    for tool in ["aapt2", "aapt"] {
+        if let Ok(o) = Command::new(tool).args(["dump", "badging"]).arg(src).output() {
+            if o.status.success() {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let mut best_dpi = -1_i32;
+                let mut pick: Option<String> = None;
+                for line in text.lines() {
+                    if let Some(rest) = line.strip_prefix("application-icon-") {
+                        if let Some((dpi_s, val)) = rest.split_once(':') {
+                            let dpi = dpi_s.parse::<i32>().unwrap_or(0);
+                            let p = val.trim().trim_matches('\'');
+                            if is_raster_res(p) && dpi > best_dpi && arc.by_name(p).is_ok() {
+                                best_dpi = dpi;
+                                pick = Some(p.to_string());
+                            }
+                        }
+                    } else if pick.is_none() && line.starts_with("application:") {
+                        if let Some(pos) = line.find("icon='") {
+                            if let Some(end) = line[pos + 6..].find('\'') {
+                                let p = &line[pos + 6..pos + 6 + end];
+                                if is_raster_res(p) && arc.by_name(p).is_ok() {
+                                    pick = Some(p.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                if pick.is_some() {
+                    chosen_name = pick;
+                    break;
+                }
+            }
+        }
+    }
+
+    if chosen_name.is_none() {
+        if let (Some(manifest), Some(arsc)) = (
+            read_zip_bytes(&mut arc, "AndroidManifest.xml", 4 * 1024 * 1024),
+            read_zip_bytes(&mut arc, "resources.arsc", 32 * 1024 * 1024),
+        ) {
+            let refs = parse_axml_icon_refs(
+                &manifest,
+                "application",
+                &[(0x01010002, "icon"), (0x0101052c, "roundIcon")],
+            );
+            for r in refs {
+                if let Some(found) = resolve_res_to_raster(&mut arc, &arsc, r, 0) {
+                    chosen_name = Some(found);
+                    break;
+                }
+            }
+        }
+    }
+
+    let chosen_name = chosen_name.or_else(|| {
+        let mut best: Option<(i32, u64, String)> = None;
+        for i in 0..arc.len() {
+            let Ok(entry) = arc.by_index(i) else { continue };
+            let sz = entry.size();
+            if sz == 0 || sz > 4 * 1024 * 1024 {
+                continue;
+            }
+            let sc = score_apk_entry(entry.name());
+            if sc <= 0 {
+                continue;
+            }
+            let replace = match &best {
+                Some((bsc, bsz, _)) => sc > *bsc || (sc == *bsc && sz > *bsz),
+                None => true,
+            };
+            if replace {
+                best = Some((sc, sz, entry.name().to_string()));
+            }
+        }
+        best.map(|(_, _, n)| n)
+    });
+
+    let Some(name) = chosen_name else {
+        return false;
+    };
+    let Ok(mut entry) = arc.by_name(&name) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if entry.read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return false;
+    }
+    let part = out.with_extension(format!("{}.{}.part", std::process::id(), now_ms()));
+    if fs::write(&part, &buf).is_ok() && fs::rename(&part, out).is_ok() {
+        return true;
+    }
+    let _ = fs::remove_file(&part);
+    false
+}
+
 fn build_thumb(src: &Path, out: &Path, is_video: bool, is_audio: bool) -> bool {
     let part = out.with_extension(format!("{}.{}.part", std::process::id(), now_ms()));
     let run = |extra: &[&str]| -> bool {
@@ -1273,14 +1858,20 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 .body(bytes)
                 .unwrap();
         }
+        let is_apk = ext == "apk";
         let is_ts = ext == "ts" && ts_mime(&local, meta.len()) == "video/mp2t";
         let is_video = is_ts || is_video_ext(&ext);
         let is_audio = is_audio_ext(&ext);
-        let is_image = !is_video && !is_audio && is_image_ext(&ext);
-        if !is_image && !is_video && !is_audio {
+        let is_image = !is_apk && !is_video && !is_audio && is_image_ext(&ext);
+        if !is_apk && !is_image && !is_video && !is_audio {
             return empty_resp(StatusCode::NOT_FOUND);
         }
-        let key = sha256_hex(&local.to_string_lossy());
+        let key_src = if is_apk {
+            format!("apk:v2:{}", local.to_string_lossy())
+        } else {
+            local.to_string_lossy().into_owned()
+        };
+        let key = sha256_hex(&key_src);
         let thumbs_dir = state.cache_subdir("thumbnails");
         let _ = fs::create_dir_all(&thumbs_dir);
         let out = thumbs_dir.join(format!("{key}.tmp"));
@@ -1296,7 +1887,11 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 let mut map = state.thumbs_inflight.lock().unwrap();
                 Arc::clone(map.entry(key.clone()).or_insert_with(|| Arc::new(Notify::new())))
             };
-            let ok = build_thumb(&local, &out, is_video, is_audio);
+            let ok = if is_apk {
+                extract_apk_icon(&local, &out)
+            } else {
+                build_thumb(&local, &out, is_video, is_audio)
+            };
             if let Ok(mut map) = state.thumbs_inflight.lock() {
                 map.remove(&key);
             }
@@ -1307,18 +1902,20 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
         let Ok(bytes) = fs::read(&out) else {
             return empty_resp(StatusCode::NOT_FOUND);
         };
+        let thumb_mime = if is_apk { sniff_image_mime(&bytes) } else { "image/jpeg" };
         return Response::builder()
             .status(StatusCode::OK)
             .header("Access-Control-Allow-Origin", "*")
             .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Type", "image/jpeg")
+            .header("Content-Type", thumb_mime)
             .header("Cache-Control", "public, max-age=86400")
             .header("Content-Length", bytes.len())
             .body(bytes)
             .unwrap();
     }
 
-    const MAX_RANGE: u64 = 2 * 1024 * 1024;
+    const MAX_RANGE: u64 = 4 * 1024 * 1024;
+    const MAX_EXPLICIT_RANGE: u64 = 8 * 1024 * 1024;
     const MAX_MEDIA_FULL: u64 = 32 * 1024 * 1024;
     let size = meta.len();
     let mime = if ext == "ts" {
@@ -1383,7 +1980,8 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 .body(Vec::new())
                 .unwrap();
         }
-        let end = raw_end.min(start.saturating_add(MAX_RANGE - 1)).min(size - 1);
+        let cap = if !s_str.is_empty() && !e_str.is_empty() { MAX_EXPLICIT_RANGE } else { MAX_RANGE };
+        let end = raw_end.min(start.saturating_add(cap - 1)).min(size - 1);
         (StatusCode::PARTIAL_CONTENT, start, end)
     } else if is_media && size > MAX_MEDIA_FULL {
         (StatusCode::PARTIAL_CONTENT, 0, MAX_RANGE - 1)

@@ -59,10 +59,10 @@ pub fn defaults() -> Value {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
             "showHidden": true, "showDotFiles": true, "showFolders": true, "showExtensions": true,
-            "showThumbnails": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
+            "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device" },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device" },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -188,6 +188,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "showFolders": get_bool(get_s("showFolders"), fb_b("showFolders")),
                 "showExtensions": get_bool(get_s("showExtensions"), fb_b("showExtensions")),
                 "showThumbnails": get_bool(get_s("showThumbnails"), fb_b("showThumbnails")),
+                "showApkIcons": get_bool(get_s("showApkIcons"), fb_b("showApkIcons")),
                 "showHoverPreviews": get_bool(get_s("showHoverPreviews"), fb_b("showHoverPreviews")),
                 "loopGifs": get_bool(get_s("loopGifs"), fb_b("loopGifs")),
                 "showHiddenBadges": get_bool(get_s("showHiddenBadges"), fb_b("showHiddenBadges")),
@@ -211,6 +212,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "confirmPermanentDelete": get_bool(get_s("confirmPermanentDelete"), fb_b("confirmPermanentDelete")),
                 "restoreTabs": get_bool(get_s("restoreTabs"), fb_b("restoreTabs")),
                 "modalsInNewWindow": get_bool(get_s("modalsInNewWindow"), fb_b("modalsInNewWindow")),
+                "autoHideOpsModal": get_bool(get_s("autoHideOpsModal"), fb_b("autoHideOpsModal")),
                 "preferredTerminal": get_s("preferredTerminal")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().chars().take(64).collect::<String>())

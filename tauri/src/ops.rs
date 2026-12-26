@@ -1319,27 +1319,31 @@ fn is_terminal_editor(bin: &str, id: &str) -> bool {
 #[tauri::command]
 pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
     let mut target = path.clone();
-    if is_remote(&path) {
-        target = fetch_remote(&path, None, |_, _| {})?.to_string_lossy().into_owned();
-    }
     if let Some(arch) = parse_archive_path(&path) {
         if arch.entry_path.is_empty() {
             return Err("Cannot open an archive root directly".to_string());
         }
         validate_archive_entries(std::slice::from_ref(&arch.entry_path))?;
-        let st = fs::metadata(&arch.archive_path).map_err(|e| e.to_string())?;
+        let local_arc = if is_remote(&arch.archive_path) {
+            fetch_remote(&arch.archive_path, None, |_, _| {})?
+        } else {
+            PathBuf::from(&arch.archive_path)
+        };
+        let st = fs::metadata(&local_arc).map_err(|e| e.to_string())?;
         let mtime = st.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
         let key = &crate::state::sha256_hex(&format!("{}|{}|{}|{}", arch.archive_path, st.len(), mtime, arch.entry_path))[..20];
         let tmp_dir = std::env::temp_dir().join("files-idkMan-someRandomArchiveFile").join(key);
         let extracted = safe_join(&tmp_dir, &arch.entry_path)?;
         if !extracted.is_file() {
             fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-            extract_archive_entries(&arch.archive_path, Some(std::slice::from_ref(&arch.entry_path)), &tmp_dir)?;
+            extract_archive_entries(&local_arc.to_string_lossy(), Some(std::slice::from_ref(&arch.entry_path)), &tmp_dir)?;
         }
         if !extracted.is_file() {
             return Err("Cannot open a folder from an archive".to_string());
         }
         target = extracted.to_string_lossy().into_owned();
+    } else if is_remote(&path) {
+        target = fetch_remote(&path, None, |_, _| {})?.to_string_lossy().into_owned();
     }
     let cfg = match app {
         Some(Value::String(s)) => json!({ "command": s }),

@@ -173,13 +173,12 @@ fn probe_storages(serial: &str, ls_text: &str, df_text: &str) -> Vec<AdbStorage>
             free: stats.2,
         });
     }
-    let root_stats = df_map.get("/").copied().unwrap_or((0, 0, 0));
     out.push(AdbStorage {
         name: "root".to_string(),
         remote: "/".to_string(),
-        total: root_stats.0,
-        used: root_stats.1,
-        free: root_stats.2,
+        total: 0,
+        used: 0,
+        free: 0,
     });
     let _ = serial;
     out
@@ -436,14 +435,27 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
             .collect());
     };
     let rem = join_remote(&stor.remote, &rel);
-    let out = adb_shell(&dev.serial, &format!("ls -la {}/", sh_quote(&rem)))?;
+    let qrem = sh_quote(&if rem == "/" { "/".to_string() } else { format!("{rem}/") });
+    let qdir = sh_quote(&rem);
+    let out = adb_shell(
+        &dev.serial,
+        &format!("ls -la {qrem} 2>/dev/null; echo __SYMLINK_DIRS__; for p in {qdir}/*; do [ -L \"$p\" ] && [ -d \"$p\" ] && printf '%s\\n' \"${{p##*/}}\"; done 2>/dev/null; true"),
+    )?;
+    let (ls_part, sym_part) = out.split_once("__SYMLINK_DIRS__").unwrap_or((&out, ""));
+    let sym_dirs: HashSet<&str> = sym_part.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    if ls_part.trim().is_empty() {
+        let chk = adb_shell(&dev.serial, &format!("ls -d {qrem} >/dev/null"));
+        if let Err(e) = chk {
+            return Err(e);
+        }
+    }
     let base = if rel.is_empty() {
         format!("/adb/{}/{}", dev.serial, stor.name)
     } else {
         format!("/adb/{}/{}/{}", dev.serial, stor.name, rel)
     };
     let mut items = Vec::new();
-    for line in out.lines() {
+    for line in ls_part.lines() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() || line.starts_with("total ") {
             continue;
@@ -474,7 +486,7 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             continue;
         }
-        let is_dir = mode.starts_with('d');
+        let is_dir = mode.starts_with('d') || (is_sym && sym_dirs.contains(name.as_str()));
         let ext = if is_dir {
             String::new()
         } else {
@@ -658,7 +670,7 @@ pub fn mkdir_adb(parent: &str, name: &str) -> Result<(), String> {
     let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
         return Err("Cannot create folder at ADB device root".to_string());
     };
-    let rem = format!("{}/{}", join_remote(&stor.remote, &rel), name);
+    let rem = format!("{}/{}", join_remote(&stor.remote, &rel).trim_end_matches('/'), name);
     adb_shell(&dev.serial, &format!("mkdir -p {}", sh_quote(&rem)))?;
     Ok(())
 }
@@ -668,7 +680,7 @@ pub fn new_file_adb(parent: &str, name: &str) -> Result<(), String> {
     let (Some(dev), Some(stor)) = (dev_opt, stor_opt) else {
         return Err("Cannot create file at ADB device root".to_string());
     };
-    let rem = format!("{}/{}", join_remote(&stor.remote, &rel), name);
+    let rem = format!("{}/{}", join_remote(&stor.remote, &rel).trim_end_matches('/'), name);
     adb_shell(&dev.serial, &format!("touch {}", sh_quote(&rem)))?;
     Ok(())
 }
@@ -686,7 +698,7 @@ pub fn rename_adb(raw: &str, new_name: &str) -> Result<(), String> {
         Some((p, _)) => p,
         None => "",
     };
-    let new_rem = format!("{}/{}", join_remote(&stor.remote, parent_rel), new_name);
+    let new_rem = format!("{}/{}", join_remote(&stor.remote, parent_rel).trim_end_matches('/'), new_name);
     adb_shell(&dev.serial, &format!("mv {} {}", sh_quote(&old_rem), sh_quote(&new_rem)))?;
     Ok(())
 }
@@ -717,6 +729,9 @@ pub fn trash_adb_device(raw: &str) -> Result<(), String> {
     }
     if rel == ".trash-storage" || rel.starts_with(".trash-storage/") {
         return delete_adb(raw);
+    }
+    if stor.remote == "/" {
+        return Err("Device trash is not available under ADB root; delete permanently or switch ADB trash to Host trash in Settings".to_string());
     }
     let old_rem = join_remote(&stor.remote, &rel);
     let base = Path::new(&rel).file_name().and_then(|n| n.to_str()).unwrap_or("item");

@@ -1,0 +1,235 @@
+[
+	{
+		"id": "ntfs-3g",
+		"name": "NTFS Drive Support",
+		"feature": "Drives & NTFS Mounting",
+		"description": "Mount Windows NTFS partitions read/write, clear dirty flags with ntfsfix -d, and safely remove hibernation state.",
+		"bins": ["ntfs-3g", "ntfsfix"],
+		"packages": {
+			"pacman": "ntfs-3g",
+			"apt": "ntfs-3g",
+			"dnf": "ntfs-3g",
+			"zypper": "ntfs-3g",
+			"apk": "ntfs-3g",
+			"xbps": "ntfs-3g",
+			"emerge": "sys-fs/ntfs3g",
+			"nix": "ntfs3g",
+			"brew": "ntfs-3g",
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	},
+	{
+		"id": "ffmpeg",
+		"name": "FFmpeg Media Engine",
+		"feature": "Thumbnails & Previews",
+		"description": "Generate video thumbnails, hover frame scrubbing previews, duration metadata, and audio album art.",
+		"bins": ["ffmpeg", "ffprobe"],
+		"packages": {
+			"pacman": "ffmpeg",
+			"apt": "ffmpeg",
+			"dnf": "ffmpeg",
+			"zypper": "ffmpeg",
+			"apk": "ffmpeg",
+			"xbps": "ffmpeg",
+			"emerge": "media-video/ffmpeg",
+			"nix": "ffmpeg",
+			"brew": "ffmpeg",
+			"winget": "Gyan.FFmpeg",
+			"choco": "ffmpeg",
+			"scoop": "ffmpeg"
+		}
+	},
+	{
+		"id": "adb",
+		"name": "Android Debug Bridge (ADB)",
+		"feature": "Android ADB Browsing",
+		"description": "Browse Android internal storage, SD cards, and root filesystem, transfer files, and inspect APK packages.",
+		"bins": ["adb"],
+		"packages": {
+			"pacman": "android-tools",
+			"apt": "adb",
+			"dnf": "android-tools",
+			"zypper": "android-tools",
+			"apk": "android-tools",
+			"xbps": "android-tools",
+			"emerge": "dev-util/android-tools",
+			"nix": "android-tools",
+			"brew": "android-platform-tools",
+			"winget": "Google.PlatformTools",
+			"choco": "adb",
+			"scoop": "adb"
+		}
+	},
+	{
+		"id": "mtp",
+		"name": "MTP Device Support",
+		"feature": "Android & Media MTP",
+		"description": "Discover and transfer files with phones, tablets, and media players connected in File Transfer (MTP) mode.",
+		"bins": ["mtp-detect", "gio", "kioclient5", "kioclient"],
+		"paths": ["/usr/lib/gvfs/gvfsd-mtp", "/usr/libexec/gvfsd-mtp"],
+		"packages": {
+			"pacman": "gvfs-mtp",
+			"apt": "gvfs-backends",
+			"dnf": "gvfs-mtp",
+			"zypper": "gvfs-backends",
+			"apk": "gvfs-mtp",
+			"xbps": "gvfs-mtp",
+			"emerge": "gnome-base/gvfs",
+			"nix": "libmtp",
+			"brew": "libmtp",
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	},
+	{
+		"id": "smartmontools",
+		"name": "S.M.A.R.T. Disk Health",
+		"feature": "Drives Health Monitor",
+		"description": "Inspect drive temperature, health status, wear indicators, and diagnostic attributes via smartctl.",
+		"bins": ["smartctl"],
+		"packages": {
+			"pacman": "smartmontools",
+			"apt": "smartmontools",
+			"dnf": "smartmontools",
+			"zypper": "smartmontools",
+			"apk": "smartmontools",
+			"xbps": "smartmontools",
+			"emerge": "sys-apps/smartmontools",
+			"nix": "smartmontools",
+			"brew": "smartmontools",
+			"winget": "smartmontools.smartmontools",
+			"choco": "smartmontools",
+			"scoop": "smartmontools"
+		}
+	},
+	{
+		"id": "7zip",
+		"name": "7-Zip Archive Engine",
+		"feature": "Archives & Compression",
+		"description": "Browse, open, compress, and extract .7z, .zip, .tar, .gz, .xz, .zst, and .iso archive files.",
+		"bins": ["7z", "7zz"],
+		"packages": {
+			"pacman": "7zip",
+			"apt": "7zip",
+			"dnf": "7zip",
+			"zypper": "7zip",
+			"apk": "7zip",
+			"xbps": "7zip",
+			"emerge": "app-arch/7zip",
+			"nix": "7zz",
+			"brew": "7zip",
+			"winget": "7zip.7zip",
+			"choco": "7zip",
+			"scoop": "7zip"
+		}
+	},
+	{
+		"id": "unrar",
+		"name": "UnRAR Archive Support",
+		"feature": "RAR Archives",
+		"description": "Browse, open, and extract .rar and .cbr comic archive files.",
+		"bins": ["unrar"],
+		"packages": {
+			"pacman": "unrar",
+			"apt": "unrar",
+			"dnf": "unrar",
+			"zypper": "unrar",
+			"apk": "unrar",
+			"xbps": "unrar",
+			"emerge": "app-arch/unrar",
+			"nix": "unrar",
+			"brew": "rar",
+			"winget": "RARLab.WinRAR",
+			"choco": "winrar",
+			"scoop": "unrar"
+		}
+	},
+	{
+		"id": "aapt2",
+		"name": "Android Asset Tool (aapt2)",
+		"feature": "APK Icon Extraction",
+		"description": "Optional fast Android manifest & resource resolver for adaptive .apk icons alongside the built-in ZIP reader.",
+		"bins": ["aapt2", "aapt"],
+		"packages": {
+			"pacman": "aapt",
+			"apt": "aapt",
+			"dnf": "android-tools",
+			"zypper": null,
+			"apk": null,
+			"xbps": null,
+			"emerge": null,
+			"nix": "aapt",
+			"brew": null,
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	},
+	{
+		"id": "git",
+		"name": "Git Repository Tools",
+		"feature": "Status Footer Git Info",
+		"description": "Read active branch, latest commit, remote URL, and pull/fetch repositories directly from the folder footer.",
+		"bins": ["git"],
+		"packages": {
+			"pacman": "git",
+			"apt": "git",
+			"dnf": "git",
+			"zypper": "git",
+			"apk": "git",
+			"xbps": "git",
+			"emerge": "dev-vcs/git",
+			"nix": "git",
+			"brew": "git",
+			"winget": "Git.Git",
+			"choco": "git",
+			"scoop": "git"
+		}
+	},
+	{
+		"id": "udisks2",
+		"name": "UDisks2 Storage Service",
+		"feature": "Drives & Partitions",
+		"description": "Unprivileged partition mounting, unmounting, and block device management on Linux.",
+		"bins": ["udisksctl"],
+		"paths": ["/usr/lib/udisks2/udisksd", "/usr/libexec/udisks2/udisksd"],
+		"packages": {
+			"pacman": "udisks2",
+			"apt": "udisks2",
+			"dnf": "udisks2",
+			"zypper": "udisks2",
+			"apk": "udisks2",
+			"xbps": "udisks2",
+			"emerge": "sys-fs/udisks",
+			"nix": "udisks",
+			"brew": null,
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	},
+	{
+		"id": "wl-clipboard",
+		"name": "Wayland Clipboard (wl-copy)",
+		"feature": "Clipboard Integration",
+		"description": "Copy paths, diagnostics, and file URIs to the system clipboard on Wayland sessions.",
+		"bins": ["wl-copy", "xclip", "xsel"],
+		"packages": {
+			"pacman": "wl-clipboard",
+			"apt": "wl-clipboard",
+			"dnf": "wl-clipboard",
+			"zypper": "wl-clipboard",
+			"apk": "wl-clipboard",
+			"xbps": "wl-clipboard",
+			"emerge": "gui-apps/wl-clipboard",
+			"nix": "wl-clipboard",
+			"brew": null,
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	}
+]

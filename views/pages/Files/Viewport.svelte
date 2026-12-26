@@ -3,7 +3,8 @@
 	import icons from "#lib/icons";
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate } from "#lib/utils/files.js";
+	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 
 	let {
@@ -17,6 +18,7 @@
 		groupBy = "none",
 		showExtensions = true,
 		showThumbnails = true,
+		showApkIcons = true,
 		showHoverPreviews = true,
 		loopGifs = false,
 		showHiddenBadges = true,
@@ -52,6 +54,8 @@
 	let audioCoverErrors = $state({});
 	let imageThumbErrors = $state({});
 	let videoThumbErrors = $state({});
+	let apkThumbErrors = $state({});
+	let apkThumbLoaded = $state({});
 	let mtpImgAllowed = $state(new Set());
 	let mtpImgLoaded = new Set();
 	let mtpImgQueue = [];
@@ -102,13 +106,14 @@
 		const items = allItems;
 		const mode = viewMode;
 		const thumbs = showThumbnails;
+		const apks = showApkIcons;
 		stopMtpImages();
-		if (!isMtp || loading || !thumbs || mode !== "grid") return;
+		if (!isMtp || loading || (!thumbs && !apks)) return;
 		const token = mtpToken;
 		const pending = items
-			.filter((it) => !it.isDirectory && isSupportedImage(it))
+			.filter((it) => !it.isDirectory && ((thumbs && mode === "grid" && isSupportedImage(it)) || (apks && isApkFile(it))))
 			.map((it) => it.path || it.name)
-			.filter((k) => !mtpImgLoaded.has(k) && imageThumbErrors[k] !== "both");
+			.filter((k) => !mtpImgLoaded.has(k) && imageThumbErrors[k] !== "both" && !apkThumbErrors[k]);
 		if (!pending.length) return;
 		mtpImgQueue = pending;
 		mtpQueueTimer = setTimeout(() => pumpMtpQueue(token), 120);
@@ -289,7 +294,11 @@
 		}, 850);
 	}
 
+	let hoverPreviewTimer = null;
+
 	function stopVideoPreview(itemKey) {
+		clearTimeout(hoverPreviewTimer);
+		hoverPreviewTimer = null;
 		if (!itemKey) return;
 		if (activeVideoTask?.key === itemKey) {
 			activeVideoTask.cancelled = true;
@@ -312,16 +321,43 @@
 		if (["Shift", "Control", "Meta"].includes(e.key)) dragAction = getDropAction(e);
 	}
 
+	function toFileUri(path) {
+		const norm = String(path || "").replace(/\\/g, "/");
+		if (/^[a-zA-Z]:/.test(norm)) {
+			const [drive, ...rest] = norm.split("/");
+			return `file:///${drive}/${rest.map(encodeURIComponent).join("/")}`;
+		}
+		const clean = norm.startsWith("/") ? norm : `/${norm}`;
+		return `file://${clean.split("/").map(encodeURIComponent).join("/")}`;
+	}
+
 	function startItemDrag(e, item, itemKey) {
 		draggingPaths = getDraggedPaths(item, itemKey);
 		dragAction = null;
 		stopAutoScroll();
 		window.addEventListener("keyup", handleDragModifierKeyUp);
 		window.addEventListener("dragover", handleWindowDragOver, true);
-		e.dataTransfer.effectAllowed = "all";
+		e.dataTransfer.effectAllowed = "copyMove";
 		e.dataTransfer.setData(INTERNAL_DRAG_TYPE, JSON.stringify(draggingPaths));
-		e.dataTransfer.setData("text/plain", item.name);
-		e.dataTransfer.setData("text/uri-list", draggingPaths.map(p => "file://" + p.split("/").map(encodeURIComponent).join("/")).join("\r\n"));
+		const localPaths = draggingPaths.filter(p => !isRemotePath(p) && !p.includes("!/"));
+		if (localPaths.length) {
+			const uris = localPaths.map(toFileUri).join("\r\n");
+			e.dataTransfer.setData("text/uri-list", uris);
+			e.dataTransfer.setData("text/plain", localPaths.join("\n"));
+		} else {
+			e.dataTransfer.setData("text/plain", draggingPaths.join("\n") || item.name);
+		}
+		if (draggingPaths.length === 1 && !item.isDirectory) {
+			try {
+				const raw = getRawFileUrl(item, directory);
+				const abs = raw ? new URL(raw, window.location.href).href : "";
+				if (abs) {
+					const mime = item.mimeType || item.mime || "application/octet-stream";
+					const safe = String(item.name || "file").replace(/[:\r\n]/g, "_");
+					e.dataTransfer.setData("DownloadURL", `${mime}:${safe}:${abs}`);
+				}
+			} catch {}
+		}
 	}
 
 	function endItemDrag() {
@@ -484,6 +520,27 @@
 		}
 		if (frames.length) startFrameCycle(itemKey);
 
+		if (isTauri) {
+			clearTimeout(hoverPreviewTimer);
+			hoverPreviewTimer = setTimeout(async () => {
+				hoverPreviewTimer = null;
+				if (hoveredVideoKey !== itemKey) return;
+				try {
+					const fullPath = getItemFullPath(item, directory);
+					const nativeFrames = await tauriInvoke("video_preview_frames", {
+						path: fullPath,
+						positions: VIDEO_THUMBNAIL_POSITIONS,
+					});
+					if (hoveredVideoKey !== itemKey) return;
+					if (Array.isArray(nativeFrames) && nativeFrames.length) {
+						videoFrames = { ...videoFrames, [itemKey]: nativeFrames };
+						startFrameCycle(itemKey);
+					}
+				} catch {}
+			}, 150);
+			return;
+		}
+
 		const video = document.createElement("video");
 		video.crossOrigin = "anonymous";
 		video.preload = "metadata";
@@ -638,6 +695,26 @@
 									{:else}
 										<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || "picture", "size-10")}</span>
 									{/if}
+								{:else if isApkFile(item)}
+									{@const allowApk = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
+									{#if !apkThumbLoaded[itemKey]}
+										<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || "textFile", "size-10")}</span>
+									{/if}
+									{#if showApkIcons && allowApk && !apkThumbErrors[itemKey]}
+										<img
+											src={getThumbnailUrl(item, directory)}
+											alt={item.name}
+											loading="lazy"
+											onload={() => {
+												apkThumbLoaded = { ...apkThumbLoaded, [itemKey]: true };
+												if (inMtp) finishMtpImage(itemKey, true);
+											}}
+											onerror={() => {
+												apkThumbErrors = { ...apkThumbErrors, [itemKey]: true };
+												if (inMtp) finishMtpImage(itemKey, false);
+											}}
+											class="size-12 object-contain rounded-lg transition-opacity duration-150 {apkThumbLoaded[itemKey] ? 'opacity-100' : 'opacity-0 absolute'}" />
+									{/if}
 								{:else}
 									<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || (item.isSymbolicLink ? "urlLink" : "textFile"), "size-10")}</span>
 								{/if}
@@ -684,8 +761,19 @@
 							}}
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							class="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left text-xs transition-colors outline-none {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
-							<span class="shrink-0 text-zinc-400">
-								{@html icons.material(item.name, "size-4", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-4")}
+							<span class="shrink-0 relative size-4 flex items-center justify-center text-zinc-400">
+								{#if !isApkFile(item) || !apkThumbLoaded[itemKey]}
+									{@html icons.material(item.name, "size-4", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-4")}
+								{/if}
+								{#if isApkFile(item) && showApkIcons && (!inMtp || mtpImgLoaded.has(itemKey)) && !apkThumbErrors[itemKey]}
+									<img
+										src={getThumbnailUrl(item, directory)}
+										alt=""
+										loading="lazy"
+										onload={() => (apkThumbLoaded = { ...apkThumbLoaded, [itemKey]: true })}
+										onerror={() => (apkThumbErrors = { ...apkThumbErrors, [itemKey]: true })}
+										class="size-4 object-contain rounded-sm {apkThumbLoaded[itemKey] ? '' : 'hidden'}" />
+								{/if}
 							</span>
 							<span class="truncate font-medium min-w-0 grow" title={item.name}>{displayName(item)}</span>
 							{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
@@ -749,8 +837,19 @@
 							class="cursor-pointer transition-colors {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'bg-sky-400/15 text-white' : ''}">
 							<td class="py-2 pl-4 pr-2 max-w-0 w-2/5">
 								<div class="flex items-center gap-3">
-									<span class="shrink-0 text-zinc-400">
-										{@html icons.material(item.name, "size-5", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-5")}
+									<span class="shrink-0 relative size-5 flex items-center justify-center text-zinc-400">
+										{#if !isApkFile(item) || !apkThumbLoaded[itemKey]}
+											{@html icons.material(item.name, "size-5", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-5")}
+										{/if}
+										{#if isApkFile(item) && showApkIcons && (!inMtp || mtpImgLoaded.has(itemKey)) && !apkThumbErrors[itemKey]}
+											<img
+												src={getThumbnailUrl(item, directory)}
+												alt=""
+												loading="lazy"
+												onload={() => (apkThumbLoaded = { ...apkThumbLoaded, [itemKey]: true })}
+												onerror={() => (apkThumbErrors = { ...apkThumbErrors, [itemKey]: true })}
+												class="size-5 object-contain rounded-sm {apkThumbLoaded[itemKey] ? '' : 'hidden'}" />
+										{/if}
 									</span>
 									<span class="truncate font-medium" title={item.name}>{displayName(item)}</span>
 									{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}

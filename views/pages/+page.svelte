@@ -50,10 +50,13 @@
 	let opsPanelEl = $state(null);
 	let opsBtnEl = $state(null);
 	let opsMirror = $state([]);
+	let prevOpsActive = 0;
+	let autoHideTimer = null;
 	let isNativeApp = $state(false);
 	let focusedDrive = $state(null);
 	const opsList = $derived(isOpsWindow ? opsMirror : $operations);
 	const opsActiveCount = $derived(isOpsWindow ? opsMirror.filter((op) => ["running", "paused", "pausing", "resuming", "cancelling"].includes(op.status)).length : $activeOperationCount);
+	const autoHideOps = $derived(appConfig.values.general.autoHideOpsModal ?? true);
 	const useNativeOpsWin = $derived(isNativeApp && Boolean(appConfig.values.general.modalsInNewWindow));
 
 	function openOperations() {
@@ -303,6 +306,32 @@
 		} else {
 			showOperations = true;
 		}
+	});
+
+	$effect(() => {
+		const count = opsActiveCount;
+		const wasActive = prevOpsActive > 0;
+		prevOpsActive = count;
+		if (count > 0) {
+			clearTimeout(autoHideTimer);
+			autoHideTimer = null;
+			return;
+		}
+		if (!wasActive || !autoHideOps) return;
+		clearTimeout(autoHideTimer);
+		autoHideTimer = setTimeout(() => {
+			autoHideTimer = null;
+			if (opsActiveCount > 0 || !autoHideOps) return;
+			if (isOpsWindow) {
+				closeSubWin("ops-window");
+			} else if (showOperations && !persistOpsPopup) {
+				showOperations = false;
+			}
+		}, 600);
+		return () => {
+			clearTimeout(autoHideTimer);
+			autoHideTimer = null;
+		};
 	});
 
 	$effect(() => {

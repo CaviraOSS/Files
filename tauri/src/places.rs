@@ -879,6 +879,50 @@ pub fn boot_watch(app: AppHandle) {
     });
 }
 
+fn has_bin_places(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|p| p.join(bin).is_file()))
+        .unwrap_or(false)
+}
+
+fn is_ntfs_hibernated_msg(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("hibernat")
+        || low.contains("windows is cached")
+        || low.contains("unclean")
+        || low.contains("dirty")
+        || low.contains("wrong fs type")
+        || low.contains("bad superblock")
+        || low.contains("metadata kept")
+}
+
+fn ntfs_mount_target(drive: &Value, device: &str) -> String {
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    let base = if Path::new("/run/media").exists() {
+        format!("/run/media/{user}")
+    } else {
+        format!("/media/{user}")
+    };
+    let raw_name = drive
+        .get("label")
+        .or_else(|| drive.get("uuid"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            Path::new(device)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("ntfs")
+                .to_string()
+        });
+    let safe: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    format!("{base}/{safe}")
+}
+
 #[tauri::command]
 pub async fn places_get() -> Result<Value, String> {
     tokio::task::spawn_blocking(|| Ok(places_snapshot()))
@@ -915,9 +959,80 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
                 }
             }
             let mounting = action == "mount-block";
+            let ntfs_mode = body.get("ntfsMode").and_then(|v| v.as_str()).unwrap_or("");
             let is_mounted = drive.get("isMounted").and_then(|v| v.as_bool()).unwrap_or(false);
             if mounting == is_mounted {
                 return Err("Drive state changed; refresh and retry".to_string());
+            }
+            if mounting && !ntfs_mode.is_empty() {
+                let mounted_path: Option<String>;
+                match ntfs_mode {
+                    "ro" => {
+                        let out = Command::new("udisksctl")
+                            .args(["mount", "-b", device, "-o", "ro"])
+                            .output()
+                            .map_err(|e| e.to_string())?;
+                        if out.status.success() {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            mounted_path = stdout
+                                .split_once(" at ")
+                                .map(|(_, p)| p.trim().trim_end_matches('.').to_string())
+                                .filter(|s| !s.is_empty());
+                        } else {
+                            let mnt = ntfs_mount_target(drive, device);
+                            let sh = format!("mkdir -p '{}' && mount -t ntfs-3g -o ro '{}' '{}'", mnt.replace('\'', "'\\''"), device.replace('\'', "'\\''"), mnt.replace('\'', "'\\''"));
+                            let pout = Command::new("pkexec").args(["sh", "-c", &sh]).output().map_err(|e| e.to_string())?;
+                            if !pout.status.success() {
+                                let err = String::from_utf8_lossy(&pout.stderr).trim().to_string();
+                                return Err(if err.is_empty() { String::from_utf8_lossy(&out.stderr).trim().to_string() } else { err });
+                            }
+                            mounted_path = Some(mnt);
+                        }
+                    }
+                    "ntfsfix" => {
+                        let fout = Command::new("pkexec").args(["ntfsfix", "-d", device]).output().map_err(|e| e.to_string())?;
+                        if !fout.status.success() {
+                            let err = String::from_utf8_lossy(&fout.stderr).trim().to_string();
+                            let out_s = String::from_utf8_lossy(&fout.stdout).trim().to_string();
+                            return Err(if !err.is_empty() { err } else { out_s });
+                        }
+                        let uout = Command::new("udisksctl").args(["mount", "-b", device]).output().map_err(|e| e.to_string())?;
+                        if !uout.status.success() {
+                            return Err(String::from_utf8_lossy(&uout.stderr).trim().to_string());
+                        }
+                        let stdout = String::from_utf8_lossy(&uout.stdout);
+                        mounted_path = stdout
+                            .split_once(" at ")
+                            .map(|(_, p)| p.trim().trim_end_matches('.').to_string())
+                            .filter(|s| !s.is_empty());
+                    }
+                    "remove_hiberfile" => {
+                        let mnt = ntfs_mount_target(drive, device);
+                        let (uid, gid) = fs::read_to_string("/proc/self/status")
+                            .ok()
+                            .and_then(|s| {
+                                let u = s.lines().find_map(|l| l.strip_prefix("Uid:"))?.split_whitespace().next()?.parse::<u32>().ok()?;
+                                let g = s.lines().find_map(|l| l.strip_prefix("Gid:"))?.split_whitespace().next()?.parse::<u32>().ok()?;
+                                Some((u, g))
+                            })
+                            .unwrap_or((1000, 1000));
+                        let sh = format!(
+                            "mkdir -p '{m}' && ntfs-3g -o remove_hiberfile,uid={uid},gid={gid},umask=0022 '{d}' '{m}'",
+                            m = mnt.replace('\'', "'\\''"),
+                            d = device.replace('\'', "'\\''"),
+                        );
+                        let pout = Command::new("pkexec").args(["sh", "-c", &sh]).output().map_err(|e| e.to_string())?;
+                        if !pout.status.success() {
+                            let err = String::from_utf8_lossy(&pout.stderr).trim().to_string();
+                            let out_s = String::from_utf8_lossy(&pout.stdout).trim().to_string();
+                            return Err(if !err.is_empty() { err } else { out_s });
+                        }
+                        mounted_path = Some(mnt);
+                    }
+                    _ => return Err("Invalid NTFS mount mode".to_string()),
+                }
+                let smart = smart_devices();
+                return Ok(json!({ "ok": true, "drives": read_drives(&smart), "mountedPath": mounted_path }));
             }
             let out = Command::new("udisksctl")
                 .args([if mounting { "mount" } else { "unmount" }, "-b", device])
@@ -933,6 +1048,17 @@ pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Valu
                 } else {
                     format!("Failed to {} drive", if mounting { "mount" } else { "unmount" })
                 };
+                let fstype = drive.get("fsType").and_then(|v| v.as_str()).unwrap_or("");
+                if mounting && fstype.eq_ignore_ascii_case("ntfs") && is_ntfs_hibernated_msg(&msg) {
+                    return Ok(json!({
+                        "ok": false,
+                        "ntfsBlocked": true,
+                        "device": device,
+                        "error": msg,
+                        "hasNtfs3g": has_bin_places("ntfs-3g"),
+                        "hasNtfsfix": has_bin_places("ntfsfix"),
+                    }));
+                }
                 return Err(msg);
             }
             let mounted_path = if mounting {

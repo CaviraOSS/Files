@@ -5,11 +5,11 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import Input from "#lib/components/Input.svelte";
-	import { apiPlacesGet, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
+	import { apiPlacesGet, PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
-	import { apiFetchFiles, apiFsAction, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
+	import { apiFetchFiles, apiFsAction, normalizeDirPath, isWinPath, isRemotePath } from "#lib/utils/files.js";
 
 	let {
 		open = $bindable(true),
@@ -126,15 +126,17 @@
 		return [...base, ...custom];
 	});
 
-	async function loadDir(target, push = false) {
+	async function loadDir(target, push = false, silent = false) {
 		const clean = normalizeDirPath(target);
-		loading = true;
-		error = "";
+		if (!silent) {
+			loading = true;
+			error = "";
+		}
 		try {
 			const entries = await apiFetchFiles(clean);
 			current = clean;
 			draft = clean.endsWith("/") ? clean : `${clean}/`;
-			selectedFile = "";
+			if (!silent) selectedFile = "";
 			folders = Array.isArray(entries) ? (isFileMode ? entries : entries.filter((item) => item.isDirectory)) : [];
 			dirCache = { ...dirCache, [clean]: folders.filter((item) => item.isDirectory) };
 			if (push && history[histIdx] !== clean) {
@@ -144,9 +146,9 @@
 				histIdx = next.length - 1;
 			}
 		} catch (err) {
-			error = err.message || "Unable to open folder";
+			if (!silent) error = err.message || "Unable to open folder";
 		} finally {
-			loading = false;
+			if (!silent) loading = false;
 		}
 	}
 
@@ -183,9 +185,15 @@
 		if (!name) return;
 		try {
 			await apiFsAction({ action: "new-folder", path: current, name });
+			const created = current.endsWith("/") ? `${current}${name}` : `${current}/${name}`;
 			newName = "";
 			creating = false;
-			await loadDir(current, false);
+			if (isFileMode) {
+				await loadDir(current, false);
+				selectedFile = created;
+			} else {
+				await loadDir(created, true);
+			}
 		} catch (err) {
 			error = err.message || "Failed to create folder";
 		}
@@ -436,6 +444,42 @@
 			histIdx = 0;
 			loadDir(init, false);
 		}
+	});
+
+	$effect(() => {
+		if (useNativeWindow || (!open && !standalone)) return;
+		const dir = current;
+		if (!dir || isRemotePath(dir) || dir.includes("!/")) return;
+		let debounce = null;
+		const onChange = () => {
+			clearTimeout(debounce);
+			debounce = setTimeout(() => {
+				if (current === dir) loadDir(dir, false, true);
+			}, 180);
+		};
+		if (isTauri) {
+			const id = `picker-watch-${Math.random().toString(36).slice(2)}`;
+			let unlisten = null;
+			let active = true;
+			tauriListen(`files-watch:${id}`, onChange).then((fn) => {
+				if (active) unlisten = fn;
+				else fn();
+			});
+			tauriInvoke("files_watch_start", { id, dir }).catch(() => {});
+			return () => {
+				active = false;
+				clearTimeout(debounce);
+				unlisten?.();
+				tauriInvoke("files_watch_stop", { id }).catch(() => {});
+			};
+		}
+		if (typeof EventSource === "undefined") return;
+		const source = new EventSource(`${PUBLIC_APP_HOST}/api/v1/files?dir=${encodeURIComponent(dir)}&watch=1`);
+		source.addEventListener("change", onChange);
+		return () => {
+			clearTimeout(debounce);
+			source.close();
+		};
 	});
 
 	onMount(() => {

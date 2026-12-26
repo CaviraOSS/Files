@@ -33,7 +33,7 @@ function cachePath(raw) {
 function joinRemote(base, rel) {
 	const b = String(base || '').replace(/\/+$/, '');
 	const r = String(rel || '').replace(/^\/+|\/+$/g, '');
-	return r ? `${b}/${r}` : b;
+	return r ? `${b}/${r}` : (b || '/');
 }
 
 function mapErr(err) {
@@ -88,6 +88,7 @@ function probeStorages(lsText, dfText) {
 		const st = df.get(remote) || { total: 0, used: 0, free: 0 };
 		out.push({ name: multi ? `SD card (${vol})` : 'SD card', remote, ...st });
 	}
+	out.push({ name: 'root', remote: '/', total: 0, used: 0, free: 0 });
 	return out;
 }
 
@@ -226,10 +227,16 @@ export async function listAdbDir(raw) {
 			permissions: null, uid: null, gid: null, inode: null,
 		}));
 	}
-	const out = await shell(dev.serial, `ls -la ${quote(joinRemote(storage.remote, rel))}/`);
+	const rem = joinRemote(storage.remote, rel);
+	const qrem = quote(rem === '/' ? '/' : `${rem}/`);
+	const qdir = quote(rem);
+	const out = await shell(dev.serial, `ls -la ${qrem} 2>/dev/null; echo __SYMLINK_DIRS__; for p in ${qdir}/*; do [ -L "$p" ] && [ -d "$p" ] && printf '%s\\n' "\${p##*/}"; done 2>/dev/null; true`);
+	const [lsPart = '', symPart = ''] = out.split('__SYMLINK_DIRS__');
+	const symDirs = new Set(symPart.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+	if (!lsPart.trim()) await shell(dev.serial, `ls -d ${qrem} >/dev/null`);
 	const base = rel ? `${storage.path}/${rel}` : storage.path;
 	const items = [];
-	for (const line of out.split(/\r?\n/)) {
+	for (const line of lsPart.split(/\r?\n/)) {
 		if (!line || line.startsWith('total ')) continue;
 		const m = LS_RE.exec(line) || LS_ALT_RE.exec(line);
 		if (!m) continue;
@@ -237,7 +244,7 @@ export async function listAdbDir(raw) {
 		const isSym = mode.startsWith('l');
 		const name = isSym ? rawName.split(' -> ')[0] : rawName;
 		if (!name || name === '.' || name === '..' || name.includes('/')) continue;
-		const isDir = mode.startsWith('d');
+		const isDir = mode.startsWith('d') || (isSym && symDirs.has(name));
 		const modified = parseTime(timeStr);
 		items.push({
 			name,
@@ -355,20 +362,20 @@ export async function sendAdbFile(local, dst, opts = {}) {
 export async function mkdirAdb(parent, name) {
 	const { dev, storage, rel } = await resolveAdb(parent);
 	if (!dev || !storage) throw new Error('Cannot create folder at ADB device root');
-	await shell(dev.serial, `mkdir -p ${quote(`${joinRemote(storage.remote, rel)}/${name}`)}`);
+	await shell(dev.serial, `mkdir -p ${quote(`${joinRemote(storage.remote, rel).replace(/\/+$/, '')}/${name}`)}`);
 }
 
 export async function newFileAdb(parent, name) {
 	const { dev, storage, rel } = await resolveAdb(parent);
 	if (!dev || !storage) throw new Error('Cannot create file at ADB device root');
-	await shell(dev.serial, `touch ${quote(`${joinRemote(storage.remote, rel)}/${name}`)}`);
+	await shell(dev.serial, `touch ${quote(`${joinRemote(storage.remote, rel).replace(/\/+$/, '')}/${name}`)}`);
 }
 
 export async function renameAdb(raw, name) {
 	const { dev, storage, rel } = await resolveAdb(raw);
 	if (!dev || !storage || !rel) throw new Error('Invalid ADB item');
 	const parentRel = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
-	await shell(dev.serial, `mv ${quote(joinRemote(storage.remote, rel))} ${quote(`${joinRemote(storage.remote, parentRel)}/${name}`)}`);
+	await shell(dev.serial, `mv ${quote(joinRemote(storage.remote, rel))} ${quote(`${joinRemote(storage.remote, parentRel).replace(/\/+$/, '')}/${name}`)}`);
 }
 
 export async function pullAdbAny(raw, localDir) {
@@ -384,6 +391,7 @@ export async function trashAdbDevice(raw) {
 	const { dev, storage, rel } = await resolveAdb(raw);
 	if (!dev || !storage || !rel) throw new Error('Cannot trash an ADB storage root');
 	if (rel === '.trash-storage' || rel.startsWith('.trash-storage/')) return deleteAdb(raw);
+	if (storage.remote === '/') throw new Error('Device trash is not available under ADB root; delete permanently or switch ADB trash to Host trash in Settings');
 	const oldRem = joinRemote(storage.remote, rel);
 	const base = path.basename(rel);
 	const trashDir = `${storage.remote.replace(/\/+$/, '')}/.trash-storage`;

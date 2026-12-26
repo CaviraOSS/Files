@@ -401,7 +401,7 @@
 			switch (actionItem.id) {
 				case "open":
 					if (item?.isDirectory) directory = fullPath;
-					else if (!archiveDirectory && !isRemotePath(fullPath) && isArchiveFile(item)) directory = `${fullPath}!`;
+					else if (!archiveDirectory && isArchiveFile(item)) directory = `${fullPath}!`;
 					else if (item && isRemotePath(fullPath)) await apiOpenMtpFile(fullPath, null);
 					else if (item) await apiOpenWithApp(fullPath, null);
 					break;

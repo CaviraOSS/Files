@@ -69,6 +69,7 @@
 	let showFolders = $state(true);
 	let showExtensions = $state(true);
 	let showThumbnails = $state(true);
+	let showApkIcons = $state(true);
 	let showHoverPreviews = $state(true);
 	let loopGifs = $state(false);
 	let showHiddenBadges = $state(true);
@@ -226,6 +227,7 @@
 			if (typeof saved.showFolders === "boolean") showFolders = saved.showFolders;
 			if (typeof saved.showExtensions === "boolean") showExtensions = saved.showExtensions;
 			if (typeof saved.showThumbnails === "boolean") showThumbnails = saved.showThumbnails;
+			if (typeof saved.showApkIcons === "boolean") showApkIcons = saved.showApkIcons;
 			if (typeof saved.showHoverPreviews === "boolean") showHoverPreviews = saved.showHoverPreviews;
 			if (typeof saved.loopGifs === "boolean") loopGifs = saved.loopGifs;
 			if (typeof saved.showHiddenBadges === "boolean") showHiddenBadges = saved.showHiddenBadges;
@@ -252,6 +254,7 @@
 			showFolders,
 			showExtensions,
 			showThumbnails,
+			showApkIcons,
 			showHoverPreviews,
 			loopGifs,
 			showHiddenBadges,
@@ -672,7 +675,7 @@
 	function openItem(item) {
 		if (!item) return;
 		const fullPath = getItemFullPath(item, directory);
-		if (!archiveDirectory && !isRemotePath(fullPath) && isArchiveFile(item)) {
+		if (!archiveDirectory && isArchiveFile(item)) {
 			directory = `${fullPath}!`;
 			filePath = null;
 		} else if (item.isDirectory) {
@@ -707,7 +710,10 @@
 		archiveExportError = "";
 		try {
 			const result = await apiArchiveExport(archiveExport.archivePath, archiveExport.entries, archiveDestination.trim());
-			archiveExportStatus = `Exported ${result.exported} ${result.exported === 1 ? "entry" : "entries"}.`;
+			showAlert(`Exported ${result.exported} ${result.exported === 1 ? "entry" : "entries"}.`, 3000);
+			archiveExportStatus = "";
+			showExportPicker = false;
+			archiveExport = null;
 		} catch (error) {
 			archiveExportError = error.message;
 		} finally {
@@ -1092,6 +1098,7 @@
 		bind:showFolders
 		bind:showExtensions
 		bind:showThumbnails
+		bind:showApkIcons
 		bind:showHoverPreviews
 		bind:loopGifs
 		bind:showHiddenBadges
@@ -1183,6 +1190,7 @@
 			{groupBy}
 			{showExtensions}
 			{showThumbnails}
+			{showApkIcons}
 			{showHoverPreviews}
 			{loopGifs}
 			{showHiddenBadges}
@@ -1215,7 +1223,7 @@
 			onDropMenu={(drop) => (contextMenu = drop)} />
 
 		{#if showDetails && focusedItem}
-			<DetailsSidebar bind:this={detailsRef} item={focusedItem} {directory} bind:defaultAppsMap onClose={() => (showDetails = false)} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
+			<DetailsSidebar bind:this={detailsRef} item={focusedItem} {directory} {showApkIcons} bind:defaultAppsMap onClose={() => (showDetails = false)} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
 		{/if}
 	</div>
 

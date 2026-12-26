@@ -437,9 +437,47 @@ app.post('/api/v1/places', async (req, res) => {
             const drive = (await drives()).find(d => d.deviceNode === device);
             if (!drive || drive.hideFromUI || drive.mountpoints.some(p => p === '/' || !p.startsWith('/run/media/') && !p.startsWith('/media/') && !p.startsWith('/mnt/'))) return res.status(400).json({ error: 'Invalid or protected drive' });
             const mounting = action === 'mount-block';
+            const ntfsMode = req.body?.ntfsMode || '';
             if (mounting === drive.isMounted) return res.status(409).json({ error: 'Drive state changed; refresh and retry' });
-            await exec('udisksctl', [mounting ? 'mount' : 'unmount', '-b', drive.deviceNode], { timeout: 120000 });
-            return res.json({ ok: true, drives: await drives(await smartDevices()) });
+            if (mounting && ntfsMode) {
+                const label = String(drive.label || drive.uuid || path.basename(drive.deviceNode)).replace(/[^a-zA-Z0-9._-]/g, '_');
+                const base = await fs.access('/run/media').then(() => `/run/media/${USER}`, () => `/media/${USER}`);
+                const mnt = `${base}/${label}`;
+                let mountedPath = null;
+                if (ntfsMode === 'ro') {
+                    try {
+                        const { stdout } = await exec('udisksctl', ['mount', '-b', drive.deviceNode, '-o', 'ro'], { timeout: 120000 });
+                        mountedPath = stdout.split(' at ')[1]?.trim().replace(/\.$/, '') || null;
+                    } catch {
+                        await exec('pkexec', ['sh', '-c', `mkdir -p '${mnt.replace(/'/g, "'\\''")}' && mount -t ntfs-3g -o ro '${drive.deviceNode.replace(/'/g, "'\\''")}' '${mnt.replace(/'/g, "'\\''")}'`], { timeout: 120000 });
+                        mountedPath = mnt;
+                    }
+                } else if (ntfsMode === 'ntfsfix') {
+                    await exec('pkexec', ['ntfsfix', '-d', drive.deviceNode], { timeout: 120000 });
+                    const { stdout } = await exec('udisksctl', ['mount', '-b', drive.deviceNode], { timeout: 120000 });
+                    mountedPath = stdout.split(' at ')[1]?.trim().replace(/\.$/, '') || null;
+                } else if (ntfsMode === 'remove_hiberfile') {
+                    const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+                    const gid = typeof process.getgid === 'function' ? process.getgid() : 1000;
+                    await exec('pkexec', ['sh', '-c', `mkdir -p '${mnt.replace(/'/g, "'\\''")}' && ntfs-3g -o remove_hiberfile,uid=${uid},gid=${gid},umask=0022 '${drive.deviceNode.replace(/'/g, "'\\''")}' '${mnt.replace(/'/g, "'\\''")}'`], { timeout: 120000 });
+                    mountedPath = mnt;
+                } else {
+                    return res.status(400).json({ error: 'Invalid NTFS mount mode' });
+                }
+                return res.json({ ok: true, drives: await drives(await smartDevices()), mountedPath });
+            }
+            try {
+                const { stdout } = await exec('udisksctl', [mounting ? 'mount' : 'unmount', '-b', drive.deviceNode], { timeout: 120000 });
+                const mountedPath = mounting ? (stdout.split(' at ')[1]?.trim().replace(/\.$/, '') || null) : null;
+                return res.json({ ok: true, drives: await drives(await smartDevices()), mountedPath });
+            } catch (err) {
+                const msg = err.stderr?.trim() || err.message || '';
+                if (mounting && String(drive.fsType || '').toLowerCase() === 'ntfs' && /hibernat|windows is cached|unclean|dirty|wrong fs type|bad superblock|metadata kept/i.test(msg)) {
+                    const hasBin = async (b) => exec('which', [b]).then(() => true, () => false);
+                    return res.json({ ok: false, ntfsBlocked: true, device: drive.deviceNode, error: msg, hasNtfs3g: await hasBin('ntfs-3g'), hasNtfsfix: await hasBin('ntfsfix') });
+                }
+                throw err;
+            }
         }
         if (action === 'mount') return res.json({ ok: true, ...(await mountMtp(uri)) });
         if (action === 'unmount') return res.json({ ok: true, ...(await unmountMtp(uri || target)) });

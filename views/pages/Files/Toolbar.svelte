@@ -21,6 +21,7 @@
 		showFolders = $bindable(true),
 		showExtensions = $bindable(true),
 		showThumbnails = $bindable(true),
+		showApkIcons = $bindable(true),
 		showHoverPreviews = $bindable(true),
 		loopGifs = $bindable(false),
 		showHiddenBadges = $bindable(true),
@@ -382,6 +383,10 @@
 						<div class="flex items-center justify-between">
 							<span class="text-sm text-zinc-400">Thumbnails</span>
 							<Switch bind:checked={showThumbnails} />
+						</div>
+						<div class="flex items-center justify-between">
+							<span class="text-sm text-zinc-400">APK app icons</span>
+							<Switch bind:checked={showApkIcons} />
 						</div>
 						<div class="flex items-center justify-between">
 							<span class="text-sm text-zinc-400">Hover previews</span>

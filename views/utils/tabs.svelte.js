@@ -1,4 +1,4 @@
-const STORAGE_KEY = "file_explorer_tabs";
+const STORAGE_KEY = "files:tabs";
 
 const MODE_TITLES = {
 	analytics: "Analytics",

@@ -222,13 +222,12 @@ async function hash(res, file, raw) {
 }
 
 async function list(res, dir) {
-	if (isMtpPath(dir)) return res.json(await listMtpDir(dir));
-	if (isAdbPath(dir)) return res.json(await listAdbDir(dir));
 	const archive = parseArchivePath(dir);
 	if (archive) {
-		const src = archive.archivePath;
+		const origSrc = archive.archivePath;
+		const src = isRemote(origSrc) ? await fetchRemote(origSrc) : origSrc;
 		const stat = await fs.stat(src).catch(() => null);
-		if (!isArchivePath(src) || !stat?.isFile()) return fail(res, 400, 'Provided path is not a supported archive file');
+		if (!isArchivePath(origSrc) || !stat?.isFile()) return fail(res, 400, 'Provided path is not a supported archive file');
 
 		const [entries, sizes] = await Promise.all([listArchiveEntries(src), getArchiveEntrySizes(src)]);
 		const prefix = archive.entryPath ? `${archive.entryPath}/` : '';
@@ -240,10 +239,12 @@ async function list(res, dir) {
 			if (!rest) continue;
 			const slash = rest.indexOf('/');
 			const name = slash < 0 ? rest : rest.slice(0, slash);
-			map.set(name, meta(name, src, null, { isDirectory: () => slash >= 0 || norm.endsWith('/') }, sizes, prefix));
+			map.set(name, meta(name, origSrc, null, { isDirectory: () => slash >= 0 || norm.endsWith('/') }, sizes, prefix));
 		}
 		return res.json([...map.values()]);
 	}
+	if (isMtpPath(dir)) return res.json(await listMtpDir(dir));
+	if (isAdbPath(dir)) return res.json(await listAdbDir(dir));
 
 	if (!(await fs.stat(dir)).isDirectory()) return fail(res, 400, 'Provided path is not a directory');
 
@@ -315,12 +316,13 @@ async function extract(res, body) {
 		return fail(res, 400, 'Invalid archive entries');
 	}
 
+	const localSrc = isRemote(src) ? await fetchRemote(src) : src;
 	const home = os.homedir();
 	const target = dest === '~' ? home : dest.startsWith('~/') ? path.join(home, dest.slice(2)) : dest;
-	const [from, to] = await Promise.all([fs.stat(src), fs.stat(target)]);
+	const [from, to] = await Promise.all([fs.stat(localSrc), fs.stat(target)]);
 	if (!from.isFile()) return fail(res, 400, 'Archive path is not a file');
 	if (!to.isDirectory()) return fail(res, 400, 'Export destination is not a directory');
-	const list = await extractArchiveEntries(src, entries ?? null, target);
+	const list = await extractArchiveEntries(localSrc, entries ?? null, target);
 	return res.json({ exported: list.length });
 }
 
@@ -519,20 +521,21 @@ async function thumbnail(res, file) {
 			return send(src, res);
 		}
 
+		const isApk = ext === '.apk';
 		const isTs = ext === '.ts' && (await tsMime(src, stat)) === 'video/mp2t';
 		const isVideo = isTs || VIDEO_EXTS.has(ext);
 		const isAudio = AUDIO_EXTS.has(ext);
-		const isImage = !isVideo && !isAudio && Boolean(app.mime.image[ext]);
-		if (!isImage && !isVideo && !isAudio) return res.status(404).end();
+		const isImage = !isApk && !isVideo && !isAudio && Boolean(app.mime.image[ext]);
+		if (!isApk && !isImage && !isVideo && !isAudio) return res.status(404).end();
 
-		const key = sha256(src);
+		const key = sha256(isApk ? `apk:v2:${src}` : src);
 		const out = path.join(THUMBS, `${key}.tmp`);
 		await fs.mkdir(THUMBS, { recursive: true });
 
 		const cached = await fs.stat(out).catch(() => null);
 		if (!cached || cached.size === 0 || cached.mtimeMs < stat.mtimeMs) {
 			if (!inflight.has(key)) {
-				const job = buildThumb(src, out, { isVideo, isAudio }).finally(() => inflight.delete(key));
+				const job = (isApk ? buildApkThumb(src, out) : buildThumb(src, out, { isVideo, isAudio })).finally(() => inflight.delete(key));
 				inflight.set(key, job);
 			}
 			const ok = await inflight.get(key);
@@ -540,10 +543,282 @@ async function thumbnail(res, file) {
 		}
 
 		const thumbStat = await fs.stat(out);
-		res.writeHead(200, { ...CORS, ...SAFE_HEADERS, 'Content-Type': 'image/jpeg', 'Content-Length': thumbStat.size, 'Cache-Control': 'public, max-age=86400' });
+		let contentType = 'image/jpeg';
+		if (isApk) {
+			const fh = await fs.open(out, 'r');
+			const head = Buffer.alloc(12);
+			await fh.read(head, 0, 12, 0).catch(() => {});
+			await fh.close().catch(() => {});
+			if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) contentType = 'image/png';
+			else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') contentType = 'image/webp';
+		}
+		res.writeHead(200, { ...CORS, ...SAFE_HEADERS, 'Content-Type': contentType, 'Content-Length': thumbStat.size, 'Cache-Control': 'public, max-age=86400' });
 		return send(out, res);
 	} catch {
 		return res.status(404).end();
+	}
+}
+
+const RASTER_RES = /\.(?:png|webp|jpe?g)$/i;
+const BAD_APK_ENTRY = /background|bg_|monochrome|notification|notif|ic_stat|badge|splash|banner|shortcut|widget|abc_|design_|mtrl_|ic_arrow|ic_close|ic_menu|ic_search|ic_call|shadow|mask|small/;
+
+function parseResStringPool(buf, off) {
+	if (off + 28 > buf.length) return [];
+	const hdr = buf.readUInt16LE(off + 2);
+	const count = buf.readUInt32LE(off + 8);
+	const flags = buf.readUInt32LE(off + 16);
+	const strStart = buf.readUInt32LE(off + 20);
+	const utf8 = (flags & 0x100) !== 0;
+	const base = off + strStart;
+	const out = [];
+	for (let i = 0; i < count && i < 65536; i++) {
+		const op = off + hdr + i * 4;
+		if (op + 4 > buf.length) break;
+		let p = base + buf.readUInt32LE(op);
+		if (p >= buf.length) { out.push(''); continue; }
+		if (utf8) {
+			p += (buf[p] & 0x80) ? 2 : 1;
+			if (p >= buf.length) { out.push(''); continue; }
+			const c = buf[p];
+			let len = c;
+			if (c & 0x80) { len = ((c & 0x7f) << 8) | (buf[p + 1] || 0); p += 2; }
+			else p += 1;
+			out.push(buf.subarray(p, Math.min(buf.length, p + len)).toString('utf8'));
+		} else {
+			if (p + 2 > buf.length) { out.push(''); continue; }
+			const u1 = buf.readUInt16LE(p);
+			let len = u1;
+			if (u1 & 0x8000) { len = ((u1 & 0x7fff) << 16) | (p + 4 <= buf.length ? buf.readUInt16LE(p + 2) : 0); p += 4; }
+			else p += 2;
+			out.push(buf.subarray(p, Math.min(buf.length, p + len * 2)).toString('utf16le'));
+		}
+	}
+	return out;
+}
+
+function densityRank(d) {
+	if (d === 640) return 100;
+	if (d === 480) return 90;
+	if (d === 320) return 80;
+	if (d === 240) return 70;
+	if (d === 160) return 60;
+	if (d === 65535) return 50;
+	if (d === 0) return 40;
+	if (d === 120) return 30;
+	if (d === 65534) return 10;
+	return Math.max(15, Math.min(95, Math.floor(d / 10)));
+}
+
+function parseAxmlIconRefs(buf, wantTag, wantAttrs) {
+	if (buf.length < 8 || buf.readUInt16LE(0) !== 0x0003) return [];
+	let off = buf.readUInt16LE(2);
+	const limit = Math.min(buf.length, buf.readUInt32LE(4));
+	let strings = [];
+	const resIds = [];
+	while (off + 8 <= limit) {
+		const ct = buf.readUInt16LE(off);
+		const ch = buf.readUInt16LE(off + 2);
+		const cs = buf.readUInt32LE(off + 4);
+		if (cs < 8 || off + cs > limit) break;
+		if (ct === 0x0001) strings = parseResStringPool(buf, off);
+		else if (ct === 0x0180) {
+			for (let p = off + ch; p + 4 <= off + cs; p += 4) resIds.push(buf.readUInt32LE(p));
+		} else if (ct === 0x0102 && off + 30 <= limit) {
+			const tag = strings[buf.readUInt32LE(off + 20)] || '';
+			const attrStart = buf.readUInt16LE(off + 24);
+			const attrSize = buf.readUInt16LE(off + 26);
+			const attrCount = buf.readUInt16LE(off + 28);
+			if (tag === wantTag && attrSize >= 20) {
+				const base = off + 16 + attrStart;
+				const matches = [];
+				for (let i = 0; i < attrCount; i++) {
+					const a = base + i * attrSize;
+					if (a + 20 > off + cs) break;
+					const idx = buf.readUInt32LE(a + 4);
+					const aname = strings[idx] || '';
+					const ares = resIds[idx] || 0;
+					const pri = wantAttrs.findIndex(([rid, nm]) => (rid && ares === rid) || aname === nm);
+					if (pri >= 0) {
+						const vt = buf[a + 15];
+						const vd = buf.readUInt32LE(a + 16);
+						if (vt === 0x01 && vd) matches.push([pri, { id: vd }]);
+						else if (vt === 0x03 && strings[vd]) matches.push([pri, { str: strings[vd] }]);
+					}
+				}
+				if (matches.length) {
+					matches.sort((a, b) => a[0] - b[0]);
+					return matches.map(([, r]) => r);
+				}
+			}
+		}
+		off += cs;
+	}
+	return [];
+}
+
+function lookupArscValues(buf, targetId) {
+	if (buf.length < 12 || buf.readUInt16LE(0) !== 0x0002) return [];
+	let off = buf.readUInt16LE(2);
+	const limit = Math.min(buf.length, buf.readUInt32LE(4));
+	const wantPkg = (targetId >>> 24) & 0xff;
+	const wantType = (targetId >>> 16) & 0xff;
+	const wantEntry = targetId & 0xffff;
+	let globalStrings = [];
+	const results = [];
+	while (off + 8 <= limit) {
+		const ct = buf.readUInt16LE(off);
+		const ch = buf.readUInt16LE(off + 2);
+		const cs = buf.readUInt32LE(off + 4);
+		if (cs < 8 || off + cs > limit) break;
+		if (ct === 0x0001 && !globalStrings.length) globalStrings = parseResStringPool(buf, off);
+		else if (ct === 0x0200 && buf.readUInt32LE(off + 8) === wantPkg) {
+			let p = off + ch;
+			const pend = off + cs;
+			while (p + 8 <= pend) {
+				const st = buf.readUInt16LE(p);
+				const sh = buf.readUInt16LE(p + 2);
+				const ss = buf.readUInt32LE(p + 4);
+				if (ss < 8 || p + ss > pend) break;
+				if (st === 0x0201) {
+					const tid = buf[p + 8];
+					const count = buf.readUInt32LE(p + 12);
+					const entriesStart = buf.readUInt32LE(p + 16);
+					if (tid === wantType && wantEntry < count) {
+						const cfgSize = buf.readUInt32LE(p + 20);
+						const density = cfgSize >= 18 ? buf.readUInt16LE(p + 36) : 0;
+						const rel = buf.readUInt32LE(p + sh + wantEntry * 4);
+						if (rel !== 0xffffffff) {
+							const e = p + entriesStart + rel;
+							if (e + 16 <= p + ss) {
+								const esize = buf.readUInt16LE(e);
+								const eflags = buf.readUInt16LE(e + 2);
+								if ((eflags & 1) === 0 && e + esize + 8 <= p + ss) {
+									const vt = buf[e + esize + 3];
+									const vd = buf.readUInt32LE(e + esize + 4);
+									const rank = densityRank(density);
+									if (vt === 0x03 && globalStrings[vd]) results.push([rank, { str: globalStrings[vd] }]);
+									else if (vt === 0x01 && vd) results.push([rank, { id: vd }]);
+								}
+							}
+						}
+					}
+				}
+				p += ss;
+			}
+		}
+		off += cs;
+	}
+	return results.sort((a, b) => b[0] - a[0]);
+}
+
+async function readZipEntry(src, name, max) {
+	try {
+		const { stdout } = await exec('unzip', ['-p', src, name], { timeout: 10000, encoding: 'buffer', maxBuffer: max });
+		return stdout?.length ? stdout : null;
+	} catch {
+		return null;
+	}
+}
+
+async function resolveApkRef(src, entrySet, arsc, ref, depth = 0) {
+	if (depth > 4 || !ref) return null;
+	if (ref.str) {
+		if (RASTER_RES.test(ref.str) && entrySet.has(ref.str)) return ref.str;
+		if (ref.str.toLowerCase().endsWith('.xml') && entrySet.has(ref.str)) {
+			const xml = await readZipEntry(src, ref.str, 512 * 1024);
+			if (!xml) return null;
+			for (const next of [...parseAxmlIconRefs(xml, 'foreground', [[0x01010199, 'drawable']]), ...parseAxmlIconRefs(xml, 'item', [[0x01010199, 'drawable']])]) {
+				const found = await resolveApkRef(src, entrySet, arsc, next, depth + 1);
+				if (found) return found;
+			}
+		}
+		return null;
+	}
+	if (ref.id) {
+		const cands = lookupArscValues(arsc, ref.id);
+		for (const [, v] of cands) if (v.str && RASTER_RES.test(v.str) && entrySet.has(v.str)) return v.str;
+		for (const [, v] of cands) {
+			const found = await resolveApkRef(src, entrySet, arsc, v, depth + 1);
+			if (found) return found;
+		}
+	}
+	return null;
+}
+
+function scoreApkEntry(name) {
+	const low = name.toLowerCase();
+	if (!RASTER_RES.test(low)) return -1000;
+	if (BAD_APK_ENTRY.test(low)) return -200;
+	const stem = (low.split('/').pop() || low).split('.')[0];
+	let score = low.startsWith('res/mipmap') ? 50 : low.startsWith('res/drawable') ? 15 : low.startsWith('res/') ? 0 : -10;
+	if (stem === 'ic_launcher_round') score += 80;
+	else if (stem === 'ic_launcher') score += 75;
+	else if (stem === 'app_icon' || stem === 'icon') score += 65;
+	else if (low.includes('ic_launcher_round')) score += 55;
+	else if (low.includes('ic_launcher_foreground')) score += 25;
+	else if (low.includes('ic_launcher')) score += 45;
+	else if (low.includes('launcher') || low.includes('app_icon')) score += 35;
+	else if (low.includes('icon') || low.includes('logo')) score += 15;
+	if (low.includes('xxxhdpi')) score += 12;
+	else if (low.includes('xxhdpi')) score += 10;
+	else if (low.includes('xhdpi')) score += 8;
+	else if (low.includes('hdpi')) score += 6;
+	else if (low.includes('mdpi')) score += 4;
+	if (low.endsWith('.png')) score += 4;
+	else if (low.endsWith('.webp')) score += 2;
+	return score;
+}
+
+async function buildApkThumb(src, out) {
+	const part = `${out}.${process.pid}.${Date.now()}.part`;
+	try {
+		const { stdout } = await exec('unzip', ['-Z1', src], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+		const entries = stdout.split(/\r?\n/).filter(Boolean);
+		const entrySet = new Set(entries);
+		let pick = null;
+		for (const tool of ['aapt2', 'aapt']) {
+			try {
+				const { stdout: badging } = await exec(tool, ['dump', 'badging', src], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
+				let bestDpi = -1;
+				for (const line of badging.split(/\r?\n/)) {
+					const m = /^application-icon-(\d+):'([^']+)'/.exec(line);
+					if (m && Number(m[1]) > bestDpi && RASTER_RES.test(m[2]) && entrySet.has(m[2])) {
+						bestDpi = Number(m[1]);
+						pick = m[2];
+					}
+				}
+				if (pick) break;
+			} catch {}
+		}
+		if (!pick && entrySet.has('AndroidManifest.xml') && entrySet.has('resources.arsc')) {
+			const [manifest, arsc] = await Promise.all([
+				readZipEntry(src, 'AndroidManifest.xml', 4 * 1024 * 1024),
+				readZipEntry(src, 'resources.arsc', 32 * 1024 * 1024),
+			]);
+			if (manifest && arsc) {
+				const refs = parseAxmlIconRefs(manifest, 'application', [[0x01010002, 'icon'], [0x0101052c, 'roundIcon']]);
+				for (const r of refs) {
+					const found = await resolveApkRef(src, entrySet, arsc, r, 0);
+					if (found) { pick = found; break; }
+				}
+			}
+		}
+		if (!pick) {
+			let bestScore = 0;
+			for (const name of entries) {
+				const sc = scoreApkEntry(name);
+				if (sc > bestScore) { bestScore = sc; pick = name; }
+			}
+		}
+		if (!pick) return false;
+		const rawBuf = await readZipEntry(src, pick, 8 * 1024 * 1024);
+		if (!rawBuf?.length) return false;
+		await fs.writeFile(part, rawBuf);
+		await fs.rename(part, out);
+		return true;
+	} catch {
+		await fs.rm(part, { force: true }).catch(() => {});
+		return false;
 	}
 }
 

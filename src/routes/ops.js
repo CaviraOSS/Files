@@ -226,14 +226,11 @@ app.post("/api/v1/open", async (req, res) => {
 	if (!rawTarget) return res.status(400).json({ error: "Missing path" });
 	let target = rawTarget;
 	try {
-		if (isRemote(rawTarget)) {
-			target = await fetchRemote(rawTarget);
-		}
-		const archive = parseArchivePath(rawTarget);
 		if (archive) {
 			if (!archive.entryPath) return res.status(400).json({ error: "Cannot open an archive root directly" });
 			validateArchiveEntries([archive.entryPath]);
-			const archStat = await fs.stat(archive.archivePath);
+			const localArc = isRemote(archive.archivePath) ? await fetchRemote(archive.archivePath) : archive.archivePath;
+			const archStat = await fs.stat(localArc);
 			if (!archStat.isFile()) return res.status(400).json({ error: "Archive path is not a file" });
 			const key = crypto.createHash("sha256").update(`${archive.archivePath}|${archStat.size}|${archStat.mtimeMs}|${archive.entryPath}`).digest("hex").slice(0, 20);
 			const tempDir = path.join(os.tmpdir(), "files-idkMan-someRandomArchiveFile", key);
@@ -245,11 +242,14 @@ app.post("/api/v1/open", async (req, res) => {
 			const existing = await fs.stat(extracted).catch(() => null);
 			if (!existing?.isFile()) {
 				await fs.mkdir(tempDir, { recursive: true });
-				await extractArchiveEntries(archive.archivePath, [archive.entryPath], tempDir);
+				await extractArchiveEntries(localArc, [archive.entryPath], tempDir);
 			}
 			const fileStat = await fs.stat(extracted);
 			if (!fileStat.isFile()) return res.status(400).json({ error: "Cannot open a folder from an archive" });
 			target = extracted;
+		}
+		if (!archive && isRemote(rawTarget)) {
+			target = await fetchRemote(rawTarget);
 		}
 	} catch (e) {
 		return res.status(500).json({ error: `Failed to open archived file: ${e.message}` });

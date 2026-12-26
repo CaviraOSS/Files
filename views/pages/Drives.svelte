@@ -9,6 +9,7 @@
 	import Progress from "#lib/components/Progress.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import NtfsModal from "#lib/components/NtfsModal.svelte";
 
 	let { externalData = null, onOpenPath = () => {}, onDrivesChanged = async () => {}, highlightNode = null, onHighlightDone = () => {} } = $props();
 	let activeHighlight = $state(null);
@@ -30,6 +31,7 @@
 	let expandedGroups = $state(new Set());
 	let mtpBusy = $state(null);
 	let driveBusy = $state(null);
+	let ntfsPrompt = $state(null);
 	let smartModal = $state(null);
 	let smartLoading = $state(false);
 	let smartAuthenticating = $state(false);
@@ -163,13 +165,18 @@
 		}
 	}
 
-	async function blockAction(drive) {
+	async function blockAction(drive, ntfsMode = "") {
 		if (driveBusy) return;
 		driveBusy = drive.deviceNode;
 		errorMsg = "";
 		errorRaw = "";
 		try {
-			const json = await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode });
+			const json = await apiPlacesPost({ action: drive.isMounted ? "unmount-block" : "mount-block", device: drive.deviceNode, ...(ntfsMode ? { ntfsMode } : {}) });
+			if (json?.ntfsBlocked) {
+				ntfsPrompt = { ...json, drive };
+				return;
+			}
+			ntfsPrompt = null;
 			if (Array.isArray(json.drives)) data = { ...data, drives: json.drives };
 			else await loadDrives();
 			onDrivesChanged().catch(() => {});
@@ -177,6 +184,7 @@
 			const target = json.mountedPath || updated?.path;
 			if (!drive.isMounted && target) onOpenPath(target);
 		} catch (error) {
+			ntfsPrompt = null;
 			const info = formatDriveError(error, !drive.isMounted);
 			errorMsg = info.message;
 			errorRaw = info.raw;
@@ -801,7 +809,16 @@
 		</span>
 	</div>
 
-	{#if smartModal}
+	<NtfsModal
+	info={ntfsPrompt}
+	busy={driveBusy !== null}
+	onChoose={(mode) => {
+		const drive = ntfsPrompt?.drive;
+		if (drive) blockAction(drive, mode);
+	}}
+	onClose={() => (ntfsPrompt = null)} />
+
+{#if smartModal}
 		<Modal
 			size="xl"
 			positioned="absolute"

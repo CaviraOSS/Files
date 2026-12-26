@@ -7,11 +7,13 @@
 	import { normalizeDirPath } from "#lib/utils/files.js";
 	import { formatDriveError } from "#lib/utils/format.js";
 	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
+	import NtfsModal from "#lib/components/NtfsModal.svelte";
 
 	import { apiPlacesPost, isTauri } from "#lib/utils/api.js";
 	const { tabManager, data, miscList, tabIcons, onDrivesChanged = async () => {}, onOpenDriveProperties = () => {} } = $props();
 	let busyDrive = $state(null);
 	let driveError = $state(null);
+	let ntfsPrompt = $state(null);
 	let deviceMenu = $state(null);
 	let deviceMenuEl = $state(null);
 	let deviceMenuPos = $state({ x: 0, y: 0 });
@@ -125,18 +127,24 @@
 			window.removeEventListener("resize", closeDeviceMenu);
 		};
 	});
-	async function driveAction(e, drive, unmount = false, force = false) {
+	async function driveAction(e, drive, unmount = false, force = false, ntfsMode = "") {
 		if (busyDrive) return;
 		if (!force && drive.path && !unmount) return tabManager.openSidebarItem(e, { path: drive.path }, data.user?.home || "/");
 		busyDrive = drive.deviceNode;
 		driveError = null;
 		try {
-			const json = await apiPlacesPost({ action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode });
+			const json = await apiPlacesPost({ action: unmount ? "unmount-block" : "mount-block", device: drive.deviceNode, ...(ntfsMode ? { ntfsMode } : {}) });
+			if (json?.ntfsBlocked) {
+				ntfsPrompt = { ...json, drive };
+				return;
+			}
+			ntfsPrompt = null;
 			onDrivesChanged().catch(() => {});
 			const mounted = json.drives?.find((d) => d.deviceNode === drive.deviceNode);
 			const target = json.mountedPath || mounted?.path;
 			if (!unmount && target) tabManager.openSidebarItem({}, { path: target }, data.user?.home || "/");
 		} catch (err) {
+			ntfsPrompt = null;
 			const info = formatDriveError(err, !unmount);
 			driveError = { id: drive.deviceNode, ...info };
 		} finally {
@@ -519,6 +527,15 @@
 	class="group w-2 mb-2 shrink-0 self-stretch flex items-center justify-center cursor-col-resize touch-none select-none outline-none">
 	<div class="h-full w-0.5 rounded-full transition-colors duration-150 {dragging ? 'bg-zinc-400' : 'bg-transparent group-hover:bg-zinc-600/80 group-focus-visible:bg-zinc-400'}"></div>
 </div>
+
+<NtfsModal
+	info={ntfsPrompt}
+	busy={busyDrive !== null}
+	onChoose={(mode) => {
+		const drive = ntfsPrompt?.drive;
+		if (drive) driveAction({}, drive, false, true, mode);
+	}}
+	onClose={() => (ntfsPrompt = null)} />
 
 {#if deviceMenu}
 	{@const isAndroid = deviceMenu.kind === "android"}

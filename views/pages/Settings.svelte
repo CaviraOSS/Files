@@ -6,7 +6,7 @@
 	import { formatBytes, copyText as copyClip } from "#lib/utils/format.js";
 	import { VIEW_OPTIONS, SORT_OPTIONS, SORT_ORDER, GROUP_OPTIONS, SEARCH_SCOPES } from "#lib/utils/options.js";
 	import { appConfig, CONFIG_DEFAULTS } from "#lib/utils/config.svelte.js";
-	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
+	import { apiFetchFiles, apiGetDefaults, apiSetDefaultAppsList, apiListTerminals, apiListPackages, apiInstallPackage, normalizeDirPath, isWinPath } from "#lib/utils/files.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -64,6 +64,7 @@
 			label: "System",
 			items: [
 				{ id: "associations", label: "Default apps", icon: "puzzle" },
+				{ id: "plugins", label: "Plugins", icon: "download" },
 				{ id: "storage", label: "Storage & cache", icon: "sdcard" },
 				{ id: "about", label: "About", icon: "info" },
 			],
@@ -78,6 +79,7 @@
 		keybinds: { title: "Keybinds", desc: "Customize keyboard shortcuts. Click a shortcut to record a new combination." },
 		general: { title: "General", desc: "Startup folder and confirmation prompts." },
 		associations: { title: "Default apps", desc: "Manage default applications for file extensions." },
+		plugins: { title: "Plugins", desc: "Optional system packages for drives, media previews, archives, and mobile devices." },
 		storage: { title: "Storage & cache", desc: "Inspect and clear cached thumbnails, diagnostics, and temporary files." },
 		about: { title: "About", desc: "Runtime environment, locations, and reset options." },
 	};
@@ -164,6 +166,7 @@
 	const showFoldersOpt = $derived(hit("files", "folders directories visibility"));
 	const showExtensions = $derived(hit("files", "file extensions suffix visibility"));
 	const showThumbnails = $derived(hit("files", "thumbnails previews images videos audio"));
+	const showApkIconsOpt = $derived(hit("files", "apk app icons android package logo"));
 	const showHoverPreviews = $derived(hit("files", "hover previews video frame cycle"));
 	const showLoopGifs = $derived(hit("files", "loop gifs animated play"));
 	const showHiddenBadges = $derived(hit("files", "hidden badges indicator label"));
@@ -209,6 +212,7 @@
 	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
 	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
+	const showAutoHideOps = $derived(hit("general", "auto hide operations modal popup close finished complete"));
 	const showPreferAdb = $derived(hit("general", "prefer adb over mtp android usb debugging"));
 	const showTrashModes = $derived(hit("general", "trash location device host mtp adb drives recycle bin"));
 	const trashModeOpts = [
@@ -231,9 +235,74 @@
 	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showModalOpacity || showBrightness);
 	const hasLayoutMatches = $derived(showViewMode || showGridSize);
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
-	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showHoverPreviews || showLoopGifs || showHiddenBadges);
+	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showApkIconsOpt || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showPreferAdb || showTrashModes || showTerminalSection);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showAutoHideOps || showPreferAdb || showTrashModes || showTerminalSection);
+	let packagesData = $state({ os: "", detectedManager: "", managers: [], plugins: [] });
+	let packagesLoaded = $state(false);
+	let selectedPkgManager = $state("");
+	let installingPkg = $state(null);
+	let pkgStatus = $state({});
+
+	const activePkgManager = $derived(selectedPkgManager || packagesData.detectedManager || packagesData.managers?.[0]?.id || "pacman");
+	const managerOptions = $derived(
+		(packagesData.managers || []).map((m) => ({
+			value: m.id,
+			label: m.detected ? `${m.label} · Detected` : m.label,
+		}))
+	);
+	const isHostManagerSelected = $derived(Boolean((packagesData.managers || []).find((m) => m.id === activePkgManager)?.detected));
+	const filteredPlugins = $derived(
+		(packagesData.plugins || []).filter((p) =>
+			hit(
+				"plugins",
+				p.name,
+				p.id,
+				p.feature,
+				p.description,
+				...(p.bins || []),
+				...Object.values(p.packages || {}),
+				"plugin package install dependencies"
+			)
+		)
+	);
+	const installedPluginCount = $derived((packagesData.plugins || []).filter((p) => p.installed).length);
+
+	async function loadPackages() {
+		try {
+			const res = await apiListPackages();
+			packagesData = {
+				os: res?.os || "",
+				detectedManager: res?.detectedManager || "",
+				managers: Array.isArray(res?.managers) ? res.managers : [],
+				plugins: Array.isArray(res?.plugins) ? res.plugins : [],
+			};
+			if (!selectedPkgManager && packagesData.detectedManager) selectedPkgManager = packagesData.detectedManager;
+		} catch (err) {
+			notifyError(err, "Failed to inspect plugins");
+		} finally {
+			packagesLoaded = true;
+		}
+	}
+
+	async function installPlugin(plugin) {
+		if (!plugin || installingPkg) return;
+		installingPkg = plugin.id;
+		pkgStatus = { ...pkgStatus, [plugin.id]: null };
+		errorMsg = null;
+		try {
+			await apiInstallPackage(plugin.id, activePkgManager);
+			showAlert(`${plugin.name} installed`, 3000);
+			await loadPackages();
+		} catch (err) {
+			const msg = err?.message || `Failed to install ${plugin.name}`;
+			pkgStatus = { ...pkgStatus, [plugin.id]: msg };
+			showAlert(msg, 4500, "error");
+		} finally {
+			installingPkg = null;
+		}
+	}
+
 	const hasStorageMatches = $derived(showCacheTotal || filteredCacheItems.length > 0 || showLocations);
 	const hasAboutMatches = $derived(showAboutCard || showEnvironment || showResetAll);
 
@@ -246,6 +315,7 @@
 			groupedKeybinds.length +
 			Number(hasGeneralMatches) +
 			associationEntries.length +
+			filteredPlugins.length +
 			Number(hasStorageMatches) +
 			Number(hasAboutMatches)
 	);
@@ -465,6 +535,10 @@
 
 	$effect(() => {
 		if ((activeSection === "associations" || isSearching) && !defaultsLoaded) loadDefaults();
+	});
+
+	$effect(() => {
+		if ((activeSection === "plugins" || isSearching) && !packagesLoaded) loadPackages();
 	});
 
 	onMount(() => {
@@ -937,6 +1011,15 @@
 									<Switch bind:checked={() => appConfig.values.files.showThumbnails, (v) => setFiles({ showThumbnails: v }, { debounce: 0 })} />
 								</div>
 							{/if}
+							{#if showApkIconsOpt}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">APK app icons</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Extract launcher icons from .apk files across local and device folders</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.showApkIcons ?? true, (v) => setFiles({ showApkIcons: v }, { debounce: 0 })} />
+								</div>
+							{/if}
 							{#if showHoverPreviews}
 								<div class={rowCls}>
 									<div>
@@ -1152,6 +1235,16 @@
 								</div>
 							{/if}
 
+							{#if showAutoHideOps}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Auto-hide operations modal</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Automatically close the operations popup or window when all transfers finish.</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.general.autoHideOpsModal ?? true, (v) => setGeneral({ autoHideOpsModal: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
 							{#if showPreferAdb}
 								<div class={rowCls}>
 									<div>
@@ -1299,6 +1392,126 @@
 												{@html icons.get("trash", "size-3.5")}
 											</Button>
 										</div>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				{#if activeSection === "plugins" || (isSearching && filteredPlugins.length > 0)}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">Plugins</span>{/if}
+						{#if !isSearching}
+							<div class="rounded-2xl bg-white/3 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+								<div class="min-w-0">
+									<div class="flex items-center gap-2">
+										<span class="text-xs text-zinc-400">System tools</span>
+										{#if packagesLoaded}
+											<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-300 tabular-nums">
+												{installedPluginCount}/{packagesData.plugins.length} ready
+											</span>
+										{/if}
+									</div>
+									<div class="text-sm text-zinc-200 mt-0.5">
+										{#if packagesLoaded && packagesData.detectedManager}
+											Detected package manager: <span class="text-white font-medium">{packagesData.detectedManager}</span>
+										{:else if packagesLoaded}
+											No supported package manager detected
+										{:else}
+											Checking system tools…
+										{/if}
+									</div>
+								</div>
+								<div class="flex items-center gap-2 shrink-0">
+									{#if managerOptions.length > 0}
+										<div class="w-52">
+											<Dropdown
+												options={managerOptions}
+												selected={activePkgManager}
+												searchable={true}
+												searchPlaceholder="Filter package manager..."
+												onSelect={(val) => (selectedPkgManager = val)} />
+										</div>
+									{/if}
+									<Button variant="default" size="sm" onclick={loadPackages} title="Rescan installed tools" class="inline-flex items-center gap-1.5">
+										{@html icons.get("rotate", "size-3.5")}
+										<span>Refresh</span>
+									</Button>
+								</div>
+							</div>
+						{/if}
+
+						{#if !packagesLoaded}
+							<div class="flex flex-col gap-1">
+								{#each Array(5) as _}
+									<div class="h-24 rounded-sm first:rounded-t-2xl last:rounded-b-2xl bg-white/3 animate-pulse"></div>
+								{/each}
+							</div>
+						{:else if filteredPlugins.length === 0 && !isSearching}
+							<p class="text-xs text-zinc-500 py-4">No plugins available.</p>
+						{:else if filteredPlugins.length > 0}
+							<div class="flex flex-col gap-1">
+								{#each filteredPlugins as plugin (plugin.id)}
+									{@const pkgName = plugin.packages?.[activePkgManager]}
+									{@const cmd = plugin.commands?.[activePkgManager]}
+									{@const note = pkgStatus[plugin.id]}
+									<div class={colRowCls}>
+										<div class="flex items-start justify-between gap-3">
+											<div class="min-w-0">
+												<div class="flex flex-wrap items-center gap-2">
+													<span class="text-sm font-medium text-zinc-100">{plugin.name}</span>
+													<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-400">{plugin.feature}</span>
+													{#if plugin.nativeBuiltin}
+														<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-xs">Built into OS</span>
+													{:else if plugin.installed}
+														<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-xs">Installed</span>
+													{:else}
+														<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-xs">Missing</span>
+													{/if}
+												</div>
+												<p class="text-xs text-zinc-400 mt-1 leading-relaxed">{plugin.description}</p>
+												{#if plugin.foundPath}
+													<div class="text-xs text-zinc-500 mt-1 truncate" title={plugin.foundPath}>Detected at {plugin.foundPath}</div>
+												{/if}
+											</div>
+											{#if !plugin.installed && pkgName && isHostManagerSelected}
+												<Button
+													variant="pill-primary"
+													size="sm"
+													disabled={Boolean(installingPkg)}
+													onclick={() => installPlugin(plugin)}
+													class="shrink-0 bg-white/10 hover:bg-white/15">
+													{@html icons.get("download", "size-3.5")}
+													<span>{installingPkg === plugin.id ? "Installing…" : "Install"}</span>
+												</Button>
+											{:else if plugin.installed}
+												<span class="text-xs text-emerald-400 flex items-center gap-1 shrink-0 pt-0.5">
+													{@html icons.get("check", "size-3.5")}
+													<span>Ready</span>
+												</span>
+											{/if}
+										</div>
+
+										{#if cmd}
+											<div class="rounded-xl bg-black/25 px-3 py-2 flex items-center justify-between gap-3">
+												<div class="text-xs text-zinc-200 select-all break-all min-w-0">{cmd}</div>
+												<Button
+													variant="default"
+													size="xs"
+													onclick={() => copyText(`plugin:${plugin.id}`, cmd)}
+													class="shrink-0 inline-flex items-center gap-1">
+													{@html icons.get(copiedKey === `plugin:${plugin.id}` ? "check" : "copy", "size-3")}
+													<span>{copiedKey === `plugin:${plugin.id}` ? "Copied" : "Copy"}</span>
+												</Button>
+											</div>
+										{:else if !plugin.nativeBuiltin}
+											<div class="text-xs text-zinc-500">No package mapped for {activePkgManager}.</div>
+										{/if}
+
+										{#if note}
+											<div class="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-300 select-all break-words">{note}</div>
+										{/if}
 									</div>
 								{/each}
 							</div>
