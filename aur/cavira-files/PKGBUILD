@@ -1,0 +1,111 @@
+# Maintainer: CaviraOSS <https://github.com/CaviraOSS>
+
+pkgname=cavira-files
+pkgver=0.2.0.r0.g0000000
+pkgrel=1
+pkgdesc='Desktop file explorer with archive browsing, ADB/MTP support, and drive management'
+arch=('x86_64' 'aarch64')
+url='https://github.com/CaviraOSS/Files'
+license=('MIT')
+depends=(
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libsoup3'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'git'
+  'nodejs'
+  'npm'
+  'rust'
+)
+optdepends=(
+  'aapt: faster APK icon extraction via aapt/aapt2'
+  'android-tools: Android Debug Bridge (ADB) device browsing'
+  'ffmpeg: video thumbnails, hover previews, and audio cover art'
+  'git: repository branch and commit info in the folder footer'
+  'gvfs-mtp: MTP device file transfers'
+  'ntfs-3g: NTFS read/write mounting, dirty-flag repair, and hibernation removal'
+  'polkit: privilege escalation for disk and package actions'
+  'smartmontools: drive S.M.A.R.T. health inspection'
+  'udisks2: unprivileged partition mounting and unmounting'
+  'unrar: browse and extract RAR archives'
+  'wl-clipboard: Wayland clipboard integration'
+  '7zip: browse, compress, and extract 7z/zip/tar/iso archives'
+)
+conflicts=('cavira-files-bin')
+options=('!lto')
+source=(
+  "${pkgname}::git+${url}.git"
+  'cavira-files.desktop'
+)
+sha256sums=(
+  'SKIP'
+  '603a29abb359b743dbf6c8f6a1b88aae89e1c8666eb0fee610204080733d3f42'
+)
+
+pkgver() {
+  cd "${srcdir}/${pkgname}"
+  ( set -o pipefail
+    git describe --long --tags --abbrev=7 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' ||
+    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  )
+}
+
+prepare() {
+  cd "${srcdir}/${pkgname}"
+  export RUSTUP_TOOLCHAIN=stable
+  if [[ -f package-lock.json ]]; then
+    npm ci --no-audit --no-fund
+  else
+    npm install --no-audit --no-fund
+  fi
+  if [[ -f tauri/Cargo.lock ]]; then
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')" --manifest-path tauri/Cargo.toml
+  else
+    cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')" --manifest-path tauri/Cargo.toml
+  fi
+}
+
+build() {
+  cd "${srcdir}/${pkgname}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="${srcdir}/${pkgname}/tauri/target"
+  export PUBLIC_APP_HOST=''
+  npm run views:build
+  cargo build --release --frozen --manifest-path tauri/Cargo.toml
+}
+
+package() {
+  cd "${srcdir}/${pkgname}"
+  install -Dm755 "tauri/target/release/files" "${pkgdir}/usr/bin/files"
+
+  if [[ -d app/config ]]; then
+    install -dm755 "${pkgdir}/usr/lib/files/backend/app/config"
+    cp -a app/config/. "${pkgdir}/usr/lib/files/backend/app/config/"
+  fi
+  if [[ -d app/themes ]]; then
+    install -dm755 "${pkgdir}/usr/lib/files/backend/app/themes"
+    cp -a app/themes/. "${pkgdir}/usr/lib/files/backend/app/themes/"
+  fi
+
+  install -Dm644 "${srcdir}/cavira-files.desktop" "${pkgdir}/usr/share/applications/app.cavira.files.desktop"
+
+  if [[ -f tauri/icons/32x32.png ]]; then
+    install -Dm644 tauri/icons/32x32.png "${pkgdir}/usr/share/icons/hicolor/32x32/apps/cavira-files.png"
+  fi
+  if [[ -f tauri/icons/128x128.png ]]; then
+    install -Dm644 tauri/icons/128x128.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/cavira-files.png"
+  fi
+  if [[ -f tauri/icons/128x128@2x.png ]]; then
+    install -Dm644 tauri/icons/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/cavira-files.png"
+  fi
+
+  if [[ -f LICENSE ]]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}

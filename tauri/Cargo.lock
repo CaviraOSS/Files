@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "files"
-version = "0.18.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "base64 0.22.1",

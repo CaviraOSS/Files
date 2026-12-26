@@ -1,6 +1,6 @@
 [package]
 name = "files"
-version = "0.18.0"
+version = "0.2.0"
 description = "Files desktop application"
 authors = ["CaviraOSS"]
 edition = "2024"

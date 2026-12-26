@@ -1,0 +1,89 @@
+# Maintainer: CaviraOSS <https://github.com/CaviraOSS>
+
+pkgname=cavira-files-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Desktop file explorer with archive browsing, ADB/MTP support, and drive management'
+arch=('x86_64')
+url='https://github.com/CaviraOSS/Files'
+license=('MIT')
+depends=(
+  'gcc-libs'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libsoup3'
+  'webkit2gtk-4.1'
+)
+optdepends=(
+  'aapt: faster APK icon extraction via aapt/aapt2'
+  'android-tools: Android Debug Bridge (ADB) device browsing'
+  'ffmpeg: video thumbnails, hover previews, and audio cover art'
+  'git: repository branch and commit info in the folder footer'
+  'gvfs-mtp: MTP device file transfers'
+  'ntfs-3g: NTFS read/write mounting, dirty-flag repair, and hibernation removal'
+  'polkit: privilege escalation for disk and package actions'
+  'smartmontools: drive S.M.A.R.T. health inspection'
+  'udisks2: unprivileged partition mounting and unmounting'
+  'unrar: browse and extract RAR archives'
+  'wl-clipboard: Wayland clipboard integration'
+  '7zip: browse, compress, and extract 7z/zip/tar/iso archives'
+)
+provides=('cavira-files')
+conflicts=('cavira-files')
+options=('!strip' '!debug')
+
+_appimage="Cavira Files_${pkgver}_amd64.AppImage"
+source_x86_64=("${pkgname}-${pkgver}-x86_64.AppImage::${url}/releases/download/v${pkgver}/${_appimage// /%20}")
+# Run `updpkgsums` after publishing the GitHub release before pushing to AUR.
+sha256sums_x86_64=('SKIP')
+
+prepare() {
+  chmod +x "${srcdir}/${pkgname}-${pkgver}-x86_64.AppImage"
+  rm -rf "${srcdir}/squashfs-root"
+  "${srcdir}/${pkgname}-${pkgver}-x86_64.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+  local _root="${srcdir}/squashfs-root"
+
+  if [[ -x "${_root}/usr/bin/files" ]]; then
+    install -Dm755 "${_root}/usr/bin/files" "${pkgdir}/usr/bin/files"
+  elif [[ -x "${_root}/usr/bin/Cavira Files" ]]; then
+    install -Dm755 "${_root}/usr/bin/Cavira Files" "${pkgdir}/usr/bin/files"
+  else
+    echo "Could not locate binary in AppImage under ${_root}/usr/bin" >&2
+    return 1
+  fi
+
+  if [[ -d "${_root}/usr/lib/Cavira Files" ]]; then
+    install -dm755 "${pkgdir}/usr/lib/Cavira Files"
+    cp -a "${_root}/usr/lib/Cavira Files/." "${pkgdir}/usr/lib/Cavira Files/"
+  elif [[ -d "${_root}/usr/lib/files" ]]; then
+    install -dm755 "${pkgdir}/usr/lib/files"
+    cp -a "${_root}/usr/lib/files/." "${pkgdir}/usr/lib/files/"
+  fi
+
+  local _desktop
+  _desktop="$(find "${_root}/usr/share/applications" -maxdepth 1 -name '*.desktop' -print -quit 2>/dev/null || true)"
+  if [[ -n "${_desktop}" ]]; then
+    sed -e 's/^Exec=.*/Exec=files %U/' -e 's/^Icon=.*/Icon=cavira-files/' "${_desktop}" \
+      > "${srcdir}/app.cavira.files.desktop"
+    install -Dm644 "${srcdir}/app.cavira.files.desktop" \
+      "${pkgdir}/usr/share/applications/app.cavira.files.desktop"
+  fi
+
+  local _icon
+  for _size in 32x32 64x64 128x128 256x256 512x512; do
+    _icon="$(find "${_root}/usr/share/icons/hicolor/${_size}/apps" -maxdepth 1 -name '*.png' -print -quit 2>/dev/null || true)"
+    if [[ -n "${_icon}" ]]; then
+      install -Dm644 "${_icon}" "${pkgdir}/usr/share/icons/hicolor/${_size}/apps/cavira-files.png"
+    fi
+  done
+
+  if [[ -f "${_root}/usr/share/licenses/${pkgname}/LICENSE" ]]; then
+    install -Dm644 "${_root}/usr/share/licenses/${pkgname}/LICENSE" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}
