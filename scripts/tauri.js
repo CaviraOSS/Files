@@ -90,13 +90,18 @@ for (let i = 0; i < args.length; i += 1) {
 const env = { ...process.env, PUBLIC_APP_HOST: "" };
 if (target) env.TAURI_ENV_TARGET_TRIPLE = target;
 
+const isWin = process.platform === "win32";
+const npmBin = isWin ? "npm.cmd" : "npm";
+const npxBin = isWin ? "npx.cmd" : "npx";
+const spawnOpts = isWin ? { shell: true } : {};
+
 let views;
 if (mode === "dev") {
 	const port = devPort();
 	if (port) await freePort(port);
-	views = spawn("npm", ["run", "views:dev"], { cwd: root, env, stdio: "inherit" });
+	views = spawn(npmBin, ["run", "views:dev"], { cwd: root, env, stdio: "inherit", ...spawnOpts });
 } else {
-	const build = spawnSync("npm", ["run", "views:build"], { cwd: root, env, stdio: "inherit" });
+	const build = spawnSync(npmBin, ["run", "views:build"], { cwd: root, env, stdio: "inherit", ...spawnOpts });
 	if (build.error) throw build.error;
 	if (build.status) process.exit(build.status);
 }
@@ -105,7 +110,7 @@ const cmd = ["tauri", mode, ...rest];
 if (features.length) cmd.push("--features", features.join(","));
 if (target) cmd.push("--target", target);
 
-const result = spawnSync("npx", cmd, { cwd: path.join(root, "tauri"), env, stdio: "inherit" });
+const result = spawnSync(npxBin, cmd, { cwd: path.join(root, "tauri"), env, stdio: "inherit", ...spawnOpts });
 views?.kill();
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

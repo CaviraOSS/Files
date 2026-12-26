@@ -1,21 +1,40 @@
 # Files
 
+> **Alpha / experimental:** There are no stable releases yet — use at your own risk.
+
+Files ships in two variants: a browser-based **web app** and a **desktop app** (Tauri v2). Both share the `build` output directory.
+
+## Platform support
+
+* **Linux:** Supported.
+* **Windows:** Experimental — use at your own risk.
+
 ## Web app
 
-Run: `npm start`
+```bash
+npm start
+```
 
 ## Desktop app
 
-Install the platform prerequisites for Tauri v2, Rust, and Node.js, then run `npm run tauri:dev` for desktop development or `npm run tauri:build` to create a native release build. Tauri sources and configuration are in `tauri/`, and the desktop and web app share the `build` output directory.
+1. Install the platform prerequisites for **Tauri v2**, **Rust**, and **Node.js**.
+2. Run a command from the project root (Tauri config and sources live in `tauri/`):
+   * Dev mode: `npm run tauri:dev`
+   * Release build: `npm run tauri:build`
 
-## Make your own theme
+## Custom themes
 
-Edit the files in `./views` use `npm run dev` to develop fast via web, use `npm run views:build` to build the frontend files to `./build` directory, then move the build directory to `./app/themes/<yourThemeName>`.
+1. Edit files in `./views` and run `npm run dev` for fast iteration.
+2. Build the frontend to `./build`:
+   ```bash
+   npm run views:build
+   ```
+3. Move `./build` to `./app/themes/<yourThemeName>`.
 
-## Idk
+## Notes
 
-PWA won't function correctly on dev mode.
+* PWA features do not work properly in dev mode.
 
 ## Acknowledgements
 
-https://github.com/material-extensions/vscode-material-icon-theme
+* Icon inspiration/assets: [vscode-material-icon-theme](https://github.com/material-extensions/vscode-material-icon-theme)
