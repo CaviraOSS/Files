@@ -268,7 +268,7 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
         return serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string());
     }
 
-    let specs: [(&str, &str, &str, &str); 10] = [
+    let specs: [(&str, &str, &str, &str); 13] = [
         ("node_modules", "node_modules", "Developer", "Project dependency folders that can be reinstalled anytime"),
         ("js_caches", "JS Package Caches", "Developer", "npm, pnpm, yarn, and bun package caches"),
         ("build_outputs", "Build Outputs", "Developer", "Compiled dist, build, and framework output folders"),
@@ -276,12 +276,20 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
         ("git_meta", "Git Metadata (.git)", "Developer", "Git repository history folders"),
         ("python_venvs", "Python Virtual Envs", "Developer", "Virtual environments and __pycache__ folders"),
         ("rust_targets", "Rust Build Targets", "Developer", "Cargo debug and release build directories"),
+        ("large_files", "Large Files", "Files", "Single files larger than 250 MB"),
+        ("old_files", "Older Files (1+ year)", "Files", "Files over 1 MB not modified in over a year"),
         ("gguf", "GGUF Models", "Files", "Local LLM model weight files (.gguf)"),
-        ("archives", "Archives & ISOs", "Files", "Compressed archives, disk images, and installers"),
+        ("disk_images", "Disk Images", "Files", "ISO, VM disk images, and raw image files"),
+        ("archives", "Archives & Installers", "Files", "Compressed archives and application packages"),
         ("large_videos", "Large Videos", "Files", "Video files over 100 MB"),
     ];
     let mut dir_buckets: HashMap<&str, HashMap<String, (u64, u64, u64)>> = HashMap::new();
     let mut file_buckets: HashMap<&str, Vec<Value>> = HashMap::new();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let one_year_ms: u64 = 365 * 24 * 60 * 60 * 1000;
 
     use std::io::{BufRead, BufReader};
     let f = fs::File::open(&entries_ndjson).map_err(|e| e.to_string())?;
@@ -327,6 +335,23 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
             None
         };
 
+        let mut push_file = |cat: &'static str, fname: &str, full: &str, size: u64, mtime: u64| {
+            let bucket = file_buckets.entry(cat).or_default();
+            bucket.push(json!({
+                "name": fname,
+                "path": full,
+                "parent": norm,
+                "size": size,
+                "files": 1,
+                "mtimeMs": mtime,
+                "isDirectory": false,
+            }));
+            if bucket.len() > 2000 {
+                bucket.sort_by(|a, b| b.get("size").and_then(|v| v.as_u64()).unwrap_or(0).cmp(&a.get("size").and_then(|v| v.as_u64()).unwrap_or(0)));
+                bucket.truncate(500);
+            }
+        };
+
         for (fname, fmeta) in files {
             let size = fmeta.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
             let mtime = fmeta.get("mtimeMs").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -339,18 +364,20 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
             let low = fname.to_ascii_lowercase();
             let ext = low.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
             let full = if norm.ends_with('/') { format!("{norm}{fname}") } else { format!("{norm}/{fname}") };
+            if size >= 250 * 1024 * 1024 {
+                push_file("large_files", fname, &full, size, mtime);
+            }
+            if size >= 1024 * 1024 && mtime > 0 && now_ms.saturating_sub(mtime) >= one_year_ms {
+                push_file("old_files", fname, &full, size, mtime);
+            }
             if ext == "gguf" {
-                file_buckets.entry("gguf").or_default().push(json!({
-                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
-                }));
-            } else if size >= 25 * 1024 * 1024 && matches!(ext, "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "xz" | "zst" | "iso" | "apk" | "deb" | "rpm") {
-                file_buckets.entry("archives").or_default().push(json!({
-                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
-                }));
+                push_file("gguf", fname, &full, size, mtime);
+            } else if size >= 25 * 1024 * 1024 && matches!(ext, "iso" | "img" | "qcow2" | "vmdk" | "vdi" | "ova") {
+                push_file("disk_images", fname, &full, size, mtime);
+            } else if size >= 25 * 1024 * 1024 && matches!(ext, "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "xz" | "zst" | "apk" | "deb" | "rpm") {
+                push_file("archives", fname, &full, size, mtime);
             } else if size >= 100 * 1024 * 1024 && matches!(ext, "mp4" | "mkv" | "avi" | "mov" | "webm") {
-                file_buckets.entry("large_videos").or_default().push(json!({
-                    "name": fname, "path": full, "size": size, "files": 1, "mtimeMs": mtime, "isDirectory": false,
-                }));
+                push_file("large_videos", fname, &full, size, mtime);
             }
         }
     }
@@ -361,8 +388,10 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
         let mut items: Vec<Value> = if let Some(map) = dir_buckets.remove(id) {
             map.into_iter()
                 .map(|(p, (sz, cnt, mt))| {
-                    let name = Path::new(&p).file_name().and_then(|n| n.to_str()).unwrap_or(&p).to_string();
-                    json!({ "name": name, "path": p, "size": sz, "files": cnt, "mtimeMs": mt, "isDirectory": true })
+                    let path_obj = Path::new(&p);
+                    let name = path_obj.file_name().and_then(|n| n.to_str()).unwrap_or(&p).to_string();
+                    let parent = path_obj.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                    json!({ "name": name, "path": p, "parent": parent, "size": sz, "files": cnt, "mtimeMs": mt, "isDirectory": true })
                 })
                 .collect()
         } else {
@@ -384,7 +413,7 @@ fn build_manage_cache(st: &AppState) -> Result<Value, String> {
         }));
         items_by_cat.insert(id.to_string(), Value::Array(items));
     }
-    let out = json!({ "categories": categories, "itemsByCategory": Value::Object(items_by_cat) });
+    let out = json!({ "version": 2, "categories": categories, "itemsByCategory": Value::Object(items_by_cat) });
     let _ = fs::write(&cache, serde_json::to_string(&out).unwrap_or_default());
     Ok(out)
 }
@@ -401,12 +430,8 @@ fn load_or_build_manage(st: &AppState) -> Result<Value, String> {
     if fresh {
         if let Ok(raw) = fs::read_to_string(&cache) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                let has_gguf = val
-                    .get("categories")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().any(|c| c.get("id").and_then(|i| i.as_str()) == Some("gguf")))
-                    .unwrap_or(false);
-                if has_gguf || !entries_ndjson.is_file() {
+                let is_v2 = val.get("version").and_then(|v| v.as_u64()) == Some(2);
+                if is_v2 || !entries_ndjson.is_file() {
                     return Ok(val);
                 }
             }
