@@ -1684,12 +1684,12 @@
 						{#if updater.latest.channel === "releases"}
 							Download {updater.latest.asset?.name || updater.latest.version} from GitHub Releases? The installer will be saved to your Downloads folder and opened when ready.
 						{:else}
-							GitHub Actions artifacts require signing in on GitHub to download. Open the workflow run page for commit {updater.latest.shortSha} to download {updater.latest.artifact?.name || "the build artifact"}?
+							Download the latest nightly build for commit {updater.latest.shortSha}? The file will be saved to your Downloads folder and opened when ready.
 						{/if}
 						{#snippet footer()}
 							<Button variant="pill" size="none" onclick={() => (confirmUpdateModal = false)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
 							<Button variant="pill-primary" size="none" onclick={runConfirmedUpdate} class="px-5 py-2 border border-white/15 text-xs">
-								{updater.latest.channel === "releases" ? "Download update" : "Open Actions run"}
+								Download update
 							</Button>
 						{/snippet}
 					</Modal>

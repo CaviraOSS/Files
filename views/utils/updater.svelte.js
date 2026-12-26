@@ -325,22 +325,22 @@ class UpdaterStore {
 		this.installing = true;
 		this.error = "";
 		try {
-			if (this.latest.channel === "commits") {
-				const targetUrl = this.latest.run?.url || this.latest.url;
-				if (isTauri) {
-					await tauriInvoke("open_item", { path: targetUrl, app: null }).catch(() => {
-						window.open(targetUrl, "_blank", "noopener");
-					});
-				} else {
-					window.open(targetUrl, "_blank", "noopener");
-				}
-				return { openedBrowser: true, url: targetUrl };
-			}
-			const chosen = asset || this.latest.asset;
+			const platform = detectPlatform();
+			const chosen =
+				asset ||
+				this.latest.asset ||
+				(this.latest.channel === "commits"
+					? {
+							name: platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.appimage",
+							url: `${WEB}/releases/download/nightly/${platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.appimage"}`,
+							size: 0,
+						}
+					: null);
 			if (!chosen?.url) {
 				window.open(this.latest.url, "_blank", "noopener");
 				return { openedBrowser: true, url: this.latest.url };
 			}
+			this.log(`Downloading ${chosen.name}...`);
 			if (!isTauri) {
 				window.open(chosen.url, "_blank", "noopener");
 				return { openedBrowser: true, url: chosen.url };
@@ -349,9 +349,15 @@ class UpdaterStore {
 				url: chosen.url,
 				fileName: chosen.name,
 			});
+			this.log(`Downloaded to ${res?.path || chosen.name}`);
+			if (this.latest.channel === "commits" && this.latest.sha) {
+				this.markCommitInstalled(this.latest.sha);
+			}
 			return res;
 		} catch (err) {
-			this.error = err?.message || "Failed to download update";
+			const msg = err?.message || "Failed to download update";
+			this.error = msg;
+			this.log(msg, "error");
 			throw err;
 		} finally {
 			this.installing = false;
