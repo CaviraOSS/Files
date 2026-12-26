@@ -54,8 +54,10 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
             return Err("Home metadata cache not found".to_string());
         }
         let refined = meta_dir.join("home_refined.json");
-        if let (Ok(hm), Ok(rm)) = (fs::metadata(&home_json), fs::metadata(&refined)) {
-            if hm.modified().ok() <= rm.modified().ok() {
+        let entries_ndjson = meta_dir.join("home_entries.ndjson");
+        let ref_src = if entries_ndjson.is_file() { &entries_ndjson } else { &home_json };
+        if let (Ok(sm), Ok(rm)) = (fs::metadata(ref_src), fs::metadata(&refined)) {
+            if sm.modified().ok() <= rm.modified().ok() {
                 if let Ok(raw) = fs::read_to_string(&refined) {
                     if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                         return Ok(val);
@@ -63,7 +65,13 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
                 }
             }
         }
-        let entries_ndjson = meta_dir.join("home_entries.ndjson");
+        if !entries_ndjson.is_file() {
+            if let Ok(raw) = fs::read_to_string(&refined) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    return Ok(val);
+                }
+            }
+        }
         let mut seen_ino = HashSet::<u64>::new();
         let mut media: HashMap<&str, (u64, u64, HashSet<String>)> = HashMap::new();
         let mut dev_totals: HashMap<&str, (u64, u64, u64)> = HashMap::new();
@@ -185,6 +193,34 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn disk_stats() -> Value {
+    let root_mount = if cfg!(target_os = "windows") {
+        let h = home_dir();
+        let s = h.to_string_lossy();
+        if s.len() >= 2 && s.as_bytes()[1] == b':' {
+            format!("{}:\\", &s[..1])
+        } else {
+            "C:\\".to_string()
+        }
+    } else {
+        "/".to_string()
+    };
+    let (disk_total, disk_free, disk_avail) = disk_space(&root_mount);
+    let disk_used = disk_total.saturating_sub(disk_free);
+    let gb = |b: u64| b as f64 / 1024_f64.powi(3);
+    json!({
+        "mount": root_mount,
+        "totalBytes": disk_total,
+        "freeBytes": disk_free,
+        "availableBytes": disk_avail,
+        "usedBytes": disk_used,
+        "totalGB": gb(disk_total),
+        "freeGB": gb(disk_free),
+        "usedGB": gb(disk_used),
+    })
 }
 
 fn disk_space(mount: &str) -> (u64, u64, u64) {

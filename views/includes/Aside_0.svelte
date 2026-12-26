@@ -16,7 +16,47 @@
 	let busyDrive = $state(null);
 	let driveError = $state(null);
 	let busyPrompt = $state(null);
+	let hoverDrive = $state(null);
+	let hoverDrivePos = $state({ x: 0, y: 0 });
+	let hoverDriveTimer = null;
+
+	function fmtDriveBytes(b) {
+		const n = Number(b || 0);
+		if (!n) return "—";
+		const units = ["B", "KB", "MB", "GB", "TB"];
+		let i = 0;
+		let v = n;
+		while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+		return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
+	}
+
+	function scheduleDriveTip(e, drive) {
+		clearTimeout(hoverDriveTimer);
+		const el = e.currentTarget;
+		hoverDriveTimer = setTimeout(() => {
+			if (!el?.isConnected) return;
+			const rect = el.getBoundingClientRect();
+			const pad = 10;
+			const top = Math.max(pad, Math.min(rect.top, window.innerHeight - 160));
+			hoverDrivePos = { x: rect.right + 10, y: top };
+			hoverDrive = drive;
+		}, 300);
+	}
+
+	function hideDriveTip() {
+		clearTimeout(hoverDriveTimer);
+		hoverDriveTimer = null;
+		hoverDrive = null;
+	}
 	let dropHover = $state("");
+	let springTimer = null;
+	let springKey = "";
+
+	function clearSpring() {
+		clearTimeout(springTimer);
+		springTimer = null;
+		springKey = "";
+	}
 
 	function onTargetDragOver(e, key, destPath) {
 		if (!destPath || !canAcceptDrop(e)) return;
@@ -24,13 +64,27 @@
 		e.stopPropagation();
 		if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? "move" : "copy";
 		dropHover = key;
+		if (springKey !== key) {
+			clearSpring();
+			springKey = key;
+			springTimer = setTimeout(() => {
+				if (dropHover === key) {
+					clearSpring();
+					tabManager.openSidebarItem({}, { path: destPath }, data.user?.home || "/");
+				}
+			}, 500);
+		}
 	}
 
 	function onTargetDragLeave(e, key) {
-		if (dropHover === key && !e.currentTarget?.contains?.(e.relatedTarget)) dropHover = "";
+		if (dropHover === key && !e.currentTarget?.contains?.(e.relatedTarget)) {
+			dropHover = "";
+			if (springKey === key) clearSpring();
+		}
 	}
 
 	async function onTargetDrop(e, key, destPath) {
+		clearSpring();
 		dropHover = "";
 		if (!destPath || !canAcceptDrop(e)) return;
 		e.preventDefault();
@@ -465,6 +519,9 @@
 					<div
 						role="presentation"
 						oncontextmenu={(e) => openDeviceMenu(e, "drive", drive)}
+						onmouseenter={(e) => scheduleDriveTip(e, drive)}
+						onmouseleave={hideDriveTip}
+						onpointerdown={hideDriveTip}
 						ondragover={(e) => mounted && onTargetDragOver(e, `drive:${drive.deviceNode}`, drive.path)}
 						ondragleave={(e) => onTargetDragLeave(e, `drive:${drive.deviceNode}`)}
 						ondrop={(e) => mounted && onTargetDrop(e, `drive:${drive.deviceNode}`, drive.path)}
@@ -610,6 +667,52 @@
 		if (drive) driveAction({}, drive, true, true);
 	}}
 	onClose={() => (busyPrompt = null)} />
+
+{#if hoverDrive}
+	{@const usedBytes = hoverDrive.fsUsedBytes ?? hoverDrive.usedBytes ?? null}
+	{@const availBytes = hoverDrive.fsAvailBytes ?? hoverDrive.availableBytes ?? null}
+	{@const totalBytes = hoverDrive.sizeBytes ?? null}
+	{@const rawPct = hoverDrive.fsUsePercent ?? hoverDrive.usePercent ?? (totalBytes > 0 && usedBytes != null ? (usedBytes / totalBytes) * 100 : null)}
+	{@const usedPct = rawPct != null ? Number(String(rawPct).replace("%", "")) : null}
+	<div
+		role="tooltip"
+		style:left={`${hoverDrivePos.x}px`}
+		style:top={`${hoverDrivePos.y}px`}
+		class="fixed z-140 w-64 px-3.5 py-3 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-white/10 shadow-2xl pointer-events-none select-none text-xs flex flex-col gap-2">
+		<div class="flex items-center justify-between gap-2 min-w-0">
+			<span class="text-sm font-medium text-white truncate">{hoverDrive.display}</span>
+			{#if hoverDrive.fsType}
+				<span class="px-1.5 py-0.5 rounded bg-white/5 text-zinc-400 uppercase shrink-0">{hoverDrive.fsType}</span>
+			{/if}
+		</div>
+		<div class="text-zinc-400 truncate">{hoverDrive.path || "Not mounted"}</div>
+		{#if hoverDrive.isMounted && (usedBytes != null || (usedPct != null && Number.isFinite(usedPct)))}
+			<div class="flex flex-col gap-1.5">
+				{#if usedPct != null && Number.isFinite(usedPct)}
+					<div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+						<div class="h-full rounded-full bg-white/70" style:width={`${Math.max(0, Math.min(100, usedPct))}%`}></div>
+					</div>
+				{/if}
+				<div class="flex items-center justify-between gap-2 text-zinc-300 tabular-nums">
+					<span>{usedPct != null && Number.isFinite(usedPct) ? `${usedPct.toFixed(1).replace(/\.0$/, "")}% used` : "Used"}</span>
+					<span>{hoverDrive.fsUsed || fmtDriveBytes(usedBytes)} / {hoverDrive.size || fmtDriveBytes(totalBytes)}</span>
+				</div>
+				<div class="flex items-center justify-between gap-2 text-zinc-400 tabular-nums">
+					<span>Available</span>
+					<span class="text-zinc-200">{hoverDrive.fsAvail || fmtDriveBytes(availBytes)}</span>
+				</div>
+			</div>
+		{:else}
+			<div class="flex items-center justify-between gap-2 text-zinc-400 tabular-nums">
+				<span>Total size</span>
+				<span class="text-zinc-200">{hoverDrive.size || fmtDriveBytes(totalBytes)}</span>
+			</div>
+		{/if}
+		{#if hoverDrive.deviceNode}
+			<div class="text-zinc-500 truncate">{hoverDrive.deviceNode}</div>
+		{/if}
+	</div>
+{/if}
 
 {#if deviceMenu}
 	{@const isAndroid = deviceMenu.kind === "android"}

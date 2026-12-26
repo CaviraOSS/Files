@@ -45,6 +45,15 @@
 	let draggingPaths = $state([]);
 	let dropTargetKey = $state(null);
 	let dragAction = $state(null);
+	let springTimer = null;
+	let springKey = null;
+	let externalDragFired = false;
+
+	function clearSpring() {
+		clearTimeout(springTimer);
+		springTimer = null;
+		springKey = null;
+	}
 	let autoScrollTimer = null;
 	let autoScrollTimestamp = 0;
 	let autoScrollDirection = 0;
@@ -334,16 +343,21 @@
 	function startItemDrag(e, item, itemKey) {
 		draggingPaths = getDraggedPaths(item, itemKey);
 		dragAction = null;
+		clearSpring();
 		stopAutoScroll();
+		const localPaths = draggingPaths.filter(p => !isRemotePath(p) && !p.includes("!/"));
+		if (isTauri && localPaths.length) {
+			e.preventDefault();
+			tauriInvoke("start_external_drag", { paths: localPaths }).catch(() => {});
+			return;
+		}
 		window.addEventListener("keyup", handleDragModifierKeyUp);
 		window.addEventListener("dragover", handleWindowDragOver, true);
 		e.dataTransfer.effectAllowed = "copyMove";
 		e.dataTransfer.setData(INTERNAL_DRAG_TYPE, JSON.stringify(draggingPaths));
-		const localPaths = draggingPaths.filter(p => !isRemotePath(p) && !p.includes("!/"));
 		if (localPaths.length) {
 			const uris = localPaths.map(toFileUri).join("\r\n");
 			e.dataTransfer.setData("text/uri-list", uris);
-			e.dataTransfer.setData("text/plain", localPaths.join("\n"));
 		} else {
 			e.dataTransfer.setData("text/plain", draggingPaths.join("\n") || item.name);
 		}
@@ -363,6 +377,7 @@
 	function endItemDrag() {
 		draggingPaths = [];
 		dragAction = null;
+		clearSpring();
 		stopAutoScroll();
 		if (typeof window === "undefined") return;
 		window.removeEventListener("keyup", handleDragModifierKeyUp);
@@ -374,7 +389,8 @@
 	}
 
 	function isInternalDrag(e) {
-		return Array.from(e.dataTransfer?.types ?? []).includes(INTERNAL_DRAG_TYPE);
+		const types = Array.from(e.dataTransfer?.types ?? []);
+		return types.includes(INTERNAL_DRAG_TYPE) || types.includes("text/uri-list");
 	}
 
 	function isSameOrChildPath(parent, candidate) {
@@ -397,11 +413,26 @@
 		dragAction = allowed ? getDropAction(e) : null;
 		e.dataTransfer.dropEffect = allowed ? (dragAction === urlLink ? urlLink : dragAction === "move" ? "move" : "copy") : "none";
 		dropTargetKey = allowed ? itemKey : null;
+		if (allowed && springKey !== itemKey) {
+			clearSpring();
+			springKey = itemKey;
+			springTimer = setTimeout(() => {
+				if (dropTargetKey === itemKey && draggingPaths.length > 0 && item.isDirectory) {
+					clearSpring();
+					onItemDoubleClick({}, item);
+				}
+			}, 500);
+		} else if (!allowed && springKey === itemKey) {
+			clearSpring();
+		}
 	}
 
 	function handleDirectoryDragLeave(e, itemKey) {
 		e.stopPropagation();
-		if (!e.currentTarget.contains(e.relatedTarget) && dropTargetKey === itemKey) dropTargetKey = null;
+		if (!e.currentTarget.contains(e.relatedTarget) && dropTargetKey === itemKey) {
+			dropTargetKey = null;
+			if (springKey === itemKey) clearSpring();
+		}
 	}
 
 	function getDropAction(e) {
@@ -413,12 +444,13 @@
 
 	async function handleDirectoryDrop(e, item) {
 		if (!isInternalDrag(e)) return;
+		clearSpring();
 		e.preventDefault();
 		e.stopPropagation();
 		stopAutoScroll();
 		dropTargetKey = null;
-		let paths = [];
-		try { paths = JSON.parse(e.dataTransfer.getData(INTERNAL_DRAG_TYPE)); } catch { paths = draggingPaths; }
+		const parsed = extractDropPaths(e);
+		const paths = parsed.length ? parsed : draggingPaths;
 		const destPath = getItemFullPath(item, directory);
 		if (!paths.length || !canDropOn(item)) return;
 

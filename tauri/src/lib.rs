@@ -1,6 +1,7 @@
 mod adb;
 mod archive;
 mod config;
+mod drag;
 mod files;
 mod indexer;
 mod mtp;
@@ -295,12 +296,15 @@ pub fn run() {
             updater::updater_fetch,
             updater::install_update,
             indexer::indexer_status,
+            indexer::indexer_dir_size,
             indexer::indexer_start,
             indexer::indexer_control,
             indexer::indexer_tune,
+            drag::start_external_drag,
             ops::clipboard_copy,
             ops::upload_file,
             stats::stats_get,
+            stats::disk_stats,
             stats::manage_categories,
             stats::manage_items,
             stats::manage_delete,

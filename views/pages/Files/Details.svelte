@@ -136,6 +136,33 @@
 	$effect(() => {
 		const target = item;
 		const dir = directory;
+		if (!target || !target.isDirectory || !isTauri) return;
+		let active = true;
+		const full = getItemFullPath(target, dir);
+		tauriInvoke("indexer_dir_size", { path: full })
+			.then((res) => {
+				if (!active || !res?.indexed || calcStatus === "running" || calcStatus === "paused") return;
+				if (!dirStats) {
+					dirStats = {
+						totalBytes: res.bytes || 0,
+						totalFiles: res.files || 0,
+						totalDirs: res.dirs || 0,
+						unreadable: 0,
+						cached: true,
+						fromIndex: true,
+						computedAt: res.indexedAt ? new Date(res.indexedAt).toISOString() : null,
+					};
+				}
+			})
+			.catch(() => {});
+		return () => {
+			active = false;
+		};
+	});
+
+	$effect(() => {
+		const target = item;
+		const dir = directory;
 		if (!target || target.isDirectory || !isAudioFile(target) || !isTauri) {
 			audioMeta = null;
 			return;

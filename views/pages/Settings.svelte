@@ -1655,6 +1655,21 @@
 							<div class={colRowCls}>
 								<div class="flex items-center justify-between gap-3">
 									<div>
+										<div class="text-sm text-zinc-200">Background run interval</div>
+										<div class="text-xs text-zinc-500 mt-0.5">How often the background indexer checks for modified directories.</div>
+									</div>
+									<span class="text-xs text-zinc-300 tabular-nums">{appConfig.values.general.indexIntervalMins ?? 30} min</span>
+								</div>
+								<Slider
+									min={5}
+									max={180}
+									step={5}
+									defaultValue={30}
+									bind:value={() => appConfig.values.general.indexIntervalMins ?? 30, (v) => setGeneral({ indexIntervalMins: v }, { debounce: 100 })} />
+							</div>
+							<div class={colRowCls}>
+								<div class="flex items-center justify-between gap-3">
+									<div>
 										<div class="text-sm text-zinc-200">Worker threads</div>
 										<div class="text-xs text-zinc-500 mt-0.5">Higher values finish faster but use more CPU cores.</div>
 									</div>

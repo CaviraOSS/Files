@@ -148,6 +148,66 @@ pub fn indexer_status(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
+pub async fn indexer_dir_size(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let meta_dir = st.cache_subdir("meta");
+        let summaries_path = meta_dir.join("home_dirs.ndjson");
+        let Ok(meta) = fs::metadata(&summaries_path) else {
+            return Ok(json!({ "indexed": false }));
+        };
+        let indexed_at = meta_time_ms(meta.modified());
+        let target = path.replace('\\', "/");
+        let target = target.trim_end_matches('/');
+        let prefix = if target.is_empty() { "/".to_string() } else { format!("{target}/") };
+        let f = File::open(&summaries_path).map_err(|e| e.to_string())?;
+        let reader = BufReader::with_capacity(256 * 1024, f);
+        let mut bytes = 0_u64;
+        let mut files = 0_u64;
+        let mut dirs = 0_u64;
+        let mut matched = false;
+        for line in reader.lines().map_while(Result::ok) {
+            if line.is_empty() {
+                continue;
+            }
+            if !target.is_empty() && !line.contains(target) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Some(p) = v.get("p").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            let pn = p.replace('\\', "/");
+            let pn = pn.trim_end_matches('/');
+            let is_exact = pn == target || (target.is_empty() && pn.is_empty());
+            let is_child = pn.starts_with(&prefix);
+            if is_exact || is_child {
+                matched = true;
+                files += v.get("f").and_then(|x| x.as_u64()).unwrap_or(0);
+                bytes += v.get("b").and_then(|x| x.as_u64()).unwrap_or(0);
+                if is_child {
+                    dirs += 1;
+                }
+            }
+        }
+        if !matched {
+            return Ok(json!({ "indexed": false }));
+        }
+        Ok(json!({
+            "indexed": true,
+            "bytes": bytes,
+            "files": files,
+            "dirs": dirs,
+            "indexedAt": indexed_at,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn indexer_tune(threads: Option<usize>, delay_ms: Option<u64>) -> Value {
     let max_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).max(1);
     let rt = runtime().lock().unwrap();
@@ -325,6 +385,7 @@ pub async fn indexer_start(
                     std::thread::sleep(Duration::from_millis(15));
                     continue;
                 };
+                let mut hit_cache = false;
                 if !should_skip_dir(&dir) {
                     let key = dir.to_string_lossy().into_owned();
                     let cur_mtime = fs::metadata(&dir)
@@ -332,6 +393,7 @@ pub async fn indexer_start(
                         .map(|m| meta_time_ms(m.modified()))
                         .unwrap_or(0);
                     if let Some(cached) = (cur_mtime > 0).then(|| prev.get(&key)).flatten().filter(|s| s.mtime_ms == cur_mtime) {
+                        hit_cache = true;
                         f_c.fetch_add(cached.files_count, Ordering::Relaxed);
                         b_c.fetch_add(cached.bytes, Ordering::Relaxed);
                         d_c.fetch_add(1, Ordering::Relaxed);
@@ -438,9 +500,11 @@ pub async fn indexer_start(
                         }),
                     );
                 }
-                let wait_ms = dm.load(Ordering::Relaxed);
-                if wait_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(wait_ms));
+                if !hit_cache {
+                    let wait_ms = dm.load(Ordering::Relaxed);
+                    if wait_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(wait_ms));
+                    }
                 }
             }));
         }

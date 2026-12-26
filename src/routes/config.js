@@ -127,6 +127,7 @@ const DEFAULTS = {
 		indexBackground: false,
 		indexThreads: 2,
 		indexDelayMs: 5,
+		indexIntervalMins: 30,
 		preferredTerminal: '',
 		terminalOrder: [],
 		preferAdb: true,
@@ -222,6 +223,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			indexBackground: bool(src.indexBackground, base.indexBackground ?? false),
 			indexThreads: Math.max(1, Math.min(16, Math.round(Number(src.indexThreads ?? base.indexThreads ?? 2)))),
 			indexDelayMs: Math.max(0, Math.min(200, Math.round(Number(src.indexDelayMs ?? base.indexDelayMs ?? 5)))),
+			indexIntervalMins: Math.max(5, Math.min(1440, Math.round(Number(src.indexIntervalMins ?? base.indexIntervalMins ?? 30)))),
 			preferredTerminal: typeof src.preferredTerminal === 'string' ? src.preferredTerminal.trim().slice(0, 64) : (base.preferredTerminal ?? ''),
 			terminalOrder: Array.isArray(src.terminalOrder)
 				? [...new Set(src.terminalOrder.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 64)))].slice(0, 50)

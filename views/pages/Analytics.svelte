@@ -26,6 +26,15 @@
 		diskSegments: [],
 	});
 	let statsError = $state("");
+	let liveDisk = $state(null);
+
+	async function fetchLiveDisk() {
+		if (!isTauri) return;
+		try {
+			const res = await tauriInvoke("disk_stats");
+			if (res && typeof res === "object" && res.totalBytes > 0) liveDisk = res;
+		} catch {}
+	}
 
 	let sortKey = $state("bytes");
 	let sortDir = $state(-1);
@@ -108,6 +117,7 @@
 	const allVisibleSelected = $derived(filteredItems.length > 0 && filteredItems.every((i) => selectedPaths.has(i.path)));
 
 	async function fetchStats() {
+		fetchLiveDisk();
 		statsError = "";
 		try {
 			if (isTauri) {
@@ -569,8 +579,14 @@
 	</div>
 
 	<div class="w-full h-fit text-xs p-2 px-4 bg-zinc-950/50 rounded-b-2xl rounded-t-sm flex items-center justify-between text-zinc-400 tabular-nums shrink-0">
-		<span>/home · {DISK.homeGB.toFixed(2)} GB used ({((DISK.homeGB / DISK.totalGB) * 100).toFixed(1)}% of disk)</span>
-		<span>{DISK.usedGB.toFixed(2)} GB used · {DISK.freeGB.toFixed(2)} GB available</span>
+		{#if liveDisk && liveDisk.totalGB > 0}
+			{@const livePct = ((liveDisk.usedGB / liveDisk.totalGB) * 100).toFixed(1)}
+			<span>{liveDisk.mount || "/"} · {liveDisk.usedGB.toFixed(2)} GB used ({livePct}% of {liveDisk.totalGB.toFixed(2)} GB)</span>
+			<span>{liveDisk.freeGB.toFixed(2)} GB free · {DISK.homeGB > 0 ? `${DISK.homeGB.toFixed(2)} GB indexed in /home` : `${liveDisk.totalGB.toFixed(2)} GB total`}</span>
+		{:else}
+			<span>/home · {DISK.homeGB.toFixed(2)} GB used ({DISK.totalGB > 0 ? ((DISK.homeGB / DISK.totalGB) * 100).toFixed(1) : "0.0"}% of disk)</span>
+			<span>{DISK.usedGB.toFixed(2)} GB used · {DISK.freeGB.toFixed(2)} GB available</span>
+		{/if}
 	</div>
 </main>
 

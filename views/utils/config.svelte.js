@@ -66,6 +66,7 @@ export const CONFIG_DEFAULTS = {
 		indexBackground: false,
 		indexThreads: 2,
 		indexDelayMs: 5,
+		indexIntervalMins: 30,
 		preferredTerminal: "",
 		terminalOrder: [],
 		preferAdb: true,

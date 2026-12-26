@@ -53,6 +53,14 @@
 	let opsBtnEl = $state(null);
 	let opsMirror = $state([]);
 	let tabDropId = $state(null);
+	let tabSpringTimer = null;
+	let tabSpringId = null;
+
+	function clearTabSpring() {
+		clearTimeout(tabSpringTimer);
+		tabSpringTimer = null;
+		tabSpringId = null;
+	}
 	let prevOpsActive = 0;
 	let autoHideTimer = null;
 	let isNativeApp = $state(false);
@@ -317,6 +325,22 @@
 		if (!isNativeApp || isSubWindow) return;
 		$operations;
 		emitOpsSync();
+	});
+
+	$effect(() => {
+		if (!isNativeApp || isSubWindow) return;
+		const enabled = Boolean(appConfig.values.general?.indexEnabled ?? true);
+		const bg = Boolean(appConfig.values.general?.indexBackground ?? false);
+		if (!enabled || !bg) return;
+		const mins = Math.max(5, Number(appConfig.values.general?.indexIntervalMins ?? 30));
+		const timer = setInterval(() => {
+			tauriInvoke("indexer_start", {
+				root: null,
+				threads: appConfig.values.general?.indexThreads ?? 2,
+				delayMs: appConfig.values.general?.indexDelayMs ?? 5,
+			}).catch(() => {});
+		}, mins * 60_000);
+		return () => clearInterval(timer);
 	});
 
 	$effect(() => {
@@ -656,11 +680,25 @@
 							e.stopPropagation();
 							if (e.dataTransfer) e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? "move" : "copy";
 							tabDropId = tab.id;
+							if (tabSpringId !== tab.id) {
+								clearTabSpring();
+								tabSpringId = tab.id;
+								tabSpringTimer = setTimeout(() => {
+									if (tabDropId === tab.id) {
+										clearTabSpring();
+										tabManager.switchTab(tab.id);
+									}
+								}, 500);
+							}
 						}}
 						ondragleave={(e) => {
-							if (tabDropId === tab.id && !e.currentTarget?.contains?.(e.relatedTarget)) tabDropId = null;
+							if (tabDropId === tab.id && !e.currentTarget?.contains?.(e.relatedTarget)) {
+								tabDropId = null;
+								if (tabSpringId === tab.id) clearTabSpring();
+							}
 						}}
 						ondrop={async (e) => {
+							clearTabSpring();
 							tabDropId = null;
 							if (tab.mode !== "files" || !canAcceptDrop(e)) return;
 							const dest = tab.filePath || tab.path;
