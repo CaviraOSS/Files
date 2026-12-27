@@ -42,6 +42,32 @@
 		}
 	},
 	{
+		"id": "gst-libav",
+		"name": "GStreamer Libav Codecs (gst-libav)",
+		"feature": "Media Viewer Video Playback",
+		"description": "Decode H.264, HEVC, 10-bit, and other video formats inside the built-in media viewer via FFmpeg/libav.",
+		"paths": [
+			"/usr/lib/gstreamer-1.0/libgstlibav.so",
+			"/usr/lib64/gstreamer-1.0/libgstlibav.so",
+			"/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstlibav.so",
+			"/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstlibav.so"
+		],
+		"packages": {
+			"pacman": "gst-libav",
+			"apt": "gstreamer1.0-libav",
+			"dnf": "gstreamer1-libav",
+			"zypper": "gstreamer-plugins-libav",
+			"apk": "gst-libav",
+			"xbps": "gst-libav",
+			"emerge": "media-plugins/gst-plugins-libav",
+			"nix": "gst_all_1.gst-libav",
+			"brew": "gstreamer",
+			"winget": null,
+			"choco": null,
+			"scoop": null
+		}
+	},
+	{
 		"id": "adb",
 		"name": "Android Debug Bridge (ADB)",
 		"feature": "Android ADB Browsing",

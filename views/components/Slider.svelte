@@ -76,5 +76,5 @@
 			if (e.key === "Escape") (editing = false), (draft = String(value)), e.currentTarget.blur();
 		}}
 		aria-label={title}
-		class="max-w-10 w-full text-right bg-transparent outline-none tabular-nums" />
+		class="max-w-10 w-full text-right bg-transparent outline-none tabular-nums {editing ? '' : 'select-none'}" />
 </div>
