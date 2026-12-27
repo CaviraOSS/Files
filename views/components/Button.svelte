@@ -37,10 +37,10 @@
 		xs: "px-2.5 py-1 text-xs",
 		sm: "px-3 py-1.5 text-xs",
 		md: "px-4 py-2 text-xs",
-		"icon-xs": "size-6",
-		"icon-sm": "size-7",
-		icon: "size-8",
-		"icon-lg": "size-9",
+		"icon-xs": "size-6 inline-flex items-center justify-center shrink-0",
+		"icon-sm": "size-7 inline-flex items-center justify-center shrink-0",
+		icon: "size-8 inline-flex items-center justify-center shrink-0",
+		"icon-lg": "size-9 inline-flex items-center justify-center shrink-0",
 	};
 
 	const variantCls = $derived.by(() => {

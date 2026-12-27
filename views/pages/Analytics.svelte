@@ -4,7 +4,8 @@
 	import { onMount } from "svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Checkbox from "#lib/components/Checkbox.svelte";
-	import { formatBytes, formatDate } from "#lib/utils/format.js";
+	import { formatBytes, formatDate, copyText } from "#lib/utils/format.js";
+	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
@@ -83,7 +84,9 @@
 		diskSegments: [],
 	});
 	let statsError = $state("");
+	let statsLoading = $state(true);
 	let liveDisk = $state(null);
+	let clearingAppKey = $state(null);
 
 	async function fetchLiveDisk() {
 		if (!isTauri) return;
@@ -224,19 +227,64 @@
 		}
 	}
 
-	async function fetchStats() {
+	async function fetchStats(refresh = false) {
 		fetchLiveDisk();
+		statsLoading = true;
 		statsError = "";
 		try {
 			if (isTauri) {
-				stats = await tauriInvoke("stats_get");
+				stats = await tauriInvoke("stats_get", { refresh });
 			} else {
-				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/stats`);
+				const response = await fetch(`${PUBLIC_APP_HOST}/api/v1/stats${refresh ? "?refresh=1" : ""}`);
 				if (!response.ok) throw new Error(`Stats request failed (${response.status})`);
 				stats = await response.json();
 			}
 		} catch (error) {
 			statsError = error.message;
+		} finally {
+			statsLoading = false;
+		}
+	}
+
+	async function copyPkgName(e, pkgName) {
+		e.stopPropagation();
+		if (!pkgName) return;
+		const ok = await copyText(pkgName);
+		showAlert(ok ? `Copied "${pkgName}"` : "Failed to copy package name", 2200);
+	}
+
+	async function clearAppStorage(e, app, kind) {
+		e.stopPropagation();
+		const key = `${app.id}:${kind}`;
+		if (clearingAppKey) return;
+		clearingAppKey = key;
+		try {
+			const res = await tauriInvoke("app_clear_data", { id: app.id, kind });
+			const freed = Number(res?.freedBytes) || 0;
+			const count = res?.cleared?.length ?? 0;
+			if (count > 0) {
+				installedApps = installedApps.map((a) => {
+					if (a.id !== app.id) return a;
+					const nextCache = kind === "cache" ? 0 : a.cacheBytes || 0;
+					const nextData = kind === "data" ? 0 : a.dataBytes || 0;
+					const nextTotal = (a.installBytes || 0) + nextData + nextCache;
+					return {
+						...a,
+						cacheBytes: nextCache,
+						dataBytes: nextData,
+						cachePaths: kind === "cache" ? [] : a.cachePaths,
+						dataPaths: kind === "data" ? [] : a.dataPaths,
+						totalBytes: nextTotal,
+					};
+				});
+				showAlert(`Cleared ${app.name} ${kind} (${formatBytes(freed)})`, 3000);
+			} else {
+				showAlert(`No ${kind} folders found to clear for ${app.name}`, 2500);
+			}
+		} catch (err) {
+			showAlert(err.message || `Failed to clear ${kind}`, 3500);
+		} finally {
+			clearingAppKey = null;
 		}
 	}
 
@@ -399,7 +447,7 @@
 		} else if (activeTab === "cleanup") {
 			fetchCategories(true).then(() => fetchItems(selectedCategoryId, true));
 		} else {
-			fetchStats();
+			fetchStats(true);
 		}
 	}
 
@@ -454,6 +502,30 @@
 
 	{#if activeTab === "overview"}
 		<div use:hoverScroll pr="4" class="grow bg-zinc-950/50 rounded-sm overflow-auto p-4 flex flex-col gap-6 min-w-0 min-h-0">
+			{#if statsLoading && !MEDIA_CATEGORIES.length && !DEV_CACHE_CATEGORIES.length}
+				<div class="w-full flex flex-col gap-3 shrink-0">
+					<div class="w-full h-3 rounded-full bg-white/5 animate-pulse"></div>
+					<div class="flex items-center gap-4">
+						{#each Array(4) as _}
+							<div class="h-3 w-24 rounded-full bg-white/5 animate-pulse"></div>
+						{/each}
+					</div>
+				</div>
+				<div class="flex flex-col gap-3 shrink-0">
+					<div class="h-3 w-40 rounded-full bg-white/5 animate-pulse"></div>
+					<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 rounded-2xl overflow-hidden">
+						{#each Array(6) as _}
+							<div class="h-14 rounded-sm bg-white/5 animate-pulse"></div>
+						{/each}
+					</div>
+				</div>
+				<div class="flex flex-col gap-2 shrink-0">
+					<div class="h-3 w-44 rounded-full bg-white/5 animate-pulse"></div>
+					{#each Array(7) as _}
+						<div class="h-10 rounded-xl bg-white/5 animate-pulse"></div>
+					{/each}
+				</div>
+			{:else}
 			<div class="w-full flex flex-col gap-3 shrink-0">
 				<div class="w-full h-3 rounded-full bg-white/5 overflow-hidden flex gap-0.5 p-0.5">
 					{#each diskSegments as seg}
@@ -571,6 +643,7 @@
 					</tbody>
 				</table>
 			</div>
+			{/if}
 		</div>
 	{:else if activeTab === "cleanup"}
 		<div class="grow bg-zinc-950/50 rounded-sm overflow-hidden p-3 flex gap-1 min-w-0 min-h-0">
@@ -852,7 +925,16 @@
 										<td colspan="5" class="px-4 py-3">
 											<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-2">
 												{#if app.pkgName}
-													<div><span class="text-zinc-500">Package:</span> <span class="text-zinc-200">{app.pkgName}</span></div>
+													<div>
+														<span class="text-zinc-500">Package:</span>
+														<button
+															type="button"
+															title="Click to copy package name"
+															onclick={(e) => copyPkgName(e, app.pkgName)}
+															class="ml-1 text-zinc-200 hover:text-white underline decoration-white/20 hover:decoration-white/60 underline-offset-2 cursor-pointer transition-colors">
+															{app.pkgName}
+														</button>
+													</div>
 												{/if}
 												{#if app.repo}
 													<div><span class="text-zinc-500">Repository:</span> <span class="text-zinc-200">{app.repo}</span></div>
@@ -874,6 +956,24 @@
 												{#if app.url}
 													<div class="sm:col-span-2 truncate"><span class="text-zinc-500">URL:</span> <span class="text-zinc-300">{app.url}</span></div>
 												{/if}
+											</div>
+											<div class="flex items-center gap-2 mt-3 pt-2.5 border-t border-white/5">
+												<Button
+													variant="default"
+													size="xs"
+													disabled={!(app.cachePaths?.length) || clearingAppKey !== null}
+													onclick={(e) => clearAppStorage(e, app, "cache")}
+													class="disabled:opacity-40">
+													{clearingAppKey === `${app.id}:cache` ? "Clearing…" : `Clear cache (${formatBytes(app.cacheBytes || 0)})`}
+												</Button>
+												<Button
+													variant="danger"
+													size="xs"
+													disabled={!(app.dataPaths?.length) || clearingAppKey !== null}
+													onclick={(e) => clearAppStorage(e, app, "data")}
+													class="disabled:opacity-40">
+													{clearingAppKey === `${app.id}:data` ? "Clearing…" : `Clear data (${formatBytes(app.dataBytes || 0)})`}
+												</Button>
 											</div>
 										</td>
 									</tr>

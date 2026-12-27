@@ -8,9 +8,10 @@ use std::{
     sync::OnceLock,
 };
 
-const ARCHIVE_SUFFIXES: [&str; 15] = [
+const ARCHIVE_SUFFIXES: [&str; 26] = [
     ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar", ".gz", ".gzip", ".iso",
-    ".zip", ".apk", ".jar", ".7z", ".rar",
+    ".zip", ".apk", ".jar", ".7z", ".rar", ".vhd", ".vhdx", ".vmdk", ".vdi", ".qcow2", ".qcow",
+    ".ova", ".ovf", ".img", ".raw", ".box",
 ];
 
 #[derive(Debug, Clone)]

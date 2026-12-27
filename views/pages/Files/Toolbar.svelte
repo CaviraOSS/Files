@@ -50,7 +50,18 @@
 
 	let pathDraft = $state("/");
 	let pathBarEl = $state(null);
+	let pillsEl = $state(null);
 	let dropdownEl = $state(null);
+
+	$effect(() => {
+		showAsPills;
+		crumbs.length;
+		directory;
+		if (!showAsPills || !pillsEl) return;
+		tick().then(() => {
+			if (pillsEl) pillsEl.scrollLeft = pillsEl.scrollWidth;
+		});
+	});
 	let adjustmentsEl = $state(null);
 	let adjustmentsBtnEl = $state(null);
 	let filterEl = $state(null);
@@ -296,7 +307,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div onclick={() => showAsPills && openPathEditor()} class="relative grow min-w-0 bg-zinc-950/50 rounded-sm flex items-center justify-between gap-2 p-2 transition-colors border {showAsPills ? 'border-transparent cursor-text hover:bg-zinc-950/70' : 'border-white/10 rounded-t-xl bg-zinc-950/80'}">
 		{#if showAsPills}
-			<div use:scrollHorizontal class="flex items-center gap-0.5 overflow-x-auto scrollbar-none scrollbar-thumb-transparent">
+			<div bind:this={pillsEl} use:scrollHorizontal class="flex items-center gap-0.5 overflow-x-auto scrollbar-none scrollbar-thumb-transparent">
 				{#each crumbs as crumb, index (crumb.path)}
 					<Button
 						variant="raw"

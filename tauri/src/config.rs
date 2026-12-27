@@ -61,7 +61,7 @@ pub fn defaults() -> Value {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
             "showHidden": true, "showDotFiles": true, "showFolders": true, "showExtensions": true,
-            "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
+            "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "openMediaInApp": true, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
         "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
@@ -193,6 +193,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "showApkIcons": get_bool(get_s("showApkIcons"), fb_b("showApkIcons")),
                 "showHoverPreviews": get_bool(get_s("showHoverPreviews"), fb_b("showHoverPreviews")),
                 "loopGifs": get_bool(get_s("loopGifs"), fb_b("loopGifs")),
+                "openMediaInApp": get_bool(get_s("openMediaInApp"), fb_b("openMediaInApp")),
                 "showHiddenBadges": get_bool(get_s("showHiddenBadges"), fb_b("showHiddenBadges")),
                 "showSearch": get_bool(get_s("showSearch"), fb_b("showSearch")),
                 "searchScope": pick_str(get_s("searchScope"), &SEARCH_SCOPES, fb_str("searchScope")),

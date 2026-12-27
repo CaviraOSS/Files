@@ -1165,6 +1165,13 @@
 									<Switch disabled={!appConfig.values.files.showThumbnails} bind:checked={() => appConfig.values.files.loopGifs, (v) => setFiles({ loopGifs: v }, { debounce: 0 })} />
 								</div>
 							{/if}
+							<div class={rowCls}>
+								<div>
+									<div class="text-sm text-zinc-200">Open media in built-in viewer</div>
+									<div class="text-xs text-zinc-500 mt-0.5">Open supported images, videos, and audio inside the app instead of an external app</div>
+								</div>
+								<Switch bind:checked={() => appConfig.values.files.openMediaInApp ?? true, (v) => setFiles({ openMediaInApp: v }, { debounce: 0 })} />
+							</div>
 							{#if showHiddenBadges}
 								<div class={rowCls}>
 									<div>

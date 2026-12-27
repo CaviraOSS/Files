@@ -19,6 +19,10 @@
 		onDropAction = () => {},
 		onConfirmPermanentDelete = () => {},
 		onOpenDetails = () => {},
+		onOpenDirDetails = () => {},
+		onItemCreated = () => {},
+		onItemRenamed = () => {},
+		onItemsRemoved = () => {},
 		onTriggerChecksum = () => {},
 		onOpenAppAssociations = () => {},
 		onExportArchiveEntries = () => {},
@@ -152,7 +156,10 @@
 				actions.push({ id: "toggle-place", label: pinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 			}
 			return [
-				[{ id: "open", label: "Open", icon: "folder", shortcut: "Enter" }],
+				[
+					{ id: "open", label: "Open", icon: "folder", shortcut: "Enter" },
+					{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
+				],
 				actions,
 				[
 					{ id: "rename", label: "Rename", icon: "edit", shortcut: "F2" },
@@ -196,6 +203,7 @@
 		if (!inTrash && !isRemotePath(directory)) {
 			emptyExtras.push({ id: "toggle-place", label: dirPinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 		}
+		emptyExtras.push({ id: "dir-details", label: "Directory details", icon: "info", shortcut: "Alt+Enter" });
 		return [
 			[
 				{ id: "new-folder", label: "New folder", icon: "folder", shortcut: "Ctrl+Shift+N" },
@@ -213,13 +221,13 @@
 	const flatItems = $derived(menuGroups.flat().filter((item) => !item.disabled));
 
 	$effect(() => {
-		if (!menu || isBulk || menu.targetType !== "file" || !menu.item) {
+		if (!menu || isBulk || (menu.targetType !== "file" && menu.targetType !== "folder") || !menu.item) {
 			showOpenWith = false;
 			openWithApps = [];
 			loadingOpenWith = false;
 			return;
 		}
-		const ext = getFileExtension(menu.item);
+		const ext = menu.targetType === "folder" ? "directory" : getFileExtension(menu.item);
 		const pref = defaultAppsMap[ext];
 		const defs = Array.isArray(pref) ? pref : pref ? [pref] : [];
 		const defaultId = defs[0]?.id;
@@ -360,10 +368,13 @@
 		try {
 			if (action === "new-folder" || action === "new-file") {
 				await apiFsAction({ action, path: directory, name: cleanName });
+				onItemCreated(cleanName, action === "new-folder");
 			} else if (action === "rename" && item) {
 				await apiFsAction({ action: "rename", path: getItemFullPath(item, directory), name: cleanName });
+				onItemRenamed(item, cleanName);
+			} else {
+				onRefresh();
 			}
-			onRefresh();
 		} catch (err) {
 			onError(err.message);
 		}
@@ -515,7 +526,7 @@
 							onConfirmPermanentDelete(targetPaths);
 						} else {
 							await apiFsAction({ action: "trash", paths: targetPaths });
-							onRefresh();
+							onItemsRemoved(targetPaths);
 						}
 					}
 					break;
@@ -546,6 +557,10 @@
 
 				case "details":
 					if (item) onOpenDetails(item);
+					break;
+
+				case "dir-details":
+					onOpenDirDetails();
 					break;
 
 				case "checksum":

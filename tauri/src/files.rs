@@ -1,5 +1,6 @@
 use crate::{
     adb::{fetch_adb_file, is_adb_path, list_adb_dir, read_adb_trash_info, stat_adb, summarize_adb},
+    virtual_fs::{is_docker_path, is_vhd_path, list_docker_dir, list_vhd_dir},
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path},
     mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, stat_mtp, summarize_mtp},
     state::{
@@ -112,7 +113,8 @@ fn meta_json(name: &str, target: &str, meta: Option<&fs::Metadata>, is_dir: bool
 }
 
 #[tauri::command]
-pub async fn files_list(dir: String) -> Result<Value, String> {
+pub async fn files_list(state: State<'_, AppState>, dir: String) -> Result<Value, String> {
+    let app_st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         if let Some(arch) = parse_archive_path(&dir) {
             let orig_src = &arch.archive_path;
@@ -160,6 +162,12 @@ pub async fn files_list(dir: String) -> Result<Value, String> {
         if is_adb_path(&dir) {
             return Ok(Value::Array(list_adb_dir(&dir)?));
         }
+        if is_docker_path(&dir) {
+            return Ok(Value::Array(list_docker_dir(&dir)?));
+        }
+        if is_vhd_path(&dir) {
+            return Ok(Value::Array(list_vhd_dir(&app_st, &dir)?));
+        }
 
         let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
         if !st.is_dir() {
@@ -178,6 +186,8 @@ pub async fn files_list(dir: String) -> Result<Value, String> {
             let ext = full.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             let mime = if ext == "ts" && meta.as_ref().map(|m| m.is_file()).unwrap_or(false) {
                 Some(ts_mime(&full, meta.as_ref().unwrap().len()))
+            } else if ext == "img" && meta.as_ref().map(|m| m.is_file()).unwrap_or(false) {
+                Some(sniff_img_mime(&full))
             } else {
                 None
             };
@@ -187,6 +197,89 @@ pub async fn files_list(dir: String) -> Result<Value, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn sniff_img_mime(file: &Path) -> &'static str {
+    use std::io::Seek;
+    let Ok(mut f) = File::open(file) else {
+        return "application/octet-stream";
+    };
+    let mut head = [0_u8; 32];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n >= 8 && &head[..8] == b"\x89PNG\r\n\x1a\n" {
+        return "image/png";
+    }
+    if n >= 3 && &head[..3] == b"\xff\xd8\xff" {
+        return "image/jpeg";
+    }
+    if n >= 6 && (&head[..6] == b"GIF87a" || &head[..6] == b"GIF89a") {
+        return "image/gif";
+    }
+    if n >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if n >= 2 && &head[..2] == b"BM" {
+        return "image/bmp";
+    }
+    if n >= 4 && (&head[..4] == b"II*\x00" || &head[..4] == b"MM\x00*") {
+        return "image/tiff";
+    }
+    if n >= 4 && &head[..4] == b"\x00\x00\x01\x00" {
+        return "image/x-icon";
+    }
+    if n >= 12 && &head[4..8] == b"ftyp" {
+        let brand = &head[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return "image/avif";
+        }
+        if brand == b"heic" || brand == b"heix" || brand == b"mif1" {
+            return "image/heif";
+        }
+    }
+    if n >= 4 && &head[..4] == b"\x3a\xff\x26\xed" {
+        return "application/x-android-sparse-image";
+    }
+    if n >= 8 && &head[..8] == b"ANDROID!" {
+        return "application/x-android-boot-image";
+    }
+    if n >= 4 && (&head[..4] == b"hsqs" || &head[..4] == b"sqsh") {
+        return "application/x-squashfs";
+    }
+    if n >= 4 && &head[..4] == b"QFI\xfb" {
+        return "application/x-qcow2-image";
+    }
+    if n >= 4 && &head[..4] == b"KDMV" {
+        return "application/x-vmdk-image";
+    }
+    if n >= 8 && &head[..8] == b"vhdxfile" {
+        return "application/x-vhdx-image";
+    }
+    if n >= 8 && &head[..8] == b"conectix" {
+        return "application/x-vhd-image";
+    }
+    if n >= 14 && &head[..14] == b"<<< Oracle VM " {
+        return "application/x-vdi-image";
+    }
+    let mut sb = [0_u8; 2];
+    if f.seek(std::io::SeekFrom::Start(0x400)).is_ok() {
+        let mut erofs = [0_u8; 4];
+        if f.read_exact(&mut erofs).is_ok() && erofs == [0xE2, 0xE1, 0xF5, 0xE0] {
+            return "application/x-erofs";
+        }
+    }
+    if f.seek(std::io::SeekFrom::Start(0x438)).is_ok() && f.read_exact(&mut sb).is_ok() && sb == [0x53, 0xEF] {
+        return "application/x-ext-image";
+    }
+    if f.seek(std::io::SeekFrom::Start(0x8001)).is_ok() {
+        let mut iso = [0_u8; 5];
+        if f.read_exact(&mut iso).is_ok() && &iso == b"CD001" {
+            return "application/x-iso9660-image";
+        }
+    }
+    if f.seek(std::io::SeekFrom::Start(0x1FE)).is_ok() && f.read_exact(&mut sb).is_ok() && sb == [0x55, 0xAA] {
+        return "application/x-raw-disk-image";
+    }
+    "application/octet-stream"
 }
 
 fn compute_digest<D: Digest>(file: &Path) -> Result<String, String> {

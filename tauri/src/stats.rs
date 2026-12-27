@@ -45,8 +45,16 @@ fn media_label(id: &str) -> (&'static str, &'static str, &'static str, &'static 
 }
 
 #[tauri::command]
-pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn stats_get(state: State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
     let st = state.inner().clone();
+    let force = refresh.unwrap_or(false);
+    if !force {
+        if let Ok(guard) = st.stats_cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+    }
     tokio::task::spawn_blocking(move || {
         let meta_dir = st.cache_subdir("meta");
         let home_json = meta_dir.join("home.json");
@@ -56,19 +64,23 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
         let refined = meta_dir.join("home_refined.json");
         let entries_ndjson = meta_dir.join("home_entries.ndjson");
         let ref_src = if entries_ndjson.is_file() { &entries_ndjson } else { &home_json };
-        if let (Ok(sm), Ok(rm)) = (fs::metadata(ref_src), fs::metadata(&refined)) {
-            if sm.modified().ok() <= rm.modified().ok() {
-                if let Ok(raw) = fs::read_to_string(&refined) {
-                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                        return Ok(val);
+        if !force {
+            if let (Ok(sm), Ok(rm)) = (fs::metadata(ref_src), fs::metadata(&refined)) {
+                if sm.modified().ok() <= rm.modified().ok() {
+                    if let Ok(raw) = fs::read_to_string(&refined) {
+                        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                            let _ = st.stats_cache.lock().map(|mut c| *c = Some(val.clone()));
+                            return Ok(val);
+                        }
                     }
                 }
             }
-        }
-        if !entries_ndjson.is_file() {
-            if let Ok(raw) = fs::read_to_string(&refined) {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    return Ok(val);
+            if !entries_ndjson.is_file() {
+                if let Ok(raw) = fs::read_to_string(&refined) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        let _ = st.stats_cache.lock().map(|mut c| *c = Some(val.clone()));
+                        return Ok(val);
+                    }
                 }
             }
         }
@@ -189,6 +201,7 @@ pub async fn stats_get(state: State<'_, AppState>) -> Result<Value, String> {
             "elapsedMs": "0.0",
         });
         let _ = fs::write(&refined, serde_json::to_string_pretty(&out).unwrap_or_default());
+        let _ = st.stats_cache.lock().map(|mut c| *c = Some(out.clone()));
         Ok(out)
     })
     .await

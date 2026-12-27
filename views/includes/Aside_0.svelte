@@ -263,10 +263,53 @@
 
 	let dragKey = $state(null);
 	let dropKey = $state(null);
+	let dropSide = $state("before");
 	let placesEl = $state(null);
 	let dragOrigin = 0;
 	let dragActive = $state(false);
 	let suppressClick = false;
+	let placeMenu = $state(null);
+	let placeMenuEl = $state(null);
+	let placeMenuPos = $state({ x: 0, y: 0 });
+
+	function closePlaceMenu() {
+		placeMenu = null;
+	}
+
+	function openPlaceMenu(e, item) {
+		e.preventDefault();
+		e.stopPropagation();
+		closeDeviceMenu();
+		placeMenu = item;
+		placeMenuPos = { x: e.clientX, y: e.clientY };
+		tick().then(() => {
+			if (!placeMenuEl || !placeMenu) return;
+			const rect = placeMenuEl.getBoundingClientRect();
+			const pad = 8;
+			placeMenuPos = {
+				x: Math.max(pad, Math.min(e.clientX, window.innerWidth - rect.width - pad)),
+				y: Math.max(pad, Math.min(e.clientY, window.innerHeight - rect.height - pad)),
+			};
+		});
+	}
+
+	$effect(() => {
+		if (!placeMenu) return;
+		const onDown = (e) => {
+			if (placeMenuEl && !placeMenuEl.contains(e.target)) closePlaceMenu();
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") closePlaceMenu();
+		};
+		document.addEventListener("pointerdown", onDown);
+		document.addEventListener("keydown", onKey);
+		window.addEventListener("resize", closePlaceMenu);
+		return () => {
+			document.removeEventListener("pointerdown", onDown);
+			document.removeEventListener("keydown", onKey);
+			window.removeEventListener("resize", closePlaceMenu);
+		};
+	});
 
 	const placeItems = $derived.by(() => {
 		const defaults = Object.entries(data.places || {}).map(([key, val]) => ({
@@ -293,19 +336,21 @@
 		});
 	});
 
-	function movePlace(fromKey, toKey) {
+	function movePlace(fromKey, toKey, side = "before") {
 		if (!fromKey || !toKey || fromKey === toKey) return;
 		const keys = placeItems.map((item) => item.key);
 		const from = keys.indexOf(fromKey);
-		const to = keys.indexOf(toKey);
-		if (from < 0 || to < 0) return;
+		if (from < 0) return;
 		const [moved] = keys.splice(from, 1);
+		let to = keys.indexOf(toKey);
+		if (to < 0) return;
+		if (side === "after") to += 1;
 		keys.splice(to, 0, moved);
 		appConfig.set("places", { order: keys }, { debounce: 0, bumpVersion: true });
 	}
 
 	function removePlace(e, key) {
-		e.stopPropagation();
+		e?.stopPropagation?.();
 		const cur = appConfig.values.places || { order: [], custom: [] };
 		const custom = (cur.custom || []).filter((item) => item.key !== key);
 		const order = (cur.order || []).filter((k) => k !== key);
@@ -316,6 +361,7 @@
 		if (e.button !== 0 || e.target.closest("[data-remove-place]")) return;
 		dragKey = key;
 		dropKey = key;
+		dropSide = "before";
 		dragOrigin = e.clientY;
 		dragActive = false;
 		const move = (ev) => {
@@ -329,14 +375,17 @@
 			if (!dragActive || !placesEl) return;
 			const rows = [...placesEl.querySelectorAll("[data-place-key]")];
 			let best = dragKey;
+			let side = "before";
 			for (const row of rows) {
 				const rect = row.getBoundingClientRect();
 				if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
 					best = row.dataset.placeKey;
+					side = ev.clientY < rect.top + rect.height / 2 ? "before" : "after";
 					break;
 				}
 			}
 			dropKey = best;
+			dropSide = side;
 		};
 		const up = () => {
 			window.removeEventListener("pointermove", move);
@@ -345,10 +394,11 @@
 			document.body.style.cursor = "";
 			document.body.style.userSelect = "";
 			if (dragActive && dragKey && dropKey && dragKey !== dropKey) {
-				movePlace(dragKey, dropKey);
+				movePlace(dragKey, dropKey, dropSide);
 			}
 			dragKey = null;
 			dropKey = null;
+			dropSide = "before";
 			dragActive = false;
 			setTimeout(() => (suppressClick = false), 0);
 		};
@@ -462,15 +512,23 @@
 			{#each placeItems as item (item.key)}
 				{@const active = isPlaceActive(item.path)}
 				{@const isDragging = dragActive && dragKey === item.key}
-				{@const isTarget = dragActive && dropKey === item.key && dragKey !== item.key}
+				{@const insertBefore = dragActive && dropKey === item.key && dragKey !== item.key && dropSide === "before"}
+				{@const insertAfter = dragActive && dropKey === item.key && dragKey !== item.key && dropSide === "after"}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
 					data-place-key={item.key}
 					onpointerdown={(e) => placePointerDown(e, item.key)}
+					oncontextmenu={(e) => openPlaceMenu(e, item)}
 					ondragover={(e) => onTargetDragOver(e, `place:${item.key}`, item.path)}
 					ondragleave={(e) => onTargetDragLeave(e, `place:${item.key}`)}
 					ondrop={(e) => onTargetDrop(e, `place:${item.key}`, item.path)}
-					class="group relative flex items-center {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} {isDragging ? 'opacity-50' : ''} {isTarget || dropHover === `place:${item.key}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
+					class="group relative flex items-center {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} {isDragging ? 'opacity-50' : ''} {dropHover === `place:${item.key}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
+					{#if insertBefore}
+						<span class="pointer-events-none absolute -top-0.75 left-2 right-2 h-0.5 rounded-full bg-white/80 z-10"></span>
+					{/if}
+					{#if insertAfter}
+						<span class="pointer-events-none absolute -bottom-0.75 left-2 right-2 h-0.5 rounded-full bg-white/80 z-10"></span>
+					{/if}
 					<Button
 						variant="raw"
 						size="none"
@@ -484,18 +542,6 @@
 						</div>
 						<span class="{item.custom ? '' : 'capitalize'} truncate">{item.name}</span>
 					</Button>
-					{#if item.custom}
-						<Button
-							variant="raw"
-							size="none"
-							data-remove-place
-							aria-label={`Remove ${item.name} from Places`}
-							title="Remove from Places"
-							onclick={(e) => removePlace(e, item.key)}
-							class="mr-2 p-1 rounded-md text-zinc-500 hover:text-white hover:bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-pointer">
-							{@html icons.get("x", "size-3")}
-						</Button>
-					{/if}
 				</div>
 			{/each}
 		</div>
@@ -710,6 +756,76 @@
 		{/if}
 		{#if hoverDrive.deviceNode}
 			<div class="text-zinc-500 truncate">{hoverDrive.deviceNode}</div>
+		{/if}
+	</div>
+{/if}
+
+{#if placeMenu}
+	{@const pItem = placeMenu}
+	<div
+		bind:this={placeMenuEl}
+		role="menu"
+		tabindex="-1"
+		oncontextmenu={(e) => e.preventDefault()}
+		style:left={`${placeMenuPos.x}px`}
+		style:top={`${placeMenuPos.y}px`}
+		class="fixed z-50 w-52 bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl py-1.5 px-1.25 flex flex-col gap-0.5 text-xs select-none">
+		<Button
+			variant="menu"
+			size="none"
+			role="menuitem"
+			onclick={(e) => {
+				closePlaceMenu();
+				tabManager.openSidebarItem(e, { path: pItem.path }, data.user?.home || "/");
+			}}
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400">{@html icons.get("folder", "size-3.5")}</span>
+			<span class="truncate">Open</span>
+		</Button>
+		<Button
+			variant="menu"
+			size="none"
+			role="menuitem"
+			onclick={() => {
+				closePlaceMenu();
+				tabManager.openInNewTab({ path: pItem.path, name: pItem.name, isDirectory: true }, pItem.path);
+			}}
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400">{@html icons.get("plus", "size-3.5")}</span>
+			<span class="truncate">Open in new tab</span>
+		</Button>
+		<Button
+			variant="menu"
+			size="none"
+			role="menuitem"
+			onclick={() => {
+				closePlaceMenu();
+				const detail = { path: pItem.path, name: pItem.name, isDirectory: true, isFile: false };
+				if (tabManager.currentMode !== "files") {
+					window.__pendingDetailsItem = detail;
+					tabManager.openSidebarItem({}, { path: pItem.path }, data.user?.home || "/");
+				} else {
+					window.dispatchEvent(new CustomEvent("details:open", { detail }));
+				}
+			}}
+			class="px-2.5 py-1.5">
+			<span class="shrink-0 text-zinc-400">{@html icons.get("info", "size-3.5")}</span>
+			<span class="truncate">Directory details</span>
+		</Button>
+		{#if pItem.custom}
+			<div class="my-1 border-t border-white/10"></div>
+			<Button
+				variant="menu"
+				size="none"
+				role="menuitem"
+				onclick={(e) => {
+					closePlaceMenu();
+					removePlace(e, pItem.key);
+				}}
+				class="px-2.5 py-1.5 text-red-400 hover:bg-red-500/15 hover:text-red-300">
+				<span class="shrink-0">{@html icons.get("trash", "size-3.5")}</span>
+				<span class="truncate">Remove from Places</span>
+			</Button>
 		{/if}
 	</div>
 {/if}

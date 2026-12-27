@@ -6,6 +6,7 @@
 	import { isVideoFile } from "#lib/utils/media.js";
 	import Dropdown from "#lib/components/Dropdown.svelte";
 	import Modal from "#lib/components/Modal.svelte";
+	import MediaViewer from "#lib/components/MediaViewer.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import Tabs from "#lib/components/Tabs.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
@@ -942,51 +943,9 @@
 	</div>
 {/if}
 
-{#if showExpandedPreview && item && !item.isDirectory && (isSupportedImage(item) || (isVideoFile(item) && !inMtp))}
-	<Modal
-		size="full"
-		z="z-[100]"
-		title={item.name}
-		ariaLabel={`Preview: ${item.name}`}
-		closeOnBackdrop={false}
-		headerClass="px-4 sm:px-6 py-3 border-b border-white/5"
-		bodyClass="items-center justify-center overflow-auto p-4 sm:p-8"
-		footerClass="justify-center gap-2 py-3"
-		onClose={() => (showExpandedPreview = false)}>
-		{#if isVideoFile(item)}
-			<video
-				bind:this={videoDetailsElement}
-				src={getRawFileUrl(item, directory)}
-				controls
-				preload="metadata"
-				playsinline
-				aria-label={item.name}
-				onloadedmetadata={(e) => {
-					updateVideoMetadata(e.currentTarget);
-					if (!e.currentTarget.paused) startVideoFrameTracking(e.currentTarget);
-				}}
-				onplay={(e) => startVideoFrameTracking(e.currentTarget)}
-				ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
-				onpause={handleVideoPause}
-				onended={handleVideoPause}
-				class="h-[78vh] w-[90vw] rounded-lg bg-black object-contain shadow-2xl">
-				<track kind="captions" />
-			</video>
-		{:else}
-			<img src={getRawFileUrl(item, directory)} alt={item.name} draggable="false" style={`transform: scale(${imageZoom})`} class="max-h-[78vh] max-w-[90vw] rounded-lg object-contain shadow-2xl transition-transform duration-150 ease-out" />
-		{/if}
-
-		{#snippet footer()}
-			{#if isSupportedImage(item)}
-				<Button variant="default" size="none" aria-label="Zoom out" title="Zoom out" disabled={imageZoom <= 0.25} onclick={() => changeImageZoom(-0.25)} class="px-3 py-1.5 text-lg text-zinc-200">
-					−
-				</Button>
-				<span class="min-w-14 text-center text-xs tabular-nums text-zinc-400">{Math.round(imageZoom * 100)}%</span>
-				<Button variant="default" size="none" aria-label="Zoom in" title="Zoom in" disabled={imageZoom >= 4} onclick={() => changeImageZoom(0.25)} class="px-3 py-1.5 text-lg text-zinc-200">
-					+
-				</Button>
-				<Button variant="default" size="sm" onclick={() => (imageZoom = 1)} class="ml-2">Reset</Button>
-			{/if}
-		{/snippet}
-	</Modal>
+{#if showExpandedPreview && item && !item.isDirectory && (isSupportedImage(item) || (isVideoFile(item) && !inMtp) || isAudioFile(item))}
+	<MediaViewer
+		{item}
+		{directory}
+		onClose={() => (showExpandedPreview = false)} />
 {/if}

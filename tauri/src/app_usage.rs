@@ -74,10 +74,10 @@ fn clean_publisher(raw: &str, url: &str, is_aur: bool) -> String {
     String::new()
 }
 
-fn dir_size_maps_from_index(meta_dir: &Path) -> (HashMap<String, u64>, HashMap<String, u64>, HashMap<String, u64>) {
-    let mut data_map: HashMap<String, u64> = HashMap::new();
-    let mut cache_map: HashMap<String, u64> = HashMap::new();
-    let mut var_app_map: HashMap<String, u64> = HashMap::new();
+fn dir_size_maps_from_index(meta_dir: &Path) -> (HashMap<String, (u64, HashSet<String>)>, HashMap<String, (u64, HashSet<String>)>, HashMap<String, (u64, HashSet<String>)>) {
+    let mut data_map: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
+    let mut cache_map: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
+    let mut var_app_map: HashMap<String, (u64, HashSet<String>)> = HashMap::new();
     let entries_ndjson = meta_dir.join("home_entries.ndjson");
     let Ok(f) = fs::File::open(&entries_ndjson) else {
         return (data_map, cache_map, var_app_map);
@@ -94,25 +94,45 @@ fn dir_size_maps_from_index(meta_dir: &Path) -> (HashMap<String, u64>, HashMap<S
         let norm = dir_path.replace('\\', "/");
         let bucket = if let Some(pos) = norm.find("/.cache/") {
             let top = norm[pos + "/.cache/".len()..].split('/').next().unwrap_or("");
-            if !top.is_empty() { Some(("cache", top.to_ascii_lowercase())) } else { None }
+            if !top.is_empty() {
+                Some(("cache", top.to_ascii_lowercase(), format!("{}/.cache/{top}", &norm[..pos])))
+            } else {
+                None
+            }
         } else if let Some(pos) = norm.find("/.config/") {
             let top = norm[pos + "/.config/".len()..].split('/').next().unwrap_or("");
-            if !top.is_empty() { Some(("data", top.to_ascii_lowercase())) } else { None }
+            if !top.is_empty() {
+                Some(("data", top.to_ascii_lowercase(), format!("{}/.config/{top}", &norm[..pos])))
+            } else {
+                None
+            }
         } else if let Some(pos) = norm.find("/.local/share/") {
             let top = norm[pos + "/.local/share/".len()..].split('/').next().unwrap_or("");
-            if !top.is_empty() { Some(("data", top.to_ascii_lowercase())) } else { None }
+            if !top.is_empty() {
+                Some(("data", top.to_ascii_lowercase(), format!("{}/.local/share/{top}", &norm[..pos])))
+            } else {
+                None
+            }
         } else if let Some(pos) = norm.find("/.local/state/") {
             let top = norm[pos + "/.local/state/".len()..].split('/').next().unwrap_or("");
-            if !top.is_empty() { Some(("data", top.to_ascii_lowercase())) } else { None }
+            if !top.is_empty() {
+                Some(("data", top.to_ascii_lowercase(), format!("{}/.local/state/{top}", &norm[..pos])))
+            } else {
+                None
+            }
         } else if let Some(pos) = norm.find("/.var/app/") {
             let top = norm[pos + "/.var/app/".len()..].split('/').next().unwrap_or("");
-            if !top.is_empty() { Some(("varapp", top.to_ascii_lowercase())) } else { None }
+            if !top.is_empty() {
+                Some(("varapp", top.to_ascii_lowercase(), format!("{}/.var/app/{top}", &norm[..pos])))
+            } else {
+                None
+            }
         } else if let Some(rest) = norm.strip_prefix(&home_prefix) {
             if let Some(dot) = rest.split('/').next() {
                 if dot.starts_with('.')
                     && !matches!(dot, ".config" | ".local" | ".cache" | ".var" | ".ssh" | ".gnupg" | ".pki" | ".Trash")
                 {
-                    Some(("data", dot.trim_start_matches('.').to_ascii_lowercase()))
+                    Some(("data", dot.trim_start_matches('.').to_ascii_lowercase(), format!("{home_prefix}{dot}")))
                 } else {
                     None
                 }
@@ -122,7 +142,7 @@ fn dir_size_maps_from_index(meta_dir: &Path) -> (HashMap<String, u64>, HashMap<S
         } else {
             None
         };
-        let Some((kind, raw_key)) = bucket else { continue };
+        let Some((kind, raw_key, root_dir)) = bucket else { continue };
         let sz: u64 = files
             .values()
             .map(|m| m.get("size").and_then(|v| v.as_u64()).unwrap_or(0))
@@ -131,21 +151,26 @@ fn dir_size_maps_from_index(meta_dir: &Path) -> (HashMap<String, u64>, HashMap<S
             continue;
         }
         let nkey = norm_key(&raw_key);
+        let add_entry = |map: &mut HashMap<String, (u64, HashSet<String>)>, k: String, r: &str, s: u64| {
+            let e = map.entry(k).or_insert_with(|| (0, HashSet::new()));
+            e.0 += s;
+            e.1.insert(r.to_string());
+        };
         match kind {
             "cache" => {
-                *cache_map.entry(raw_key.clone()).or_insert(0) += sz;
+                add_entry(&mut cache_map, raw_key.clone(), &root_dir, sz);
                 if !nkey.is_empty() && nkey != raw_key {
-                    *cache_map.entry(nkey).or_insert(0) += sz;
+                    add_entry(&mut cache_map, nkey, &root_dir, sz);
                 }
             }
             "data" => {
-                *data_map.entry(raw_key.clone()).or_insert(0) += sz;
+                add_entry(&mut data_map, raw_key.clone(), &root_dir, sz);
                 if !nkey.is_empty() && nkey != raw_key {
-                    *data_map.entry(nkey).or_insert(0) += sz;
+                    add_entry(&mut data_map, nkey, &root_dir, sz);
                 }
             }
             "varapp" => {
-                *var_app_map.entry(raw_key).or_insert(0) += sz;
+                add_entry(&mut var_app_map, raw_key, &root_dir, sz);
             }
             _ => {}
         }
@@ -541,16 +566,27 @@ fn build_app_usage(st: &AppState) -> Value {
         let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("other").to_string();
         let install_bytes = obj.get("installBytes").and_then(|v| v.as_u64()).unwrap_or(0);
         let keys = candidate_keys(&pkg, &name, &src);
-        let data_bytes = if src == "flatpak" {
+        let (data_bytes, data_paths): (u64, Vec<String>) = if src == "flatpak" {
             let low = pkg.to_ascii_lowercase();
-            var_app_map.get(&low).copied().unwrap_or(0)
+            var_app_map
+                .get(&low)
+                .map(|(s, p)| (*s, p.iter().cloned().collect()))
+                .unwrap_or((0, Vec::new()))
         } else {
-            keys.iter().filter_map(|k| data_map.get(k).copied()).max().unwrap_or(0)
+            keys.iter()
+                .filter_map(|k| data_map.get(k))
+                .max_by_key(|(s, _)| *s)
+                .map(|(s, p)| (*s, p.iter().cloned().collect()))
+                .unwrap_or((0, Vec::new()))
         };
-        let cache_bytes = if src == "flatpak" {
-            0
+        let (cache_bytes, cache_paths): (u64, Vec<String>) = if src == "flatpak" {
+            (0, Vec::new())
         } else {
-            keys.iter().filter_map(|k| cache_map.get(k).copied()).max().unwrap_or(0)
+            keys.iter()
+                .filter_map(|k| cache_map.get(k))
+                .max_by_key(|(s, _)| *s)
+                .map(|(s, p)| (*s, p.iter().cloned().collect()))
+                .unwrap_or((0, Vec::new()))
         };
         let tot = install_bytes.saturating_add(data_bytes).saturating_add(cache_bytes);
         total_bytes = total_bytes.saturating_add(tot);
@@ -559,6 +595,8 @@ fn build_app_usage(st: &AppState) -> Value {
 
         obj.insert("dataBytes".into(), json!(data_bytes));
         obj.insert("cacheBytes".into(), json!(cache_bytes));
+        obj.insert("dataPaths".into(), json!(data_paths));
+        obj.insert("cachePaths".into(), json!(cache_paths));
         obj.insert("totalBytes".into(), json!(tot));
         obj.insert("installLabel".into(), json!(fmt_short(Some(install_bytes))));
         obj.insert("dataLabel".into(), json!(fmt_short(Some(data_bytes.saturating_add(cache_bytes)))));
@@ -578,7 +616,7 @@ fn build_app_usage(st: &AppState) -> Value {
         .unwrap_or(0);
 
     let out = json!({
-        "version": 2,
+        "version": 3,
         "apps": apps,
         "count": apps.len(),
         "totalBytes": total_bytes,
@@ -599,7 +637,7 @@ pub async fn apps_storage_usage(state: State<'_, AppState>, refresh: Option<bool
         if !refresh.unwrap_or(false) {
             if let Ok(raw) = fs::read_to_string(&cache) {
                 if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    if val.get("version").and_then(|v| v.as_u64()) == Some(2)
+                    if val.get("version").and_then(|v| v.as_u64()) == Some(3)
                         && val.get("apps").and_then(|v| v.as_array()).is_some()
                     {
                         return Ok(val);
@@ -608,6 +646,81 @@ pub async fn apps_storage_usage(state: State<'_, AppState>, refresh: Option<bool
             }
         }
         Ok(build_app_usage(&st))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn dir_bytes(p: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(p) else {
+        return fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    };
+    let mut sum = 0u64;
+    for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            sum = sum.saturating_add(dir_bytes(&ent.path()));
+        } else if let Ok(m) = ent.metadata() {
+            sum = sum.saturating_add(m.len());
+        }
+    }
+    sum
+}
+
+#[tauri::command]
+pub async fn app_clear_data(state: State<'_, AppState>, id: String, kind: String) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let cache_file = st.cache_subdir("meta").join("app_usage.json");
+        let raw = fs::read_to_string(&cache_file).map_err(|_| "App usage cache not found".to_string())?;
+        let mut val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let home = home_dir();
+        let path_key = if kind == "cache" { "cachePaths" } else { "dataPaths" };
+        let byte_key = if kind == "cache" { "cacheBytes" } else { "dataBytes" };
+        let mut freed = 0u64;
+        let mut cleared: Vec<String> = Vec::new();
+        if let Some(apps) = val.get_mut("apps").and_then(|v| v.as_array_mut()) {
+            if let Some(app) = apps.iter_mut().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(&id)) {
+                let targets: Vec<String> = app
+                    .get(path_key)
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                for t in targets {
+                    let p = Path::new(&t);
+                    if p.strip_prefix(&home).is_err() || p == home || !p.exists() {
+                        continue;
+                    }
+                    let sz = dir_bytes(p);
+                    let res = if p.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) };
+                    if res.is_ok() {
+                        freed = freed.saturating_add(sz);
+                        cleared.push(t);
+                    }
+                }
+                if let Some(obj) = app.as_object_mut() {
+                    let cur_inst = obj.get("installBytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let other_key = if kind == "cache" { "dataBytes" } else { "cacheBytes" };
+                    let other_bytes = obj.get(other_key).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let prev_target = obj.get(byte_key).and_then(|v| v.as_u64()).unwrap_or(0);
+                    let next_target = if cleared.is_empty() { prev_target } else { 0 };
+                    obj.insert(byte_key.into(), json!(next_target));
+                    if !cleared.is_empty() {
+                        obj.insert(path_key.into(), json!([]));
+                    }
+                    let next_tot = cur_inst.saturating_add(other_bytes).saturating_add(next_target);
+                    obj.insert("totalBytes".into(), json!(next_tot));
+                    obj.insert("totalLabel".into(), json!(fmt_short(Some(next_tot))));
+                    let next_dc = other_bytes.saturating_add(next_target);
+                    obj.insert("dataLabel".into(), json!(fmt_short(Some(next_dc))));
+                }
+            }
+        }
+        let _ = fs::write(&cache_file, serde_json::to_string(&val).unwrap_or_default());
+        Ok(json!({ "cleared": cleared, "freedBytes": freed }))
     })
     .await
     .map_err(|e| e.to_string())?

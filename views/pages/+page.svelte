@@ -55,6 +55,67 @@
 	let tabDropId = $state(null);
 	let tabSpringTimer = null;
 	let tabSpringId = null;
+	let tabDragId = $state(null);
+	let tabDragActive = $state(false);
+	let tabReorderTarget = $state(null);
+	let suppressTabClick = false;
+
+	function tabPointerDown(e, tabId) {
+		if (e.button !== 0 || e.target.closest("button")) return;
+		const startX = e.clientX;
+		tabDragId = tabId;
+		tabDragActive = false;
+		tabReorderTarget = null;
+		const onMove = (ev) => {
+			if (!tabDragId) return;
+			if (!tabDragActive && Math.abs(ev.clientX - startX) > 6) {
+				tabDragActive = true;
+				suppressTabClick = true;
+				hideTabPreview();
+				document.body.style.cursor = "grabbing";
+				document.body.style.userSelect = "none";
+			}
+			if (!tabDragActive || !tabStripEl) return;
+			const nodes = [...tabStripEl.querySelectorAll("[data-tab]")];
+			let target = null;
+			for (const node of nodes) {
+				const r = node.getBoundingClientRect();
+				if (ev.clientX >= r.left && ev.clientX <= r.right) {
+					const id = Number(node.dataset.tabId) || node.dataset.tabId;
+					const side = ev.clientX < r.left + r.width / 2 ? "before" : "after";
+					target = { id, side };
+					break;
+				}
+			}
+			if (!target && nodes.length) {
+				const first = nodes[0];
+				const last = nodes[nodes.length - 1];
+				if (ev.clientX < first.getBoundingClientRect().left) {
+					target = { id: Number(first.dataset.tabId) || first.dataset.tabId, side: "before" };
+				} else if (ev.clientX > last.getBoundingClientRect().right) {
+					target = { id: Number(last.dataset.tabId) || last.dataset.tabId, side: "after" };
+				}
+			}
+			tabReorderTarget = target;
+		};
+		const onUp = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			if (tabDragActive && tabDragId && tabReorderTarget && tabReorderTarget.id !== tabDragId) {
+				tabManager.reorderTab(tabDragId, tabReorderTarget.id, tabReorderTarget.side);
+			}
+			tabDragId = null;
+			tabDragActive = false;
+			tabReorderTarget = null;
+			setTimeout(() => (suppressTabClick = false), 0);
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+	}
 
 	function clearTabSpring() {
 		clearTimeout(tabSpringTimer);
@@ -670,11 +731,17 @@
 			<div bind:this={tabStripEl} use:hoverScroll onwheel={scrollHorizontal} class="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
 				{#each tabManager.tabs as tab (tab.id)}
 					{@const isActive = tab.id === tabManager.currentTabId}
+					{@const isReordering = tabDragActive && tabDragId === tab.id}
+					{@const reorderBefore = tabDragActive && tabReorderTarget?.id === tab.id && tabReorderTarget?.side === "before" && tabDragId !== tab.id}
+					{@const reorderAfter = tabDragActive && tabReorderTarget?.id === tab.id && tabReorderTarget?.side === "after" && tabDragId !== tab.id}
 					<!-- svelte-ignore a11y_click_events_have_key_events -->
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<div
 						data-tab
+						data-tab-id={tab.id}
+						onpointerdown={(e) => tabPointerDown(e, tab.id)}
 						onclick={() => {
+							if (suppressTabClick) return;
 							hideTabPreview();
 							tabManager.switchTab(tab.id);
 						}}
@@ -724,7 +791,13 @@
 						style:width={lockedTabWidth !== null ? `${lockedTabWidth}px` : undefined}
 						style:flex-shrink={lockedTabWidth !== null ? "0" : undefined}
 						style:flex-grow={lockedTabWidth !== null ? "0" : undefined}
-						class="group relative flex-auto w-56 min-w-16 max-w-56 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {tabDropId === tab.id ? 'ring-1 ring-white/30 bg-white/10 text-white' : isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
+						class="group relative flex-auto w-56 min-w-16 max-w-56 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {isReordering ? 'opacity-50' : ''} {tabDropId === tab.id ? 'ring-1 ring-white/30 bg-white/10 text-white' : isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
+						{#if reorderBefore}
+							<span class="pointer-events-none absolute -left-0.75 top-1 bottom-1 w-0.5 rounded-full bg-white/80 z-10"></span>
+						{/if}
+						{#if reorderAfter}
+							<span class="pointer-events-none absolute -right-0.75 top-1 bottom-1 w-0.5 rounded-full bg-white/80 z-10"></span>
+						{/if}
 						<span class="shrink-0">
 							{#if tab.mode === "files"}
 								{@html icons.material(tabManager.getTabTitle(tab), "size-4", true) || icons.get(tabIcons[tab.mode] || "folder", "size-4")}

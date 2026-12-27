@@ -1,6 +1,6 @@
 <script>
 	import icons from "#lib/icons";
-	import { apiPlacesGet, apiPlacesPost, isTauri } from "#lib/utils/api.js";
+	import { apiPlacesGet, apiPlacesPost, isTauri, tauriInvoke } from "#lib/utils/api.js";
 	import { onMount, tick } from "svelte";
 	import { formatBytes, formatDriveError, errorText } from "#lib/utils/format.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
@@ -33,6 +33,17 @@
 	let expandedGroups = $state(new Set());
 	let mtpBusy = $state(null);
 	let driveBusy = $state(null);
+	let containers = $state([]);
+	let vhds = $state([]);
+
+	async function loadVirtualDevices() {
+		if (!isTauri) return;
+		try {
+			const res = await tauriInvoke("virtual_devices");
+			containers = Array.isArray(res?.containers) ? res.containers : [];
+			vhds = Array.isArray(res?.vhds) ? res.vhds : [];
+		} catch {}
+	}
 	let ntfsPrompt = $state(null);
 	let smartModal = $state(null);
 	let smartLoading = $state(false);
@@ -217,11 +228,15 @@
 			const info = formatDriveError(error, !unmounting);
 			errorMsg = info.message;
 			errorRaw = info.raw;
+		} finally {
+			driveBusy = null;
 		}
-		finally { driveBusy = null; }
 	}
 
-	onMount(loadDrives);
+	onMount(() => {
+		loadDrives();
+		loadVirtualDevices();
+	});
 
 	$effect(() => {
 		if (!externalData || loading || driveBusy || mtpBusy) return;
@@ -342,7 +357,16 @@
 </script>
 
 <main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
-	<PageHeader class="p-3 px-4" title="Drives & Partitions" badge={`${allDrives.length} total`} error={errorMsg} errorRaw={errorRaw} onDismissError={() => { errorMsg = ""; errorRaw = ""; }}>
+	<PageHeader
+		class="p-3 px-4"
+		title="Drives & Partitions"
+		badge={`${allDrives.length} total`}
+		error={errorMsg}
+		{errorRaw}
+		onDismissError={() => {
+			errorMsg = "";
+			errorRaw = "";
+		}}>
 		<div class="flex items-center gap-3">
 			<div class="text-xs text-zinc-400 tabular-nums hidden sm:block">
 				<span class="text-zinc-200 font-medium">{mountedCount} mounted</span>
@@ -448,12 +472,7 @@
 											<span class="ml-auto text-xs text-zinc-400 tabular-nums shrink-0">{mounted}/{group.drives.length} mounted · {formatBytes(totalSize, 1)}</span>
 										</Button>
 										{#if smartDev}
-											<Button
-												variant="default"
-												size="xs"
-												onclick={() => openSmart(smartDev)}
-												title={`Inspect SMART health for ${smartDev}`}
-												class="shrink-0 flex items-center gap-1.5">
+											<Button variant="default" size="xs" onclick={() => openSmart(smartDev)} title={`Inspect SMART health for ${smartDev}`} class="shrink-0 flex items-center gap-1.5">
 												{@html icons.get("shieldKey", "size-3.5 text-zinc-400")}
 												<span>SMART</span>
 											</Button>
@@ -466,7 +485,10 @@
 									{@const usePct = getUsePct(drive)}
 									{@const isExpanded = expandedNode === drive.deviceNode}
 									{@const isHighlighted = activeHighlight === drive.deviceNode}
-									<tr data-drive-row={drive.deviceNode} onclick={() => toggleExpand(drive.deviceNode)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!drive.isMounted ? 'opacity-70 hover:opacity-100' : ''}">
+									<tr
+										data-drive-row={drive.deviceNode}
+										onclick={() => toggleExpand(drive.deviceNode)}
+										class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!drive.isMounted ? 'opacity-70 hover:opacity-100' : ''}">
 										<td class="py-2.5 pl-14 pr-2">
 											<div class="flex items-center gap-2 min-w-0">
 												<span class="text-xs text-zinc-200">{drive.deviceNode}</span>
@@ -493,16 +515,11 @@
 										</td>
 										<td class="py-2.5 px-3 text-xs text-zinc-200 text-right whitespace-nowrap tabular-nums">{drive.size}</td>
 										<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
-											{#if isTauri && !drive.hideFromUI && (drive.mountpoints ?? []).every(p => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
+											{#if isTauri && !drive.hideFromUI && (drive.mountpoints ?? []).every((p) => p.startsWith("/run/media/") || p.startsWith("/media/") || p.startsWith("/mnt/"))}
 												<!-- svelte-ignore a11y_click_events_have_key_events -->
 												<!-- svelte-ignore a11y_no_static_element_interactions -->
 												<div class="inline-flex items-center gap-1.5" onclick={(e) => e.stopPropagation()}>
-													<Button
-														variant="default"
-														size="xs"
-														disabled={driveBusy !== null}
-														onclick={() => blockAction(drive)}
-														class="shrink-0 flex items-center gap-1.5">
+													<Button variant="default" size="xs" disabled={driveBusy !== null} onclick={() => blockAction(drive)} class="shrink-0 flex items-center gap-1.5">
 														{@html icons.get("unmount", drive.isMounted ? "size-3.5 text-zinc-400" : "size-3.5 text-zinc-400 rotate-180")}
 														<span>{driveBusy === drive.deviceNode ? "Working..." : drive.isMounted ? "Unmount" : "Mount"}</span>
 													</Button>
@@ -562,7 +579,10 @@
 							{@const isExpanded = expandedNode === dev.id}
 							{@const isHighlighted = activeHighlight === dev.id}
 							{@const pct = dev.sizeBytes > 0 ? Math.min(100, (dev.usedBytes / dev.sizeBytes) * 100) : 0}
-							<tr data-drive-row={dev.id} onclick={() => toggleExpand(dev.id)} class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!dev.authorized ? 'opacity-75 hover:opacity-100' : ''}">
+							<tr
+								data-drive-row={dev.id}
+								onclick={() => toggleExpand(dev.id)}
+								class="hover:bg-white/5 text-zinc-300 cursor-pointer {isHighlighted ? 'drive-blink' : isExpanded ? 'bg-white/3 transition-colors' : 'transition-colors'} {!dev.authorized ? 'opacity-75 hover:opacity-100' : ''}">
 								<td class="py-2.5 pl-4 pr-2">
 									<div class="flex items-center gap-2 min-w-0">
 										<span class="shrink-0 text-zinc-400">{@html icons.get("android", "size-4")}</span>
@@ -773,6 +793,104 @@
 
 		<div class="flex flex-col gap-2.5 pt-2 border-t border-white/5">
 			<div class="flex items-center justify-between gap-2 px-1">
+				<span class="text-xs font-medium text-zinc-300">Containers (Docker / Podman)</span>
+				<span class="text-xs text-zinc-400 tabular-nums">
+					{containers.length ? `${containers.length} found` : "None detected"}
+				</span>
+			</div>
+			{#if !containers.length}
+				<div class="px-4 py-3 text-xs text-zinc-500">No Docker or Podman containers found.</div>
+			{:else}
+				<div class="h-64 overflow-y-auto">
+					<table class="w-full text-left border-collapse text-sm">
+						<thead class="sticky top-0 z-10 bg-zinc-950 text-xs tracking-wider text-zinc-400">
+							<tr>
+								<th class="py-2 pl-4 pr-2 font-medium">Container</th>
+								<th class="py-2 px-3 font-medium">Image</th>
+								<th class="py-2 px-3 font-medium">Status</th>
+								<th class="py-2 pl-3 pr-4 font-medium text-right">Actions</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-white/5">
+							{#each containers as c (c.id || c.name)}
+								<tr class="hover:bg-white/5 transition-colors text-zinc-300">
+									<td class="py-2.5 pl-4 pr-2 max-w-0">
+										<div class="flex items-center gap-2.5 min-w-0">
+											<span class="shrink-0 text-zinc-400">{@html icons.get("squareStack3", "size-4")}</span>
+											<div class="min-w-0">
+												<div class="text-zinc-100 text-xs truncate">{c.name}</div>
+												<div class="text-xs text-zinc-500 capitalize">{c.engine} · {c.id}</div>
+											</div>
+										</div>
+									</td>
+									<td class="py-2.5 px-3 text-xs text-zinc-400 truncate max-w-48">{c.image || "—"}</td>
+									<td class="py-2.5 px-3 text-xs whitespace-nowrap">
+										<span class={c.running ? "text-emerald-400" : "text-zinc-500"}>{c.status || c.state}</span>
+									</td>
+									<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
+										<Button variant="default" size="xs" disabled={!c.running} onclick={() => onOpenPath(c.path)} title={c.running ? c.path : "Start container to browse"} class="inline-flex items-center gap-1.5 disabled:opacity-40">
+											<span>Open</span>
+											{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45")}
+										</Button>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</div>
+
+		<div class="flex flex-col gap-2.5 pt-2 border-t border-white/5">
+			<div class="flex items-center justify-between gap-2 px-1">
+				<span class="text-xs font-medium text-zinc-300">VM Disks & VHDs</span>
+				<span class="text-xs text-zinc-400 tabular-nums">
+					{vhds.length ? `${vhds.length} found` : "None indexed"}
+				</span>
+			</div>
+			{#if !vhds.length}
+				<div class="px-4 py-3 text-xs text-zinc-500">No VHD, VHDX, VMDK, VDI, QCOW2, or ISO images found in the index.</div>
+			{:else}
+				<div class="h-64 overflow-y-auto">
+					<table class="w-full text-left border-collapse text-sm">
+						<thead class="sticky top-0 z-10 bg-zinc-950 text-xs tracking-wider text-zinc-400">
+							<tr>
+								<th class="py-2 pl-4 pr-2 font-medium">Image</th>
+								<th class="py-2 px-3 font-medium">Format</th>
+								<th class="py-2 px-3 font-medium text-right">Size</th>
+								<th class="py-2 pl-3 pr-4 font-medium text-right">Actions</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-white/5">
+							{#each vhds as img (img.path)}
+								<tr class="hover:bg-white/5 transition-colors text-zinc-300">
+									<td class="py-2.5 pl-4 pr-2 max-w-0">
+										<div class="flex items-center gap-2.5 min-w-0">
+											<span class="shrink-0 text-zinc-400">{@html icons.get("drive", "size-4")}</span>
+											<div class="min-w-0">
+												<div class="text-zinc-100 text-xs truncate">{img.name}</div>
+												<div class="text-xs text-zinc-500 truncate" title={img.path}>{img.parent}</div>
+											</div>
+										</div>
+									</td>
+									<td class="py-2.5 px-3 text-xs text-zinc-400 whitespace-nowrap">{img.format || "—"}</td>
+									<td class="py-2.5 px-3 text-xs text-zinc-300 text-right tabular-nums whitespace-nowrap">{formatBytes(img.sizeBytes || 0, 1)}</td>
+									<td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
+										<Button variant="default" size="xs" onclick={() => onOpenPath(img.openPath)} title={img.openPath} class="inline-flex items-center gap-1.5">
+											<span>Browse</span>
+											{@html icons.get("arrowTop", "size-3 text-zinc-400 rotate-45")}
+										</Button>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</div>
+
+		<div class="flex flex-col gap-2.5 pt-2 border-t border-white/5">
+			<div class="flex items-center justify-between gap-2 px-1">
 				<span class="text-xs font-medium text-zinc-300">Swap</span>
 				<span class="text-xs text-zinc-400 tabular-nums">
 					{#if allSwaps.length}
@@ -839,13 +957,13 @@
 	</div>
 
 	<NtfsModal
-	info={ntfsPrompt}
-	busy={driveBusy !== null}
-	onChoose={(mode) => {
-		const drive = ntfsPrompt?.drive;
-		if (drive) blockAction(drive, mode);
-	}}
-	onClose={() => (ntfsPrompt = null)} />
+		info={ntfsPrompt}
+		busy={driveBusy !== null}
+		onChoose={(mode) => {
+			const drive = ntfsPrompt?.drive;
+			if (drive) blockAction(drive, mode);
+		}}
+		onClose={() => (ntfsPrompt = null)} />
 
 	<UnmountBusyModal
 		info={busyPrompt}
@@ -857,7 +975,7 @@
 		}}
 		onClose={() => (busyPrompt = null)} />
 
-{#if smartModal}
+	{#if smartModal}
 		<Modal
 			size="xl"
 			positioned="absolute"
@@ -880,234 +998,220 @@
 						{@html icons.get("rotateLeft", "size-4")}
 					</Button>
 				{:else}
-					<Button
-						variant="icon"
-						size="icon-lg"
-						disabled={smartLoading}
-						onclick={() => openSmart(smartModal, { refresh: true })}
-						title="Retry">
+					<Button variant="icon" size="icon-lg" disabled={smartLoading} onclick={() => openSmart(smartModal, { refresh: true })} title="Retry">
 						{@html icons.get("rotateLeft", "size-4")}
 					</Button>
 				{/if}
 			{/snippet}
 
-				{#if smartData?.ok && smartTabs.length > 1}
-					<div class="px-6 mb-4 flex items-center justify-between gap-3 shrink-0">
-						<Tabs bind:value={smartTab} items={smartTabs} class="scale-75 -ml-9" />
-						{#if smartData.cached}
-							<Button
-								variant="pill"
-								size="none"
-								disabled={smartAuthenticating}
-								onclick={() => openSmart(smartModal, { elevated: true, refresh: true })}
-								class="px-3.5 py-2 border border-white/5 text-xs text-zinc-200 shrink-0">
-								{smartAuthenticating ? "Waiting for system prompt…" : "Update snapshot"}
-							</Button>
+			{#if smartData?.ok && smartTabs.length > 1}
+				<div class="px-6 mb-4 flex items-center justify-between gap-3 shrink-0">
+					<Tabs bind:value={smartTab} items={smartTabs} class="scale-75 -ml-9" />
+					{#if smartData.cached}
+						<Button variant="pill" size="none" disabled={smartAuthenticating} onclick={() => openSmart(smartModal, { elevated: true, refresh: true })} class="px-3.5 py-2 border border-white/5 text-xs text-zinc-200 shrink-0">
+							{smartAuthenticating ? "Waiting for system prompt…" : "Update snapshot"}
+						</Button>
+					{/if}
+				</div>
+			{/if}
+
+			<div use:hoverScroll class="px-6 pb-6 overflow-y-auto max-h-[60vh] flex flex-col gap-5 min-h-0 select-text">
+				{#if smartLoading}
+					<div class="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-2xl overflow-hidden">
+						{#each Array(4) as _}
+							<div class="h-18 bg-white/5 animate-pulse"></div>
+						{/each}
+					</div>
+					<div class="flex flex-col gap-0.5 rounded-2xl overflow-hidden">
+						{#each Array(5) as _}
+							<div class="h-10 bg-white/3 animate-pulse"></div>
+						{/each}
+					</div>
+				{:else if smartData && !smartData.ok}
+					<div class="p-6 rounded-2xl bg-white/5 flex flex-col items-start gap-3">
+						<div class="flex items-center gap-2.5 text-sm font-medium {smartData.permissionDenied ? 'text-zinc-100' : 'text-red-400'}">
+							<span class="size-8 rounded-full bg-white/5 flex items-center justify-center text-zinc-300 shrink-0">
+								{@html icons.get(smartData.permissionDenied ? "shieldKey" : "caution", "size-4")}
+							</span>
+							<span>{smartData.permissionDenied ? "Permission required" : "Unable to read SMART data"}</span>
+						</div>
+						<p class="text-xs text-zinc-300 leading-relaxed">{smartData.error}</p>
+						{#if smartData.hint}
+							<p class="text-xs text-zinc-500 leading-relaxed">{smartData.hint}</p>
+						{/if}
+						{#if smartData.permissionDenied}
+							<div class="pt-1 flex items-center gap-2">
+								<Button variant="pill-primary" size="md" disabled={smartAuthenticating} onclick={() => openSmart(smartModal, { elevated: true, refresh: true })} class="gap-2">
+									{@html icons.get("shieldKey", "size-3.5")}
+									<span>{smartAuthenticating ? "Waiting for authentication…" : "Request access"}</span>
+								</Button>
+							</div>
 						{/if}
 					</div>
-				{/if}
-
-				<div use:hoverScroll class="px-6 pb-6 overflow-y-auto max-h-[60vh] flex flex-col gap-5 min-h-0 select-text">
-					{#if smartLoading}
-						<div class="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-2xl overflow-hidden">
-							{#each Array(4) as _}
-								<div class="h-18 bg-white/5 animate-pulse"></div>
-							{/each}
-						</div>
-						<div class="flex flex-col gap-0.5 rounded-2xl overflow-hidden">
-							{#each Array(5) as _}
-								<div class="h-10 bg-white/3 animate-pulse"></div>
-							{/each}
-						</div>
-					{:else if smartData && !smartData.ok}
-						<div class="p-6 rounded-2xl bg-white/5 flex flex-col items-start gap-3">
-							<div class="flex items-center gap-2.5 text-sm font-medium {smartData.permissionDenied ? 'text-zinc-100' : 'text-red-400'}">
-								<span class="size-8 rounded-full bg-white/5 flex items-center justify-center text-zinc-300 shrink-0">
-									{@html icons.get(smartData.permissionDenied ? "shieldKey" : "caution", "size-4")}
+				{:else if smartData?.ok}
+					{#if smartTab === "Overview"}
+						<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1 rounded-2xl overflow-hidden min-h-fit">
+							<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
+								<span class="text-xs text-zinc-500">Health</span>
+								<span class="text-sm font-medium {smartData.passed === false ? 'text-red-400' : smartData.passed === true ? 'text-emerald-300' : 'text-zinc-200'}">
+									{smartData.passed === true ? "Healthy" : smartData.passed === false ? "Failing" : "Unknown"}
 								</span>
-								<span>{smartData.permissionDenied ? "Permission required" : "Unable to read SMART data"}</span>
 							</div>
-							<p class="text-xs text-zinc-300 leading-relaxed">{smartData.error}</p>
-							{#if smartData.hint}
-								<p class="text-xs text-zinc-500 leading-relaxed">{smartData.hint}</p>
-							{/if}
-							{#if smartData.permissionDenied}
-								<div class="pt-1 flex items-center gap-2">
-									<Button
-										variant="pill-primary"
-										size="md"
-										disabled={smartAuthenticating}
-										onclick={() => openSmart(smartModal, { elevated: true, refresh: true })}
-										class="gap-2">
-										{@html icons.get("shieldKey", "size-3.5")}
-										<span>{smartAuthenticating ? "Waiting for authentication…" : "Request access"}</span>
-									</Button>
-								</div>
-							{/if}
+							<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
+								<span class="text-xs text-zinc-500">Temperature</span>
+								<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.temperature != null ? `${smartData.temperature} °C` : "—"}</span>
+							</div>
+							<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
+								<span class="text-xs text-zinc-500">Power-on time</span>
+								<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.powerOnHours != null ? `${smartData.powerOnHours.toLocaleString()} h` : "—"}</span>
+							</div>
+							<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
+								<span class="text-xs text-zinc-500">Power cycles</span>
+								<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.powerCycles != null ? smartData.powerCycles.toLocaleString() : "—"}</span>
+							</div>
 						</div>
-					{:else if smartData?.ok}
-						{#if smartTab === "Overview"}
-							<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1 rounded-2xl overflow-hidden min-h-fit">
-								<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
-									<span class="text-xs text-zinc-500">Health</span>
-									<span class="text-sm font-medium {smartData.passed === false ? 'text-red-400' : smartData.passed === true ? 'text-emerald-300' : 'text-zinc-200'}">
-										{smartData.passed === true ? "Healthy" : smartData.passed === false ? "Failing" : "Unknown"}
-									</span>
+
+						{#if smartData.nvme?.percentageUsed != null}
+							{@const wear = Math.min(100, Math.max(0, smartData.nvme.percentageUsed))}
+							<div class="flex flex-col gap-2">
+								<div class="flex items-center justify-between text-xs px-1">
+									<span class="text-zinc-400">Drive life used</span>
+									<span class="text-zinc-200 tabular-nums">{smartData.nvme.percentageUsed}%</span>
 								</div>
-								<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
-									<span class="text-xs text-zinc-500">Temperature</span>
-									<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.temperature != null ? `${smartData.temperature} °C` : "—"}</span>
-								</div>
-								<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
-									<span class="text-xs text-zinc-500">Power-on time</span>
-									<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.powerOnHours != null ? `${smartData.powerOnHours.toLocaleString()} h` : "—"}</span>
-								</div>
-								<div class="p-3.5 bg-zinc-950/60 flex flex-col gap-0.5 rounded-sm">
-									<span class="text-xs text-zinc-500">Power cycles</span>
-									<span class="text-sm font-medium text-zinc-100 tabular-nums">{smartData.powerCycles != null ? smartData.powerCycles.toLocaleString() : "—"}</span>
-								</div>
+								<Progress progress={wear} paused={true} class="gap-1" />
 							</div>
+						{/if}
 
-							{#if smartData.nvme?.percentageUsed != null}
-								{@const wear = Math.min(100, Math.max(0, smartData.nvme.percentageUsed))}
-								<div class="flex flex-col gap-2">
-									<div class="flex items-center justify-between text-xs px-1">
-										<span class="text-zinc-400">Drive life used</span>
-										<span class="text-zinc-200 tabular-nums">{smartData.nvme.percentageUsed}%</span>
+						<div class="flex flex-col">
+							<span class="text-xs text-zinc-400 pl-1 mb-2">Device information</span>
+							<div class="flex flex-col gap-0.5">
+								{#each [["Model", smartData.model], ["Family", smartData.family], ["Serial number", smartData.serial], ["Firmware", smartData.firmware], ["Capacity", smartData.capacity], ["Sector size", smartData.sectorSize], ["Interface", [smartData.interfaceSpeed, smartData.version]
+											.filter(Boolean)
+											.join(" · ") || null], ["Form factor", smartData.formFactor], ["Media", smartData.rotationRate === 0 ? "Solid state (SSD)" : smartData.rotationRate ? `${smartData.rotationRate} RPM` : smartData.protocol]].filter(([, v]) => v != null && v !== "") as [label, value] (label)}
+									<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-center justify-between gap-4 text-xs">
+										<span class="text-zinc-500 shrink-0">{label}</span>
+										<span class="text-zinc-200 text-right break-all tabular-nums">{value}</span>
 									</div>
-									<Progress progress={wear} paused={true} class="gap-1" />
-								</div>
-							{/if}
-
+								{/each}
+							</div>
+						</div>
+					{:else if smartTab === "Details"}
+						{#if smartData.nvme}
+							{@const n = smartData.nvme}
 							<div class="flex flex-col">
-								<span class="text-xs text-zinc-400 pl-1 mb-2">Device information</span>
+								<span class="text-xs text-zinc-400 pl-1 mb-2">NVMe health log</span>
 								<div class="flex flex-col gap-0.5">
-									{#each [["Model", smartData.model], ["Family", smartData.family], ["Serial number", smartData.serial], ["Firmware", smartData.firmware], ["Capacity", smartData.capacity], ["Sector size", smartData.sectorSize], ["Interface", [smartData.interfaceSpeed, smartData.version]
-												.filter(Boolean)
-												.join(" · ") || null], ["Form factor", smartData.formFactor], ["Media", smartData.rotationRate === 0 ? "Solid state (SSD)" : smartData.rotationRate ? `${smartData.rotationRate} RPM` : smartData.protocol]].filter(([, v]) => v != null && v !== "") as [label, value] (label)}
+									{#each [["Critical warning", n.criticalWarning > 0 ? `0x${n.criticalWarning.toString(16)}` : "None", n.criticalWarning > 0], ["Life used", n.percentageUsed != null ? `${n.percentageUsed}%` : null, n.percentageUsed >= 90], ["Available spare", n.availableSpare != null ? `${n.availableSpare}%${n.availableSpareThreshold != null ? ` (threshold ${n.availableSpareThreshold}%)` : ""}` : null, false], ["Data read", n.dataRead, false], ["Data written", n.dataWritten, false], ["Unsafe shutdowns", n.unsafeShutdowns != null ? n.unsafeShutdowns.toLocaleString() : null, false], ["Media errors", n.mediaErrors != null ? n.mediaErrors.toLocaleString() : null, n.mediaErrors > 0], ["Error log entries", n.numErrLogEntries != null ? n.numErrLogEntries.toLocaleString() : null, false], ["Controller busy time", n.controllerBusyTime != null ? `${n.controllerBusyTime.toLocaleString()} min` : null, false]].filter(([, v]) => v != null) as [label, value, alert] (label)}
 										<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-center justify-between gap-4 text-xs">
 											<span class="text-zinc-500 shrink-0">{label}</span>
-											<span class="text-zinc-200 text-right break-all tabular-nums">{value}</span>
+											<span class="tabular-nums text-right {alert ? 'text-red-400' : 'text-zinc-200'}">{value}</span>
 										</div>
 									{/each}
 								</div>
 							</div>
-						{:else if smartTab === "Details"}
-							{#if smartData.nvme}
-								{@const n = smartData.nvme}
-								<div class="flex flex-col">
-									<span class="text-xs text-zinc-400 pl-1 mb-2">NVMe health log</span>
-									<div class="flex flex-col gap-0.5">
-										{#each [["Critical warning", n.criticalWarning > 0 ? `0x${n.criticalWarning.toString(16)}` : "None", n.criticalWarning > 0], ["Life used", n.percentageUsed != null ? `${n.percentageUsed}%` : null, n.percentageUsed >= 90], ["Available spare", n.availableSpare != null ? `${n.availableSpare}%${n.availableSpareThreshold != null ? ` (threshold ${n.availableSpareThreshold}%)` : ""}` : null, false], ["Data read", n.dataRead, false], ["Data written", n.dataWritten, false], ["Unsafe shutdowns", n.unsafeShutdowns != null ? n.unsafeShutdowns.toLocaleString() : null, false], ["Media errors", n.mediaErrors != null ? n.mediaErrors.toLocaleString() : null, n.mediaErrors > 0], ["Error log entries", n.numErrLogEntries != null ? n.numErrLogEntries.toLocaleString() : null, false], ["Controller busy time", n.controllerBusyTime != null ? `${n.controllerBusyTime.toLocaleString()} min` : null, false]].filter(([, v]) => v != null) as [label, value, alert] (label)}
-											<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-center justify-between gap-4 text-xs">
-												<span class="text-zinc-500 shrink-0">{label}</span>
-												<span class="tabular-nums text-right {alert ? 'text-red-400' : 'text-zinc-200'}">{value}</span>
-											</div>
-										{/each}
-									</div>
-								</div>
-							{/if}
+						{/if}
 
-							{#if smartData.ata?.length}
-								<div class="flex flex-col">
-									<span class="text-xs text-zinc-400 pl-1 mb-2">SMART attributes</span>
-									<div class="rounded-xl bg-zinc-950/60 overflow-x-auto">
-										<table class="w-full text-left border-collapse text-xs">
-											<thead class="bg-zinc-900/50 text-zinc-400">
-												<tr>
-													<th class="py-2 pl-4 pr-2 font-medium">ID</th>
-													<th class="py-2 px-2 font-medium">Attribute</th>
-													<th class="py-2 px-2 font-medium text-right">Value</th>
-													<th class="py-2 px-2 font-medium text-right">Worst</th>
-													<th class="py-2 px-2 font-medium text-right">Thresh</th>
-													<th class="py-2 px-2 font-medium hidden sm:table-cell">Type</th>
-													<th class="py-2 px-2 font-medium hidden md:table-cell">Updated</th>
-													<th class="py-2 pl-2 pr-4 font-medium text-right">Raw</th>
+						{#if smartData.ata?.length}
+							<div class="flex flex-col">
+								<span class="text-xs text-zinc-400 pl-1 mb-2">SMART attributes</span>
+								<div class="rounded-xl bg-zinc-950/60 overflow-x-auto">
+									<table class="w-full text-left border-collapse text-xs">
+										<thead class="bg-zinc-900/50 text-zinc-400">
+											<tr>
+												<th class="py-2 pl-4 pr-2 font-medium">ID</th>
+												<th class="py-2 px-2 font-medium">Attribute</th>
+												<th class="py-2 px-2 font-medium text-right">Value</th>
+												<th class="py-2 px-2 font-medium text-right">Worst</th>
+												<th class="py-2 px-2 font-medium text-right">Thresh</th>
+												<th class="py-2 px-2 font-medium hidden sm:table-cell">Type</th>
+												<th class="py-2 px-2 font-medium hidden md:table-cell">Updated</th>
+												<th class="py-2 pl-2 pr-4 font-medium text-right">Raw</th>
+											</tr>
+										</thead>
+										<tbody class="divide-y divide-white/5 tabular-nums">
+											{#each smartData.ata as attr (attr.id)}
+												<tr class="hover:bg-white/5 transition-colors {attr.failed ? 'text-red-400' : 'text-zinc-300'}">
+													<td class="py-2 pl-4 pr-2 text-zinc-500">{attr.id}</td>
+													<td class="py-2 px-2">{attr.name}</td>
+													<td class="py-2 px-2 text-right">{attr.value}</td>
+													<td class="py-2 px-2 text-right text-zinc-400">{attr.worst}</td>
+													<td class="py-2 px-2 text-right text-zinc-500">{attr.thresh}</td>
+													<td class="py-2 px-2 text-zinc-500 hidden sm:table-cell">{attr.type}</td>
+													<td class="py-2 px-2 text-zinc-500 hidden md:table-cell">{attr.updated}</td>
+													<td class="py-2 pl-2 pr-4 text-right">{attr.raw}</td>
 												</tr>
-											</thead>
-											<tbody class="divide-y divide-white/5 tabular-nums">
-												{#each smartData.ata as attr (attr.id)}
-													<tr class="hover:bg-white/5 transition-colors {attr.failed ? 'text-red-400' : 'text-zinc-300'}">
-														<td class="py-2 pl-4 pr-2 text-zinc-500">{attr.id}</td>
-														<td class="py-2 px-2">{attr.name}</td>
-														<td class="py-2 px-2 text-right">{attr.value}</td>
-														<td class="py-2 px-2 text-right text-zinc-400">{attr.worst}</td>
-														<td class="py-2 px-2 text-right text-zinc-500">{attr.thresh}</td>
-														<td class="py-2 px-2 text-zinc-500 hidden sm:table-cell">{attr.type}</td>
-														<td class="py-2 px-2 text-zinc-500 hidden md:table-cell">{attr.updated}</td>
-														<td class="py-2 pl-2 pr-4 text-right">{attr.raw}</td>
-													</tr>
-												{/each}
-											</tbody>
-										</table>
-									</div>
+											{/each}
+										</tbody>
+									</table>
 								</div>
-							{/if}
-
-							{#if smartData.selfTests?.length}
-								<div class="flex flex-col">
-									<span class="text-xs text-zinc-400 pl-1 mb-2">Self-tests</span>
-									<div class="flex flex-col gap-0.5">
-										{#each smartData.selfTests as test, idx (idx)}
-											<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-center justify-between gap-4 text-xs">
-												<span class="text-zinc-200">{test.type}</span>
-												<span class="text-zinc-400 tabular-nums text-right">{test.status}{test.hours != null ? ` · ${test.hours.toLocaleString()} h` : ""}</span>
-											</div>
-										{/each}
-									</div>
-								</div>
-							{/if}
-
-							{#if smartData.messages?.length}
-								<div class="flex flex-col">
-									<span class="text-xs text-zinc-400 pl-1 mb-2">Messages</span>
-									<div class="flex flex-col gap-0.5">
-										{#each smartData.messages as msg, idx (idx)}
-											<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 text-xs {msg.severity === 'error' ? 'text-red-400' : 'text-zinc-400'}">
-												{msg.string}
-											</div>
-										{/each}
-									</div>
-								</div>
-							{/if}
-						{:else if smartTab === "All fields" && smartData.raw}
-							<div class="flex flex-col gap-3">
-								<div class="flex items-center gap-2">
-									<input type="text" bind:value={smartFilter} placeholder="Filter fields…" class="grow min-w-0 px-3 py-2 bg-white/5 rounded-lg text-xs text-zinc-200 placeholder:text-zinc-500 outline-none" />
-									<Button variant="default" size="none" onclick={copySmartJson} class="px-3 py-2 text-xs shrink-0">
-										{smartCopied ? "Copied" : "Copy JSON"}
-									</Button>
-									<Button variant="default" size="none" onclick={() => (smartShowRaw = !smartShowRaw)} class="px-3 py-2 text-xs shrink-0">
-										{smartShowRaw ? "List" : "JSON"}
-									</Button>
-								</div>
-
-								{#if smartShowRaw}
-									<pre class="p-4 rounded-xl bg-zinc-950/60 text-xs text-zinc-300 overflow-x-auto max-h-96 whitespace-pre-wrap break-all font-sans">{JSON.stringify(smartData.raw, null, 2)}</pre>
-								{:else}
-									<div class="flex flex-col gap-0.5">
-										{#each allSmartRows as [key, val] (key)}
-											<div class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-start justify-between gap-4 text-xs hover:bg-white/5 transition-colors">
-												<span class="text-zinc-500 break-all w-1/2">{key}</span>
-												<span class="text-zinc-200 break-all text-right tabular-nums w-1/2">{val}</span>
-											</div>
-										{/each}
-										{#if allSmartRows.length === 0}
-											<div class="py-8 text-center text-xs text-zinc-500">No matching fields</div>
-										{/if}
-									</div>
-								{/if}
 							</div>
 						{/if}
+
+						{#if smartData.selfTests?.length}
+							<div class="flex flex-col">
+								<span class="text-xs text-zinc-400 pl-1 mb-2">Self-tests</span>
+								<div class="flex flex-col gap-0.5">
+									{#each smartData.selfTests as test, idx (idx)}
+										<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-center justify-between gap-4 text-xs">
+											<span class="text-zinc-200">{test.type}</span>
+											<span class="text-zinc-400 tabular-nums text-right">{test.status}{test.hours != null ? ` · ${test.hours.toLocaleString()} h` : ""}</span>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if smartData.messages?.length}
+							<div class="flex flex-col">
+								<span class="text-xs text-zinc-400 pl-1 mb-2">Messages</span>
+								<div class="flex flex-col gap-0.5">
+									{#each smartData.messages as msg, idx (idx)}
+										<div class="px-4 py-2.5 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 text-xs {msg.severity === 'error' ? 'text-red-400' : 'text-zinc-400'}">
+											{msg.string}
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{:else if smartTab === "All fields" && smartData.raw}
+						<div class="flex flex-col gap-3">
+							<div class="flex items-center gap-2">
+								<input type="text" bind:value={smartFilter} placeholder="Filter fields…" class="grow min-w-0 px-3 py-2 bg-white/5 rounded-lg text-xs text-zinc-200 placeholder:text-zinc-500 outline-none" />
+								<Button variant="default" size="none" onclick={copySmartJson} class="px-3 py-2 text-xs shrink-0">
+									{smartCopied ? "Copied" : "Copy JSON"}
+								</Button>
+								<Button variant="default" size="none" onclick={() => (smartShowRaw = !smartShowRaw)} class="px-3 py-2 text-xs shrink-0">
+									{smartShowRaw ? "List" : "JSON"}
+								</Button>
+							</div>
+
+							{#if smartShowRaw}
+								<pre class="p-4 rounded-xl bg-zinc-950/60 text-xs text-zinc-300 overflow-x-auto max-h-96 whitespace-pre-wrap break-all font-sans">{JSON.stringify(smartData.raw, null, 2)}</pre>
+							{:else}
+								<div class="flex flex-col gap-0.5">
+									{#each allSmartRows as [key, val] (key)}
+										<div class="px-4 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950/60 flex items-start justify-between gap-4 text-xs hover:bg-white/5 transition-colors">
+											<span class="text-zinc-500 break-all w-1/2">{key}</span>
+											<span class="text-zinc-200 break-all text-right tabular-nums w-1/2">{val}</span>
+										</div>
+									{/each}
+									{#if allSmartRows.length === 0}
+										<div class="py-8 text-center text-xs text-zinc-500">No matching fields</div>
+									{/if}
+								</div>
+							{/if}
+						</div>
 					{/if}
-				</div>
+				{/if}
+			</div>
 		</Modal>
 	{/if}
 </main>
 
 <style>
 	@keyframes drive-blink {
-		0%, 100% {
+		0%,
+		100% {
 			background-color: transparent;
 		}
 		50% {

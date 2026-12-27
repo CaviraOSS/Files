@@ -6,11 +6,13 @@ export const CHROME_IMAGE_EXTS = new Set([
 	"png", "jpg", "jpeg", "jfif", "pjpeg", "pjp", "webp", "avif",
 	"gif", "svg", "svgz", "apng", "bmp", "ico", "cur", "tif", "tiff"
 ]);
-const ARCHIVE_SUFFIXES = [".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar", ".gz", ".gzip", ".iso", ".zip", ".apk", ".jar", ".7z", ".rar"];
+const ARCHIVE_SUFFIXES = [".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar", ".gz", ".gzip", ".iso", ".zip", ".apk", ".jar", ".7z", ".rar", ".vhd", ".vhdx", ".vmdk", ".vdi", ".qcow2", ".qcow", ".ova", ".ovf", ".img", ".raw", ".box"];
 
 export const isMtpPath = (val) => typeof val === "string" && /^\/mtp(?:\/|$)/.test(val);
 export const isAdbPath = (val) => typeof val === "string" && /^\/adb(?:\/|$)/.test(val);
-export const isRemotePath = (val) => isMtpPath(val) || isAdbPath(val);
+export const isDockerPath = (val) => typeof val === "string" && /^\/docker(?:\/|$)/.test(val);
+export const isVhdPath = (val) => typeof val === "string" && /^\/vhd(?:\/|$)/.test(val);
+export const isRemotePath = (val) => isMtpPath(val) || isAdbPath(val) || isDockerPath(val) || isVhdPath(val);
 
 export async function apiOpenMtpFile(filePath, app = null) {
 	await apiFsAction({ action: "copy-temp", paths: [filePath] });
@@ -20,7 +22,12 @@ export async function apiOpenMtpFile(filePath, app = null) {
 export const isWinPath = (val) => typeof val === "string" && /^[a-zA-Z]:(?:[\\/]|$)/.test(val.trim());
 
 export function normalizeDirPath(raw) {
-	let clean = (raw || "/").trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+	let clean = (raw || "/").trim().replace(/\\/g, "/");
+	if (/^docker:/i.test(clean)) clean = `/docker/${clean.replace(/^docker:\/*/i, "")}`;
+	else if (/^vhd:/i.test(clean)) clean = `/vhd/${clean.replace(/^vhd:\/*/i, "")}`;
+	else if (/^adb:/i.test(clean)) clean = `/adb/${clean.replace(/^adb:\/*/i, "")}`;
+	else if (/^mtp:/i.test(clean)) clean = `/mtp/${clean.replace(/^mtp:\/*/i, "")}`;
+	clean = clean.replace(/\/+/g, "/");
 	if (isWinPath(clean)) {
 		if (/^[a-zA-Z]:\/?$/.test(clean)) return `${clean[0].toUpperCase()}:/`;
 		return clean.endsWith("/") ? clean.slice(0, -1) : clean;
@@ -83,8 +90,14 @@ export function getFileExtension(item) {
 }
 
 export function isArchiveFile(item) {
+	if (!item || item.isDirectory) return false;
 	const name = item?.name?.toLowerCase() || "";
-	return !item?.isDirectory && ARCHIVE_SUFFIXES.some((suffix) => name.endsWith(suffix));
+	if (name.endsWith(".img")) {
+		const mime = (item.mime || item.mimeType || "").toLowerCase();
+		if (mime.startsWith("image/")) return false;
+		return true;
+	}
+	return ARCHIVE_SUFFIXES.some((suffix) => name.endsWith(suffix));
 }
 
 export function getArchiveVirtualPath(filePath) {
@@ -112,6 +125,7 @@ export function isSupportedImage(item) {
 	if (!item || item.isDirectory) return false;
 	const mime = (item.mime || item.mimeType || "").toLowerCase();
 	if (mime.startsWith("image/")) return true;
+	if (getFileExtension(item) === "img") return false;
 	return CHROME_IMAGE_EXTS.has(getFileExtension(item));
 }
 

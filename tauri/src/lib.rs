@@ -17,6 +17,7 @@ mod state;
 mod stats;
 mod trash;
 mod updater;
+mod virtual_fs;
 
 use state::AppState;
 use tauri::Manager;
@@ -310,6 +311,8 @@ pub fn run() {
             stats::manage_items,
             stats::manage_delete,
             app_usage::apps_storage_usage,
+            app_usage::app_clear_data,
+            virtual_fs::virtual_devices,
             quickshare::quickshare_get,
             quickshare::quickshare_post,
             quickshare::quickshare_status,

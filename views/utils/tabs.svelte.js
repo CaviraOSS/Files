@@ -155,6 +155,19 @@ class TabManager {
 		}
 	}
 
+	reorderTab(fromId, toId, side = "before") {
+		if (!fromId || !toId || fromId === toId) return;
+		const fromIdx = this.tabs.findIndex((t) => t.id === fromId);
+		if (fromIdx < 0) return;
+		const next = [...this.tabs];
+		const [moved] = next.splice(fromIdx, 1);
+		let toIdx = next.findIndex((t) => t.id === toId);
+		if (toIdx < 0) return;
+		if (side === "after") toIdx += 1;
+		next.splice(toIdx, 0, moved);
+		this.tabs = next;
+	}
+
 	changeMode(mode) {
 		if (this.currentMode === mode || !this.activeTab) return;
 		this.activeTab.mode = mode;

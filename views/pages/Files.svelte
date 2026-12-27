@@ -12,7 +12,9 @@
 	import ExplorerToolbar from "./Files/Toolbar.svelte";
 	import ExplorerViewport from "./Files/Viewport.svelte";
 	import DetailsSidebar from "./Files/Details.svelte";
+	import MediaViewer from "#lib/components/MediaViewer.svelte";
 	import QuickshareModal from "#lib/includes/Quickshare.svelte";
+	import { isVideoFile } from "#lib/utils/media.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -23,6 +25,9 @@
 		getFileExtension,
 		getArchiveVirtualPath,
 		isArchiveFile,
+		isSupportedImage,
+		isAudioFile,
+		isMtpPath,
 		isRemotePath,
 		formatSize,
 		formatDate,
@@ -174,6 +179,89 @@
 	let focusedKey = $state(null);
 	let anchorKey = $state(null);
 	let showDetails = $state(false);
+	let detailsOverrideItem = $state(null);
+	let viewerItem = $state(null);
+	let openMediaInApp = $state(true);
+
+	function revealKeys(keys) {
+		const list = (keys || []).filter(Boolean);
+		if (!list.length) return;
+		detailsOverrideItem = null;
+		selectedKeys = new Set(list);
+		focusedKey = list[0];
+		anchorKey = list[0];
+		tick().then(() => {
+			explorerEl?.querySelector(`[data-item-key="${CSS.escape(list[0])}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+		});
+	}
+
+	function patchRemovePaths(paths) {
+		const rem = new Set((paths || []).map((p) => normalizeDirPath(p)));
+		if (!rem.size) return;
+		files = files.filter((f) => !rem.has(normalizeDirPath(getItemFullPath(f, directory))));
+		const nextSel = new Set([...selectedKeys].filter((k) => !rem.has(normalizeDirPath(k))));
+		selectedKeys = nextSel;
+		if (focusedKey && rem.has(normalizeDirPath(focusedKey))) {
+			focusedKey = [...nextSel][0] ?? null;
+		}
+		if (detailsOverrideItem && rem.has(normalizeDirPath(detailsOverrideItem.path || ""))) {
+			detailsOverrideItem = null;
+		}
+	}
+
+	function patchRenameItem(item, newName) {
+		const oldPath = getItemFullPath(item, directory);
+		const sep = oldPath.includes("\\") && !oldPath.includes("/") ? "\\" : "/";
+		const newPath = directory === "/" ? `/${newName}` : `${directory.replace(/[\\/]+$/, "")}${sep}${newName}`;
+		const ext = item.isDirectory ? "" : newName.includes(".") ? `.${newName.split(".").pop().toLowerCase()}` : "";
+		files = files.map((f) => {
+			if (normalizeDirPath(getItemFullPath(f, directory)) !== normalizeDirPath(oldPath)) return f;
+			return { ...f, name: newName, path: newPath, extension: ext, isHidden: newName.startsWith(".") };
+		});
+		revealKeys([newPath]);
+	}
+
+	function patchCreatedItem(name, isDir) {
+		const sep = directory.includes("\\") && !directory.includes("/") ? "\\" : "/";
+		const fullPath = directory === "/" ? `/${name}` : `${directory.replace(/[\\/]+$/, "")}${sep}${name}`;
+		const existing = files.find((f) => normalizeDirPath(getItemFullPath(f, directory)) === normalizeDirPath(fullPath));
+		if (!existing) {
+			const now = new Date().toISOString();
+			files = [
+				...files,
+				{
+					name,
+					path: fullPath,
+					isDirectory: Boolean(isDir),
+					isFile: !isDir,
+					isSymbolicLink: false,
+					size: 0,
+					extension: isDir ? "" : name.includes(".") ? `.${name.split(".").pop().toLowerCase()}` : "",
+					isHidden: name.startsWith("."),
+					createdAt: now,
+					modifiedAt: now,
+					accessedAt: now,
+				},
+			];
+		}
+		revealKeys([fullPath]);
+	}
+
+	function openDirProperties(dirPath = directory, dirName = "") {
+		const clean = normalizeDirPath(dirPath || directory);
+		const label = dirName || (clean === "/" ? "/" : clean.split(/[\\/]/).filter(Boolean).at(-1) || clean);
+		detailsOverrideItem = {
+			name: label,
+			path: clean,
+			isDirectory: true,
+			isFile: false,
+			isSymbolicLink: false,
+			size: 0,
+			extension: "",
+			isHidden: label.startsWith("."),
+		};
+		showDetails = true;
+	}
 
 	let clipboard = $state(null);
 	let contextMenu = $state(null);
@@ -315,6 +403,7 @@
 			if (typeof saved.naturalSort === "boolean") naturalSort = saved.naturalSort;
 			if (typeof saved.hiddenLast === "boolean") hiddenLast = saved.hiddenLast;
 			if (typeof saved.doubleClickOpen === "boolean") doubleClickOpen = saved.doubleClickOpen;
+			if (typeof saved.openMediaInApp === "boolean") openMediaInApp = saved.openMediaInApp;
 			if (["none", "name", "type", "extension", "date", "created", "accessed", "size", "permissions", "owner"].includes(saved.groupBy)) groupBy = saved.groupBy;
 			if (typeof saved.showSearch === "boolean") showSearch = saved.showSearch;
 			if (["here", "all"].includes(saved.searchScope)) findWhere = saved.searchScope;
@@ -342,6 +431,7 @@
 			naturalSort,
 			hiddenLast,
 			doubleClickOpen,
+			openMediaInApp,
 			groupBy,
 			showSearch,
 			searchScope: findWhere,
@@ -602,11 +692,23 @@
 			const mounts = ev?.detail?.mountpoints || [];
 			if (!mounts.length || mounts.some((m) => isUnder(directory, m))) unmountSuspended = false;
 		};
+		const onOpenDetailsEvt = (ev) => {
+			const d = ev?.detail;
+			if (!d?.path) return;
+			openDirProperties(d.path, d.name || "");
+		};
+		if (window.__pendingDetailsItem?.path) {
+			const pending = window.__pendingDetailsItem;
+			window.__pendingDetailsItem = null;
+			openDirProperties(pending.path, pending.name || "");
+		}
 		window.addEventListener("drive:unmounting", onUnmounting);
 		window.addEventListener("drive:unmount-failed", onUnmountFailed);
+		window.addEventListener("details:open", onOpenDetailsEvt);
 		return () => {
 			window.removeEventListener("drive:unmounting", onUnmounting);
 			window.removeEventListener("drive:unmount-failed", onUnmountFailed);
+			window.removeEventListener("details:open", onOpenDetailsEvt);
 		};
 	});
 
@@ -721,7 +823,7 @@
 		pendingPermanentDelete = null;
 		try {
 			await apiFsAction({ action: "delete-permanent", paths });
-			await loadDirectory(directory);
+			patchRemovePaths(paths);
 		} catch (err) {
 			reportError(err.message);
 		}
@@ -730,7 +832,26 @@
 	async function handleDropItems({ action, paths, destPath, conflictResolution, conflictChoices }) {
 		try {
 			const result = await apiFsAction({ action, paths, destPath, conflictResolution, conflictChoices });
-			await loadDirectory(directory);
+			const cleanDest = normalizeDirPath(destPath || directory);
+			const cleanCur = normalizeDirPath(directory);
+			const skippedSet = new Set(result.skipped ?? []);
+			if (cleanDest === cleanCur) {
+				await loadDirectory(directory);
+				const sep = cleanCur.includes("\\") && !cleanCur.includes("/") ? "\\" : "/";
+				const movedKeys = (paths || [])
+					.filter((p) => !skippedSet.has(p))
+					.map((p) => {
+						const name = conflictChoices?.[p]?.name || p.split(/[\\/]/).filter(Boolean).at(-1) || "";
+						return name ? (cleanCur === "/" ? `/${name}` : `${cleanCur.replace(/[\\/]+$/, "")}${sep}${name}`) : "";
+					})
+					.filter(Boolean);
+				if (movedKeys.length) {
+					const present = movedKeys.filter((k) => files.some((f) => normalizeDirPath(getItemFullPath(f, directory)) === normalizeDirPath(k)));
+					if (present.length) revealKeys(present);
+				}
+			} else if (action === "move") {
+				patchRemovePaths((paths || []).filter((p) => !skippedSet.has(p)));
+			}
 			return { skipped: result.skipped ?? [] };
 		} catch (err) {
 			if (err.status === 409 && Array.isArray(err.data?.conflicts)) {
@@ -772,6 +893,7 @@
 	}
 
 	function selectSingle(key) {
+		detailsOverrideItem = null;
 		selectedKeys = new Set([key]);
 		focusedKey = key;
 		anchorKey = key;
@@ -786,6 +908,11 @@
 		} else if (item.isDirectory) {
 			directory = fullPath;
 			filePath = null;
+		} else if (
+			(appConfig.values.files?.openMediaInApp ?? openMediaInApp) &&
+			(isSupportedImage(item) || (isVideoFile(item) && !isMtpPath(fullPath)) || isAudioFile(item))
+		) {
+			viewerItem = item;
 		} else if (isRemotePath(fullPath)) {
 			apiOpenMtpFile(fullPath, null).catch((e) => reportError(e.message));
 		} else apiOpenWithApp(fullPath, null).catch((e) => reportError(e.message));
@@ -1128,7 +1255,7 @@
 			if (inTrash) requestPermanentDelete(paths);
 			else {
 				apiFsAction({ action: "trash", paths })
-					.then(() => loadDirectory(directory))
+					.then(() => patchRemovePaths(paths))
 					.catch((err) => reportError(err.message));
 			}
 			return;
@@ -1201,9 +1328,14 @@
 	onDropAction={handleDropItems}
 	onConfirmPermanentDelete={requestPermanentDelete}
 	onOpenDetails={(item) => {
+		detailsOverrideItem = null;
 		selectSingle(item.path || item.name);
 		showDetails = true;
 	}}
+	onOpenDirDetails={() => openDirProperties(directory)}
+	onItemCreated={(name, isDir) => patchCreatedItem(name, isDir)}
+	onItemRenamed={(item, newName) => patchRenameItem(item, newName)}
+	onItemsRemoved={(paths) => patchRemovePaths(paths)}
 	onTriggerChecksum={(item) => {
 		selectSingle(item.path || item.name);
 		showDetails = true;
@@ -1395,10 +1527,21 @@
 			onDropItems={handleDropItems}
 			onDropMenu={(drop) => (contextMenu = drop)} />
 
-		{#if showDetails && focusedItem}
-			<DetailsSidebar bind:this={detailsRef} item={focusedItem} {directory} {showApkIcons} bind:defaultAppsMap onClose={() => (showDetails = false)} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
+		{#if showDetails && (detailsOverrideItem || focusedItem)}
+			{@const dItem = detailsOverrideItem || focusedItem}
+			{@const dDir = detailsOverrideItem ? (detailsOverrideItem.path.split(/[\\/]/).slice(0, -1).join("/") || "/") : directory}
+			<DetailsSidebar bind:this={detailsRef} item={dItem} directory={dDir} {showApkIcons} bind:defaultAppsMap onClose={() => { showDetails = false; detailsOverrideItem = null; }} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
 		{/if}
 	</div>
+
+	{#if viewerItem}
+		<MediaViewer
+			bind:item={viewerItem}
+			items={allItems}
+			{directory}
+			onClose={() => (viewerItem = null)}
+			onNavigate={(next) => selectSingle(next.path || next.name)} />
+	{/if}
 
 	{#if pasteDialog}
 		<Modal

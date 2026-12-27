@@ -48,6 +48,7 @@ export const CONFIG_DEFAULTS = {
 		showApkIcons: true,
 		showHoverPreviews: true,
 		loopGifs: false,
+		openMediaInApp: true,
 		showHiddenBadges: true,
 		showSearch: false,
 		searchScope: "here",
