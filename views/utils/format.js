@@ -1,9 +1,19 @@
-const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+import { appConfig } from '#lib/utils/config.svelte.js';
 
-export function formatBytes(bytes, dec = 2) {
-	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-	const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), UNITS.length - 1);
-	return `${(bytes / 1024 ** idx).toFixed(idx >= 2 ? dec : 0)} ${UNITS[idx]}`;
+const UNIT_SPECS = {
+	si: { base: 1000, mult: 1, units: ['B', 'KB', 'MB', 'GB', 'TB'] },
+	iec: { base: 1024, mult: 1, units: ['B', 'KiB', 'MiB', 'GiB', 'TiB'] },
+	'bit-si': { base: 1000, mult: 8, units: ['b', 'Kb', 'Mb', 'Gb', 'Tb'] },
+	'bit-iec': { base: 1024, mult: 8, units: ['b', 'Kib', 'Mib', 'Gib', 'Tib'] },
+};
+
+export function formatBytes(bytes, dec = 2, unitOverride = null) {
+	const unitKey = unitOverride || appConfig.values.general?.sizeUnit || 'iec';
+	const spec = UNIT_SPECS[unitKey] || UNIT_SPECS.iec;
+	if (!Number.isFinite(bytes) || bytes <= 0) return `0 ${spec.units[0]}`;
+	const val = bytes * spec.mult;
+	const idx = Math.min(Math.floor(Math.log(val) / Math.log(spec.base)), spec.units.length - 1);
+	return `${(val / spec.base ** idx).toFixed(idx >= 2 ? dec : 0)} ${spec.units[idx]}`;
 }
 
 export function formatSize(bytes) {

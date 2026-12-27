@@ -1,4 +1,5 @@
 mod adb;
+mod app_usage;
 mod archive;
 mod config;
 mod drag;
@@ -308,6 +309,7 @@ pub fn run() {
             stats::manage_categories,
             stats::manage_items,
             stats::manage_delete,
+            app_usage::apps_storage_usage,
             quickshare::quickshare_get,
             quickshare::quickshare_post,
             quickshare::quickshare_status,

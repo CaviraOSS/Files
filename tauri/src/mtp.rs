@@ -401,8 +401,14 @@ fn list_kmtp_files(storage: &str, rel: &str) -> Result<Vec<(String, bool, u64, u
         if name.is_empty() {
             continue;
         }
-        let size = row.get(4).and_then(|v| v.as_u64()).unwrap_or(0);
-        let mtime = row.get(5).and_then(|v| v.as_u64()).unwrap_or(0);
+        let size = row
+            .get(4)
+            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(0);
+        let mtime = row
+            .get(5)
+            .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i.max(0) as u64)).or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)).or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(0);
         let mime = row.get(6).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let is_dir = mime == "inode/directory";
         out.push((name, is_dir, size, mtime, mime));

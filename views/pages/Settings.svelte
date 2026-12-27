@@ -270,6 +270,13 @@
 	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
 	const showAutoHideOps = $derived(hit("general", "auto hide operations modal popup close finished complete"));
 	const showPreferAdb = $derived(hit("general", "prefer adb over mtp android usb debugging"));
+	const showSizeUnits = $derived(hit("general", "size unit metric megabyte megabit mebibyte mebibit si iec binary decimal bytes bits"));
+	const sizeUnitOpts = [
+		{ value: "iec", label: "MiB" },
+		{ value: "si", label: "MB" },
+		{ value: "bit-iec", label: "Mib" },
+		{ value: "bit-si", label: "Mb" },
+	];
 	const showTrashModes = $derived(hit("general", "trash location device host mtp adb drives recycle bin"));
 	const trashModeOpts = [
 		{ value: "device", label: "Device trash" },
@@ -293,7 +300,7 @@
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showApkIconsOpt || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showAutoHideOps || showPreferAdb || showTrashModes || showTerminalSection);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showAutoHideOps || showPreferAdb || showSizeUnits || showTrashModes || showTerminalSection);
 	let packagesData = $state({ os: "", detectedManager: "", managers: [], plugins: [] });
 	let packagesLoaded = $state(false);
 	let selectedPkgManager = $state("");
@@ -1372,6 +1379,23 @@
 										<div class="text-xs text-zinc-500 mt-0.5">Open Android devices using ADB when authorized for faster browsing and transfers. Right-click a device to choose ADB or MTP.</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.preferAdb ?? true, (v) => setGeneral({ preferAdb: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showSizeUnits}
+								<div class={colRowCls}>
+									<div class="flex items-center justify-between gap-4 flex-wrap">
+										<div>
+											<div class="text-sm text-zinc-200">Size units</div>
+											<div class="text-xs text-zinc-500 mt-0.5 tabular-nums">
+												Display file and disk sizes as binary/decimal bytes or bits (10 MB = {formatBytes(10_000_000)}).
+											</div>
+										</div>
+										<Tabs
+											items={sizeUnitOpts}
+											value={appConfig.values.general.sizeUnit || "iec"}
+											onchange={(val) => setGeneral({ sizeUnit: val }, { debounce: 0 })} />
+									</div>
 								</div>
 							{/if}
 

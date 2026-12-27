@@ -43,6 +43,7 @@ const GROUP_KEYS: [&str; 10] = [
 ];
 const SEARCH_SCOPES: [&str; 2] = ["here", "all"];
 const TRASH_MODES: [&str; 2] = ["device", "host"];
+const SIZE_UNITS: [&str; 4] = ["iec", "si", "bit-iec", "bit-si"];
 const UPDATE_CHANNELS: [&str; 2] = ["releases", "commits"];
 
 fn color_re() -> &'static Regex {
@@ -63,7 +64,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
         "keybinds": {
             "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
             "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
@@ -241,6 +242,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "trashModeMtp": pick_str(get_s("trashModeMtp"), &TRASH_MODES, if fb_str("trashModeMtp").is_empty() { "device" } else { fb_str("trashModeMtp") }),
                 "trashModeAdb": pick_str(get_s("trashModeAdb"), &TRASH_MODES, if fb_str("trashModeAdb").is_empty() { "device" } else { fb_str("trashModeAdb") }),
                 "trashModeDrives": pick_str(get_s("trashModeDrives"), &TRASH_MODES, if fb_str("trashModeDrives").is_empty() { "device" } else { fb_str("trashModeDrives") }),
+                "sizeUnit": pick_str(get_s("sizeUnit"), &SIZE_UNITS, if fb_str("sizeUnit").is_empty() { "iec" } else { fb_str("sizeUnit") }),
             })
         }
         "keybinds" => {

@@ -73,6 +73,7 @@ export const CONFIG_DEFAULTS = {
 		trashModeMtp: "device",
 		trashModeAdb: "device",
 		trashModeDrives: "device",
+		sizeUnit: "iec",
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...THEME_DEFAULTS },

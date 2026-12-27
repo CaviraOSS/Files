@@ -374,27 +374,68 @@ fn resolve_adb(raw: &str) -> Result<(Option<AdbDev>, Option<AdbStorage>, String)
 fn ls_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s+[+-]\d{4})?)\s+(.+)$").unwrap()
+        Regex::new(r"^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s+[+-]\d{4}|\s*Z)?)\s+(.+)$").unwrap()
     })
 }
 
 fn ls_alt_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$").unwrap()
+        Regex::new(r"^([ldrwxstSTcbps-]{10})\+?\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$").unwrap()
     })
 }
 
 fn parse_ls_time(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M") {
+    if let Ok(dt) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f %z") {
+        return Some(dt.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S %z") {
+        return Some(dt.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M %z") {
+        return Some(dt.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    let no_tz = trimmed.trim_end_matches('Z').trim();
+    let no_tz_head = if let Some(idx) = no_tz.rfind(" +").or_else(|| no_tz.rfind(" -")) {
+        no_tz[..idx].trim()
+    } else {
+        no_tz
+    };
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(no_tz_head, "%Y-%m-%d %H:%M") {
         return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc)
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    let clean = trimmed.split('.').next().unwrap_or(trimmed);
+    let clean = no_tz_head.split('.').next().unwrap_or(no_tz_head);
     if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(clean, "%Y-%m-%d %H:%M:%S") {
         return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc)
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() == 3 {
+        let mon = parts[0];
+        let day = parts[1];
+        let t_or_y = parts[2];
+        if t_or_y.contains(':') {
+            let year = chrono::Datelike::year(&chrono::Utc::now());
+            let s = format!("{year} {mon} {day} {t_or_y}:00");
+            if let Ok(mut dt) = chrono::NaiveDateTime::parse_from_str(&s, "%Y %b %e %H:%M:%S") {
+                if dt > chrono::Utc::now().naive_utc() + chrono::Duration::days(1) {
+                    let prev = format!("{} {mon} {day} {t_or_y}:00", year - 1);
+                    if let Ok(pdt) = chrono::NaiveDateTime::parse_from_str(&prev, "%Y %b %e %H:%M:%S") {
+                        dt = pdt;
+                    }
+                }
+                return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            }
+        } else {
+            let s = format!("{t_or_y} {mon} {day} 00:00:00");
+            if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&s, "%Y %b %e %H:%M:%S") {
+                return Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            }
+        }
     }
     None
 }
@@ -460,19 +501,23 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
         if line.is_empty() || line.starts_with("total ") {
             continue;
         }
-        let (mode, size, time_s, raw_name) = if let Some(c) = ls_re().captures(line) {
+        let (mode, owner, group, size, time_s, raw_name) = if let Some(c) = ls_re().captures(line) {
             (
                 c[1].to_string(),
-                c[2].parse::<u64>().unwrap_or(0),
+                c[2].to_string(),
                 c[3].to_string(),
-                c[4].to_string(),
+                c[4].parse::<u64>().unwrap_or(0),
+                c[5].to_string(),
+                c[6].to_string(),
             )
         } else if let Some(c) = ls_alt_re().captures(line) {
             (
                 c[1].to_string(),
-                c[2].parse::<u64>().unwrap_or(0),
+                c[2].to_string(),
                 c[3].to_string(),
-                c[4].to_string(),
+                c[4].parse::<u64>().unwrap_or(0),
+                c[5].to_string(),
+                c[6].to_string(),
             )
         } else {
             continue;
@@ -510,6 +555,8 @@ pub fn list_adb_dir(raw: &str) -> Result<Vec<Value>, String> {
             "modifiedAt": modified,
             "accessedAt": modified,
             "permissions": mode,
+            "owner": owner,
+            "group": group,
             "uid": null,
             "gid": null,
             "inode": null,

@@ -6,7 +6,7 @@
 
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
 	import { operations, activeOperationCount, clearFinishedOperations, controlOperation, latestOperationId } from "#lib/utils/operations.js";
-	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath } from "#lib/utils/files.js";
+	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath, clearActiveDrag } from "#lib/utils/files.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { updater } from "#lib/utils/updater.svelte.js";
@@ -228,6 +228,7 @@
 		let unReady = null;
 		let unAction = null;
 		let unPlaces = null;
+		let unDrag = null;
 		if (isNativeApp) {
 			try {
 				unReady = await tauriListen("ops:ready", () => emitOpsSync());
@@ -240,6 +241,11 @@
 					if (ev.payload && typeof ev.payload === "object" && Array.isArray(ev.payload.drives)) {
 						data = ev.payload;
 					}
+				});
+				unDrag = await tauriListen("external-drag-ended", () => {
+					clearActiveDrag();
+					clearTabSpring();
+					tabDropId = null;
 				});
 			} catch (err) {
 				console.error("Failed to subscribe ops events:", err);
@@ -293,6 +299,7 @@
 			unReady?.();
 			unAction?.();
 			unPlaces?.();
+			unDrag?.();
 			unConfigSync?.();
 			window.removeEventListener("focus", onFocus);
 			document.removeEventListener("visibilitychange", onVis);
@@ -656,7 +663,8 @@
 	style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
 	data-window-blur={isNativeApp && !windowBlurSupported ? "compositor" : undefined}
 	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative">
-	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0 w-full" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div onmouseenter={lockTabWidth} onmouseleave={unlockTabWidth} class="flex items-center flex-1 min-w-0 gap-1">
 			<div bind:this={tabStripEl} use:hoverScroll onwheel={scrollHorizontal} class="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
@@ -709,12 +717,14 @@
 								await dropToPath(e, dest);
 							} catch (err) {
 								console.error("Tab drop failed:", err);
+							} finally {
+								clearActiveDrag();
 							}
 						}}
 						style:width={lockedTabWidth !== null ? `${lockedTabWidth}px` : undefined}
 						style:flex-shrink={lockedTabWidth !== null ? "0" : undefined}
 						style:flex-grow={lockedTabWidth !== null ? "0" : undefined}
-						class="group relative flex-auto w-40 min-w-16 max-w-40 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {tabDropId === tab.id ? 'ring-1 ring-white/30 bg-white/10 text-white' : isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
+						class="group relative flex-auto w-56 min-w-16 max-w-56 h-8 rounded-lg px-2.5 pr-2 flex items-center gap-2 transition-colors cursor-pointer select-none {tabDropId === tab.id ? 'ring-1 ring-white/30 bg-white/10 text-white' : isActive ? 'bg-zinc-900 text-white' : 'bg-zinc-950 text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'}">
 						<span class="shrink-0">
 							{#if tab.mode === "files"}
 								{@html icons.material(tabManager.getTabTitle(tab), "size-4", true) || icons.get(tabIcons[tab.mode] || "folder", "size-4")}
@@ -747,7 +757,7 @@
 			</Button>
 		</div>
 
-		<div data-tauri-drag-region class="grow min-w-8 h-8"></div>
+		<div data-tauri-drag-region class="shrink-0 w-8 h-8"></div>
 		<div class="flex items-center gap-1 shrink-0 pl-1">
 			<Button variant="raw" size="none" bind:ref={opsBtnEl} aria-label="Show file operations" aria-expanded={showOperations} onclick={openOperations} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
 				{@html icons.get("sandclock", "size-4")}

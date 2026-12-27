@@ -134,6 +134,7 @@ const DEFAULTS = {
 		trashModeMtp: 'device',
 		trashModeAdb: 'device',
 		trashModeDrives: 'device',
+		sizeUnit: 'iec',
 	},
 	keybinds: { ...DEFAULT_KEYBINDS },
 	theme: { ...DEFAULT_THEME },
@@ -232,6 +233,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			trashModeMtp: pick(src.trashModeMtp, TRASH_MODES, base.trashModeMtp || 'device'),
 			trashModeAdb: pick(src.trashModeAdb, TRASH_MODES, base.trashModeAdb || 'device'),
 			trashModeDrives: pick(src.trashModeDrives, TRASH_MODES, base.trashModeDrives || 'device'),
+			sizeUnit: pick(src.sizeUnit, ['iec', 'si', 'bit-iec', 'bit-si'], base.sizeUnit || 'iec'),
 		};
 	}
 	if (key === 'keybinds') {

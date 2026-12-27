@@ -129,6 +129,12 @@ function compareStrings(a, b, naturalSort) {
 	return naturalSort ? naturalCollator.compare(a, b) : a.localeCompare(b, undefined, { sensitivity: "base" });
 }
 
+function toTimeMs(val) {
+	if (!val) return 0;
+	const ms = new Date(val).getTime();
+	return Number.isFinite(ms) ? ms : 0;
+}
+
 export function compareItems(a, b, sortKey = "name", sortDir = 1, { naturalSort = true, hiddenLast = false } = {}) {
 	if (hiddenLast) {
 		const aHidden = Boolean(a.isHidden || a.name?.startsWith("."));
@@ -138,13 +144,13 @@ export function compareItems(a, b, sortKey = "name", sortDir = 1, { naturalSort 
 
 	let diff = 0;
 	if (sortKey === "size") {
-		diff = (a.size || 0) - (b.size || 0);
+		diff = (Number(a.size) || 0) - (Number(b.size) || 0);
 	} else if (sortKey === "modified") {
-		diff = new Date(a.mtime || a.modifiedAt || a.updatedAt || 0).getTime() - new Date(b.mtime || b.modifiedAt || b.updatedAt || 0).getTime();
+		diff = toTimeMs(a.mtime || a.modifiedAt || a.updatedAt) - toTimeMs(b.mtime || b.modifiedAt || b.updatedAt);
 	} else if (sortKey === "created") {
-		diff = new Date(a.birthtime || a.createdAt || a.ctime || 0).getTime() - new Date(b.birthtime || b.createdAt || b.ctime || 0).getTime();
+		diff = toTimeMs(a.birthtime || a.createdAt || a.ctime) - toTimeMs(b.birthtime || b.createdAt || b.ctime);
 	} else if (sortKey === "accessed") {
-		diff = new Date(a.atime || a.accessedAt || 0).getTime() - new Date(b.atime || b.accessedAt || 0).getTime();
+		diff = toTimeMs(a.atime || a.accessedAt) - toTimeMs(b.atime || b.accessedAt);
 	} else if (sortKey === "type") {
 		diff = compareStrings(getFileType(a), getFileType(b), naturalSort);
 	} else if (sortKey === "extension") {
@@ -691,7 +697,22 @@ export async function apiInstallPackage(id, manager = null) {
 
 export const INTERNAL_DRAG_TYPE = "application/x-files-items";
 
+let activeDragPaths = [];
+
+export function setActiveDrag(paths) {
+	activeDragPaths = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p) : [];
+}
+
+export function getActiveDrag() {
+	return activeDragPaths;
+}
+
+export function clearActiveDrag() {
+	activeDragPaths = [];
+}
+
 export function canAcceptDrop(e) {
+	if (activeDragPaths.length > 0) return true;
 	const types = Array.from(e?.dataTransfer?.types ?? []);
 	return types.includes(INTERNAL_DRAG_TYPE) || types.includes("text/uri-list") || types.includes("Files");
 }
@@ -709,25 +730,26 @@ function decodeFileUri(raw) {
 
 export function extractDropPaths(e) {
 	const dt = e?.dataTransfer;
-	if (!dt) return [];
-	try {
-		const raw = dt.getData(INTERNAL_DRAG_TYPE);
-		if (raw) {
-			const parsed = JSON.parse(raw);
-			if (Array.isArray(parsed) && parsed.length) return parsed.filter((p) => typeof p === "string" && p);
+	if (dt) {
+		try {
+			const raw = dt.getData(INTERNAL_DRAG_TYPE);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (Array.isArray(parsed) && parsed.length) return parsed.filter((p) => typeof p === "string" && p);
+			}
+		} catch {}
+		const uriList = dt.getData("text/uri-list") || "";
+		if (uriList) {
+			const paths = uriList.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
+			if (paths.length) return paths;
 		}
-	} catch {}
-	const uriList = dt.getData("text/uri-list") || "";
-	if (uriList) {
-		const paths = uriList.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
-		if (paths.length) return paths;
+		const plain = dt.getData("text/plain") || "";
+		if (plain) {
+			const paths = plain.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
+			if (paths.length) return paths;
+		}
 	}
-	const plain = dt.getData("text/plain") || "";
-	if (plain) {
-		const paths = plain.split(/\r?\n/).map(decodeFileUri).filter(Boolean);
-		if (paths.length) return paths;
-	}
-	return [];
+	return activeDragPaths.length > 0 ? [...activeDragPaths] : [];
 }
 
 export async function dropToPath(e, destPath) {

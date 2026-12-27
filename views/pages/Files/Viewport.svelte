@@ -4,7 +4,7 @@
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths, setActiveDrag, clearActiveDrag } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 
 	let {
@@ -34,7 +34,7 @@
 		onFileDrop = () => {},
 		onDropItems = () => {},
 		onDropMenu = () => {},
-		gridDisplaySize = 150
+		gridDisplaySize = 150,
 	} = $props();
 
 	const VIDEO_THUMBNAIL_POSITIONS = [0.12, 0.32, 0.52, 0.72, 0.9];
@@ -352,13 +352,16 @@
 
 	function startItemDrag(e, item, itemKey) {
 		draggingPaths = getDraggedPaths(item, itemKey);
+		setActiveDrag(draggingPaths);
 		dragAction = null;
 		clearSpring();
 		stopAutoScroll();
-		const localPaths = draggingPaths.filter(p => !isRemotePath(p) && !p.includes("!/"));
+		const localPaths = draggingPaths.filter((p) => !isRemotePath(p) && !p.includes("!/"));
 		if (isTauri && localPaths.length) {
 			e.preventDefault();
-			tauriInvoke("start_external_drag", { paths: localPaths }).catch(() => {});
+			tauriInvoke("start_external_drag", { paths: localPaths }).catch(() => {
+				clearActiveDrag();
+			});
 			return;
 		}
 		window.addEventListener("keyup", handleDragModifierKeyUp);
@@ -386,6 +389,7 @@
 
 	function endItemDrag() {
 		draggingPaths = [];
+		clearActiveDrag();
 		dragAction = null;
 		clearSpring();
 		stopAutoScroll();
@@ -620,6 +624,13 @@
 			discardVideo(task);
 		}
 	}
+
+	const gridIconPx = $derived.by(() => {
+		const base = Math.max(100, gridDisplaySize || 150);
+		return Math.round(Math.min(72, Math.max(24, (base * 40) / 150)));
+	});
+	const gridIconClass = $derived(`w-[${gridIconPx}px] h-[${gridIconPx}px]`);
+	const apkIconClass = $derived(`w-[${Math.round(gridIconPx * 1.2)}px] h-[${Math.round(gridIconPx * 1.2)}px]`);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -645,7 +656,7 @@
 		stopAutoScroll();
 		if (isInternalDrag(e)) {
 			const paths = extractDropPaths(e);
-			if (paths.length) onDropMenu({targetType:"drop", paths, destPath:directory, x:e.clientX, y:e.clientY});
+			if (paths.length) onDropMenu({ targetType: "drop", paths, destPath: directory, x: e.clientX, y: e.clientY });
 		} else {
 			const paths = extractDropPaths(e);
 			if (paths.length) onDropItems({ action: getDropAction(e) || "copy", paths, destPath: directory });
@@ -701,13 +712,14 @@
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
 							onmouseenter={() => !item.isDirectory && loadVideoPreview(item, itemKey)}
 							onmouseleave={() => !item.isDirectory && stopVideoPreview(itemKey)}
-							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center transition-colors border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused ? ' border-white/5' : ''} {dropTargetKey ===
-							itemKey
-								? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15'
-								: ''}">
+							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center transition-colors border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused
+								? ' border-white/5'
+								: ''} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
 							<div class="w-full h-auto aspect-video rounded-lg bg-white/5 flex items-center justify-center overflow-hidden relative shrink-0">
 								{#if item.isDirectory}
-									<span class="text-zinc-300">{@html icons.material(item.name, "size-10 -mt-1", true) || icons.get(item.icon || "folder", "size-10")}</span>
+									<span class="text-zinc-300" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+										{@html icons.material(item.name, "w-full h-full -mt-1", true) || icons.get(item.icon || "folder", "w-full h-full")}
+									</span>
 								{:else if isVideoFile(item)}
 									{#if !inMtp && showThumbnails && videoFrame}
 										<img src={videoFrame} alt="" class="w-full h-full object-cover object-center" />
@@ -715,7 +727,9 @@
 										<img src={getThumbnailUrl(item, directory)} alt={item.name} loading="lazy" onerror={() => (videoThumbErrors = { ...videoThumbErrors, [itemKey]: true })} class="w-full h-full object-cover object-center" />
 									{:else}
 										<span class="text-zinc-400 flex flex-col items-center gap-1">
-											{@html icons.get(item.icon || "textFile", "size-10")}
+											<span style:width="{gridIconPx}px" style:height="{gridIconPx}px" class="flex items-center justify-center">
+												{@html icons.get(item.icon || "textFile", "w-full h-full")}
+											</span>
 											<span class="text-xs font-medium uppercase tracking-widest">Video</span>
 										</span>
 									{/if}
@@ -726,7 +740,9 @@
 									{#if !inMtp && showThumbnails && !audioCoverErrors[itemKey]}
 										<img src={getAudioCoverUrl(item, directory)} alt={item.name} loading="lazy" onerror={() => (audioCoverErrors = { ...audioCoverErrors, [itemKey]: true })} class="w-full h-full object-cover object-center" />
 									{:else}
-										<span class="text-zinc-400">{@html icons.get("music", "size-10")}</span>
+										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+											{@html icons.get("music", "w-full h-full")}
+										</span>
 									{/if}
 									<span class="absolute inset-0 flex items-center justify-center pointer-events-none">
 										{@html icons.get("play", "size-6 fill-current shadow-md")}
@@ -746,12 +762,16 @@
 											}}
 											class="w-full h-full object-cover object-center" />
 									{:else}
-										<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || "picture", "size-10")}</span>
+										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+											{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "picture", "w-full h-full")}
+										</span>
 									{/if}
 								{:else if isApkFile(item)}
 									{@const allowApk = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
 									{#if !apkThumbLoaded[itemKey]}
-										<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || "textFile", "size-10")}</span>
+										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+											{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "textFile", "w-full h-full")}
+										</span>
 									{/if}
 									{#if showApkIcons && allowApk && !apkThumbErrors[itemKey]}
 										<img
@@ -766,10 +786,14 @@
 												apkThumbErrors = { ...apkThumbErrors, [itemKey]: true };
 												if (inMtp) finishMtpImage(itemKey, false);
 											}}
-											class="size-12 object-contain rounded-lg transition-opacity duration-150 {apkThumbLoaded[itemKey] ? 'opacity-100' : 'opacity-0 absolute'}" />
+											style:width="{Math.round(gridIconPx * 1.2)}px"
+											style:height="{Math.round(gridIconPx * 1.2)}px"
+											class="object-contain rounded-lg transition-opacity duration-150 {apkThumbLoaded[itemKey] ? 'opacity-100' : 'opacity-0 absolute'}" />
 									{/if}
 								{:else}
-									<span class="text-zinc-400">{@html icons.material(item.name, "size-10 -mt-1", false) || icons.get(item.icon || (item.isSymbolicLink ? "urlLink" : "textFile"), "size-10")}</span>
+									<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+										{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || (item.isSymbolicLink ? "urlLink" : "textFile"), "w-full h-full")}
+									</span>
 								{/if}
 								{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
 									<span class="absolute top-1.5 right-1.5 text-[11px] px-1.5 py-0.5 rounded bg-zinc-950/80 text-zinc-400">Hidden</span>
