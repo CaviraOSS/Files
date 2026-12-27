@@ -15,6 +15,8 @@
 		showHidden = $bindable(true),
 		selectedItems = [],
 		defaultAppsMap = {},
+		canClosePanel = false,
+		onClosePanel = () => {},
 		onRefresh = () => {},
 		onDropAction = () => {},
 		onConfirmPermanentDelete = () => {},
@@ -146,6 +148,7 @@
 					{ id: "delete-permanent", label: "Delete permanently", icon: "trash", shortcut: "Shift+Del", isDelete: true },
 				);
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
+			if (canClosePanel) footer.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
 			const actions = [
 				{ id: "copy", label: "Copy", icon: "copy", shortcut: "Ctrl+C" },
 				{ id: "cut", label: "Cut", icon: "scissors", shortcut: "Ctrl+X" },
@@ -178,6 +181,7 @@
 					{ id: "delete-permanent", label: "Delete permanently", icon: "trash", shortcut: "Shift+Del", isDelete: true },
 				);
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
+			if (canClosePanel) footer.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
 			return [
 				[
 					{ id: "open", label: openLabel, icon: "urlLink", shortcut: "Enter" },
@@ -204,6 +208,7 @@
 			emptyExtras.push({ id: "toggle-place", label: dirPinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 		}
 		emptyExtras.push({ id: "dir-details", label: "Directory details", icon: "info", shortcut: "Alt+Enter" });
+		if (canClosePanel) emptyExtras.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
 		return [
 			[
 				{ id: "new-folder", label: "New folder", icon: "folder", shortcut: "Ctrl+Shift+N" },
@@ -561,6 +566,10 @@
 
 				case "dir-details":
 					onOpenDirDetails();
+					break;
+
+				case "close-panel":
+					onClosePanel();
 					break;
 
 				case "checksum":

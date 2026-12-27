@@ -73,7 +73,11 @@ pub fn defaults() -> Value {
             "openTerminal": "F4", "toggleHidden": "Ctrl+H", "toggleSearch": "Ctrl+F",
             "toggleDetails": "Alt+Enter", "viewList": "Ctrl+1", "viewGrid": "Ctrl+2",
             "viewColumns": "Ctrl+3", "zoomIn": "Ctrl+=", "zoomOut": "Ctrl+-",
-            "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R"
+            "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R",
+            "splitRight": "Ctrl+Shift+D", "splitDown": "Ctrl+Shift+E", "closePanel": "Ctrl+Shift+W",
+            "focusPanelLeft": "Ctrl+Alt+ArrowLeft", "focusPanelRight": "Ctrl+Alt+ArrowRight",
+            "focusPanelUp": "Ctrl+Alt+ArrowUp", "focusPanelDown": "Ctrl+Alt+ArrowDown",
+            "swapPanelNext": "Ctrl+Shift+S", "balancePanels": "Ctrl+Shift+B"
         },
         "theme": {
             "bgWindow": "#000000", "bgModal": "#000000", "bgCanvas": "#09090b", "bgSurface": "#18181b",

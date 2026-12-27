@@ -81,6 +81,15 @@ const DEFAULT_KEYBINDS = {
 	zoomOut: 'Ctrl+-',
 	zoomReset: 'Ctrl+0',
 	reloadApp: 'Ctrl+R',
+	splitRight: 'Ctrl+Shift+D',
+	splitDown: 'Ctrl+Shift+E',
+	closePanel: 'Ctrl+Shift+W',
+	focusPanelLeft: 'Ctrl+Alt+ArrowLeft',
+	focusPanelRight: 'Ctrl+Alt+ArrowRight',
+	focusPanelUp: 'Ctrl+Alt+ArrowUp',
+	focusPanelDown: 'Ctrl+Alt+ArrowDown',
+	swapPanelNext: 'Ctrl+Shift+S',
+	balancePanels: 'Ctrl+Shift+B',
 };
 
 const DEFAULTS = {

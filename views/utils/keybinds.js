@@ -29,6 +29,17 @@ export const KEYBIND_DEFS = [
 	{ id: "zoomOut", group: "View & interface", label: "Zoom out", desc: "Decrease interface scale", fallback: "Ctrl+-" },
 	{ id: "zoomReset", group: "View & interface", label: "Reset zoom", desc: "Restore interface scale to 100%", fallback: "Ctrl+0" },
 	{ id: "reloadApp", group: "View & interface", label: "Reload window", desc: "Reload the application", fallback: "Ctrl+R" },
+
+	// Panels
+	{ id: "splitRight", group: "Panels", label: "Split right", desc: "Add a panel beside the active panel", fallback: "Ctrl+Shift+D" },
+	{ id: "splitDown", group: "Panels", label: "Split down", desc: "Add a panel below the active panel", fallback: "Ctrl+Shift+E" },
+	{ id: "closePanel", group: "Panels", label: "Close panel", desc: "Close the active split panel", fallback: "Ctrl+Shift+W" },
+	{ id: "focusPanelLeft", group: "Panels", label: "Focus panel left", desc: "Move focus to the panel on the left", fallback: "Ctrl+Alt+ArrowLeft" },
+	{ id: "focusPanelRight", group: "Panels", label: "Focus panel right", desc: "Move focus to the panel on the right", fallback: "Ctrl+Alt+ArrowRight" },
+	{ id: "focusPanelUp", group: "Panels", label: "Focus panel up", desc: "Move focus to the panel above", fallback: "Ctrl+Alt+ArrowUp" },
+	{ id: "focusPanelDown", group: "Panels", label: "Focus panel down", desc: "Move focus to the panel below", fallback: "Ctrl+Alt+ArrowDown" },
+	{ id: "swapPanelNext", group: "Panels", label: "Swap panel", desc: "Swap the active panel with the next panel", fallback: "Ctrl+Shift+S" },
+	{ id: "balancePanels", group: "Panels", label: "Balance panels", desc: "Reset all split ratios to equal size", fallback: "Ctrl+Shift+B" },
 ];
 
 export const DEFAULT_KEYBINDS = Object.fromEntries(KEYBIND_DEFS.map((d) => [d.id, d.fallback]));

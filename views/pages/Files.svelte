@@ -54,7 +54,7 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { DEFAULT_KEYBINDS, matchesKeybind } from "#lib/utils/keybinds.js";
 
-	let { directory = $bindable("/"), filePath = $bindable(null), mtpDevices = [], adbDevices = [], onOpenInTab = () => {} } = $props();
+	let { directory = $bindable("/"), filePath = $bindable(null), isFocused = true, canClosePanel = false, onClosePanel = () => {}, mtpDevices = [], adbDevices = [], onOpenInTab = () => {} } = $props();
 
 	let files = $state([]);
 	let isLoading = $state(false);
@@ -693,11 +693,12 @@
 			if (!mounts.length || mounts.some((m) => isUnder(directory, m))) unmountSuspended = false;
 		};
 		const onOpenDetailsEvt = (ev) => {
+			if (!isFocused) return;
 			const d = ev?.detail;
 			if (!d?.path) return;
 			openDirProperties(d.path, d.name || "");
 		};
-		if (window.__pendingDetailsItem?.path) {
+		if (isFocused && window.__pendingDetailsItem?.path) {
 			const pending = window.__pendingDetailsItem;
 			window.__pendingDetailsItem = null;
 			openDirProperties(pending.path, pending.name || "");
@@ -1058,6 +1059,7 @@
 	}
 
 	async function handleGlobalPaste(e) {
+		if (!isFocused) return;
 		const el = e.target;
 		if (transferConflict || pendingPermanentDelete || showAppModal || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable))) return;
 		e.preventDefault();
@@ -1122,6 +1124,7 @@
 	}
 
 	function handleGlobalKeydown(e) {
+		if (!isFocused) return;
 		const el = e.target;
 		if (pendingPermanentDelete && e.key === "Escape") {
 			e.preventDefault();
@@ -1324,6 +1327,8 @@
 	bind:showHidden
 	{defaultAppsMap}
 	{selectedItems}
+	{canClosePanel}
+	{onClosePanel}
 	onRefresh={() => loadDirectory(directory)}
 	onDropAction={handleDropItems}
 	onConfirmPermanentDelete={requestPermanentDelete}

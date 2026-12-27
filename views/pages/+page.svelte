@@ -25,6 +25,7 @@
 	import Button from "#lib/components/Button.svelte";
 	import Alerts from "#lib/components/Alerts.svelte";
 	import Tooltip from "#lib/components/Tooltip.svelte";
+	import SplitNode from "#lib/components/SplitNode.svelte";
 	import Aside from "#lib/includes/Aside_0.svelte";
 	import DirPicker from "#lib/components/DirPicker.svelte";
 
@@ -59,6 +60,209 @@
 	let tabDragActive = $state(false);
 	let tabReorderTarget = $state(null);
 	let suppressTabClick = false;
+	let ctrlHeld = $state(false);
+	let panelDragId = $state(null);
+	let panelDropTarget = $state(null);
+	let resizingPanelId = $state(null);
+	let resizeHud = $state(null);
+	let expandedOpId = $state(null);
+	let panelContainerEl = $state(null);
+
+	function startPanelCtrlResize(e, panelId) {
+		if (!ctrlHeld || e.button !== 2 || !tabManager.activeLayout || !panelContainerEl) return;
+		e.preventDefault();
+		e.stopPropagation();
+		const { h, v } = tabManager.findAncestorSplits(panelId);
+		if (!h && !v) return;
+		const panelEl = panelContainerEl.querySelector(`[data-panel-id="${panelId}"]`);
+		const initRect = panelEl?.getBoundingClientRect();
+		const hParent = h ? panelEl?.closest(".flex-row") : null;
+		const vParent = v ? panelEl?.closest(".flex-col") : null;
+		const hTotal = Math.max(1, hParent?.getBoundingClientRect().width || panelContainerEl.getBoundingClientRect().width);
+		const vTotal = Math.max(1, vParent?.getBoundingClientRect().height || panelContainerEl.getBoundingClientRect().height);
+		const startX = e.clientX;
+		const startY = e.clientY;
+		const startHRatio = h ? Number(h.node.ratio) || 0.5 : 0.5;
+		const startVRatio = v ? Number(v.node.ratio) || 0.5 : 0.5;
+		resizingPanelId = panelId;
+		if (initRect) resizeHud = { w: Math.round(initRect.width), h: Math.round(initRect.height) };
+		document.body.style.cursor = "nwse-resize";
+		document.body.style.userSelect = "none";
+
+		const onMove = (ev) => {
+			if (h) {
+				const dx = (ev.clientX - startX) / hTotal;
+				const nextH = startHRatio + (h.branch === "a" ? dx : -dx);
+				h.node.ratio = Number(Math.min(0.85, Math.max(0.15, nextH)).toFixed(4));
+			}
+			if (v) {
+				const dy = (ev.clientY - startY) / vTotal;
+				const nextV = startVRatio + (v.branch === "a" ? dy : -dy);
+				v.node.ratio = Number(Math.min(0.85, Math.max(0.15, nextV)).toFixed(4));
+			}
+			const r = panelEl?.getBoundingClientRect();
+			if (r) resizeHud = { w: Math.round(r.width), h: Math.round(r.height) };
+		};
+		const onUp = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			resizingPanelId = null;
+			resizeHud = null;
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+	}
+
+	function isTypingTarget(el) {
+		return Boolean(el?.closest?.('input, textarea, select, [contenteditable="true"]'));
+	}
+
+	function detectDropZone(x, y, rect) {
+		const rx = (x - rect.left) / Math.max(1, rect.width);
+		const ry = (y - rect.top) / Math.max(1, rect.height);
+		const edge = 0.28;
+		const dLeft = rx;
+		const dRight = 1 - rx;
+		const dTop = ry;
+		const dBottom = 1 - ry;
+		const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+		if (minEdge > edge) return "center";
+		if (minEdge === dLeft) return "left";
+		if (minEdge === dRight) return "right";
+		if (minEdge === dTop) return "top";
+		return "bottom";
+	}
+
+	function startPanelCtrlDrag(e, panelId) {
+		if (!ctrlHeld || e.button !== 0 || !tabManager.activeLayout) return;
+		e.preventDefault();
+		e.stopPropagation();
+		panelDragId = panelId;
+		panelDropTarget = null;
+		document.body.style.cursor = "grabbing";
+		document.body.style.userSelect = "none";
+		const onMove = (ev) => {
+			if (!panelContainerEl) return;
+			const nodes = [...panelContainerEl.querySelectorAll("[data-panel-id]")];
+			let found = null;
+			for (const node of nodes) {
+				const r = node.getBoundingClientRect();
+				if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+					const id = Number(node.dataset.panelId);
+					if (id !== panelDragId) {
+						found = { id, zone: detectDropZone(ev.clientX, ev.clientY, r) };
+					}
+					break;
+				}
+			}
+			panelDropTarget = found;
+		};
+		const onUp = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+			if (panelDragId && panelDropTarget && panelDropTarget.id !== panelDragId) {
+				tabManager.movePanelTo(panelDragId, panelDropTarget.id, panelDropTarget.zone);
+			}
+			panelDragId = null;
+			panelDropTarget = null;
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
+	}
+
+	function focusPanelByDirection(dir) {
+		if (!panelContainerEl || !tabManager.activeLayout) return;
+		const activeId = tabManager.activeTab?.activePanelId ?? tabManager.activePanels[0]?.id;
+		const nodes = [...panelContainerEl.querySelectorAll("[data-panel-id]")];
+		const curEl = nodes.find((n) => Number(n.dataset.panelId) === activeId);
+		if (!curEl) return;
+		const cr = curEl.getBoundingClientRect();
+		const cx = cr.left + cr.width / 2;
+		const cy = cr.top + cr.height / 2;
+		let bestId = null;
+		let bestScore = Infinity;
+		for (const node of nodes) {
+			const id = Number(node.dataset.panelId);
+			if (id === activeId) continue;
+			const r = node.getBoundingClientRect();
+			const nx = r.left + r.width / 2;
+			const ny = r.top + r.height / 2;
+			const dx = nx - cx;
+			const dy = ny - cy;
+			if (dir === "left" && dx >= -10) continue;
+			if (dir === "right" && dx <= 10) continue;
+			if (dir === "up" && dy >= -10) continue;
+			if (dir === "down" && dy <= 10) continue;
+			const primary = dir === "left" || dir === "right" ? Math.abs(dx) : Math.abs(dy);
+			const cross = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
+			const score = primary + cross * 1.5;
+			if (score < bestScore) {
+				bestScore = score;
+				bestId = id;
+			}
+		}
+		if (bestId !== null) tabManager.focusPanel(bestId);
+	}
+
+	$effect(() => {
+		const onKeyDown = (e) => {
+			if (e.key === "Control" || e.key === "Meta") ctrlHeld = true;
+			if (isTypingTarget(e.target) || tabManager.currentMode !== "files") return;
+			const kb = appConfig.values.keybinds || {};
+			if (matchesKeybind(e, kb.splitRight || "Ctrl+Shift+D")) {
+				e.preventDefault();
+				tabManager.splitPanel("h");
+			} else if (matchesKeybind(e, kb.splitDown || "Ctrl+Shift+E")) {
+				e.preventDefault();
+				tabManager.splitPanel("v");
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.closePanel || "Ctrl+Shift+W")) {
+				e.preventDefault();
+				tabManager.closePanel();
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.focusPanelLeft || "Ctrl+Alt+ArrowLeft")) {
+				e.preventDefault();
+				focusPanelByDirection("left");
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.focusPanelRight || "Ctrl+Alt+ArrowRight")) {
+				e.preventDefault();
+				focusPanelByDirection("right");
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.focusPanelUp || "Ctrl+Alt+ArrowUp")) {
+				e.preventDefault();
+				focusPanelByDirection("up");
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.focusPanelDown || "Ctrl+Alt+ArrowDown")) {
+				e.preventDefault();
+				focusPanelByDirection("down");
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.swapPanelNext || "Ctrl+Shift+S")) {
+				e.preventDefault();
+				tabManager.swapPanelWithNext();
+			} else if (tabManager.activeLayout && matchesKeybind(e, kb.balancePanels || "Ctrl+Shift+B")) {
+				e.preventDefault();
+				tabManager.resetPanelWeights();
+			}
+		};
+		const onKeyUp = (e) => {
+			if (e.key === "Control" || e.key === "Meta") ctrlHeld = false;
+		};
+		const onBlur = () => {
+			ctrlHeld = false;
+			panelDragId = null;
+			panelDropTarget = null;
+		};
+		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("keyup", onKeyUp);
+		window.addEventListener("blur", onBlur);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("keyup", onKeyUp);
+			window.removeEventListener("blur", onBlur);
+		};
+	});
 
 	function tabPointerDown(e, tabId) {
 		if (e.button !== 0 || e.target.closest("button")) return;
@@ -596,8 +800,13 @@
 											: operation.status === "cancelled"
 												? "Cancelled"
 												: "Complete"}
+				{@const isExpanded = expandedOpId === operation.id}
 				{@const btnCls = "py-1.5 border border-white/5 shadow-sm shadow-black rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"}
-				<div class="p-3 rounded-md first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/5 border border-white/5 transition-colors">
+				<!-- svelte-ignore a11y_click_events_have_key_events -->
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div
+					onclick={() => (expandedOpId = isExpanded ? null : operation.id)}
+					class="p-3 rounded-md first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/5 border border-white/5 transition-colors cursor-pointer">
 					<div class="flex items-start justify-between gap-2.5">
 						<div class="min-w-0">
 							<div class="font-medium text-zinc-100 truncate">{operation.title}</div>
@@ -608,9 +817,14 @@
 							{/if}
 						</div>
 
-						<span class="shrink-0 px-2 py-0.5 rounded-full text-xs font-medium border bg-white/5 border-white/10 text-zinc-300">
-							{statusLabel}
-						</span>
+						<div class="flex items-center gap-1.5 shrink-0">
+							<span class="px-2 py-0.5 rounded-full text-xs font-medium border bg-white/5 border-white/10 text-zinc-300">
+								{statusLabel}
+							</span>
+							<span class="text-zinc-500 transition-transform {isExpanded ? 'rotate-90' : ''}">
+								{@html icons.get("chevronRight", "size-3.5")}
+							</span>
+						</div>
 					</div>
 
 					{#if isActive}
@@ -636,10 +850,10 @@
 					{#if isActive && (operation.controls?.pause || operation.controls?.resume || operation.controls?.cancel)}
 						<div class="mt-2 grid grid-cols-2 gap-2">
 							{#if isRunning && operation.controls?.pause}
-								<Button variant="default" size="none" onclick={() => opsAction("pause", operation.id)} class={btnCls}>Pause</Button>
+								<Button variant="default" size="none" onclick={(e) => { e.stopPropagation(); opsAction("pause", operation.id); }} class={btnCls}>Pause</Button>
 							{/if}
 							{#if isPaused && operation.controls?.resume}
-								<Button variant="default" size="none" onclick={() => opsAction("resume", operation.id)} class={btnCls}>Resume</Button>
+								<Button variant="default" size="none" onclick={(e) => { e.stopPropagation(); opsAction("resume", operation.id); }} class={btnCls}>Resume</Button>
 							{/if}
 							{#if !(isRunning && operation.controls?.pause) && !(isPaused && operation.controls?.resume)}
 								<div class=""></div>
@@ -649,10 +863,36 @@
 									variant="danger"
 									size="none"
 									disabled={operation.status === "cancelling"}
-									onclick={() => opsAction("cancel", operation.id)}
+									onclick={(e) => { e.stopPropagation(); opsAction("cancel", operation.id); }}
 									class="py-1.5 border border-red-500/10 shadow-sm shadow-black">
 									Cancel
 								</Button>
+							{/if}
+						</div>
+					{/if}
+
+					{#if isExpanded}
+						<div class="mt-2.5 pt-2.5 border-t border-white/5 flex flex-col gap-1 text-xs text-zinc-400 select-text">
+							{#if operation.action}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">Action</span><span class="text-zinc-200 capitalize">{operation.action}</span></div>
+							{/if}
+							{#if operation.id}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">ID</span><span class="text-zinc-300 truncate">{operation.id}</span></div>
+							{/if}
+							{#if operation.percent !== null && operation.percent !== undefined}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">Progress</span><span class="text-zinc-200 tabular-nums">{operation.percent}%</span></div>
+							{/if}
+							{#if operation.totalBytes > 0}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">Transferred</span><span class="text-zinc-200 tabular-nums">{formatSize(operation.processedBytes || 0)} / {formatSize(operation.totalBytes)}</span></div>
+							{/if}
+							{#if operation.startedAt}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">Started</span><span class="text-zinc-300 tabular-nums">{new Date(operation.startedAt).toLocaleTimeString()}</span></div>
+							{/if}
+							{#if operation.finishedAt}
+								<div class="flex justify-between gap-2"><span class="text-zinc-500">Finished</span><span class="text-zinc-300 tabular-nums">{new Date(operation.finishedAt).toLocaleTimeString()}</span></div>
+							{/if}
+							{#if operation.details}
+								<div class="pt-1 text-zinc-400 break-all">{operation.details}</div>
 							{/if}
 						</div>
 					{/if}
@@ -832,7 +1072,41 @@
 
 		<div data-tauri-drag-region class="shrink-0 w-8 h-8"></div>
 		<div class="flex items-center gap-1 shrink-0 pl-1">
-			<Button variant="raw" size="none" bind:ref={opsBtnEl} aria-label="Show file operations" aria-expanded={showOperations} onclick={openOperations} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
+			{#if tabManager.currentMode === "files"}
+				<Button
+					variant="raw"
+					size="none"
+					aria-label="Split panel right"
+					title="Split right (Ctrl+Shift+D · Hold Ctrl + drag to tile)"
+					disabled={tabManager.activePanels.length >= 6}
+					onclick={() => tabManager.splitPanel("h")}
+					class="p-1.5 rounded-md text-zinc-400 hover:bg-zinc-900 hover:text-white transition-colors shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+					{@html icons.get("columns", "size-4")}
+				</Button>
+				<Button
+					variant="raw"
+					size="none"
+					aria-label="Split panel down"
+					title="Split down (Ctrl+Shift+E)"
+					disabled={tabManager.activePanels.length >= 6}
+					onclick={() => tabManager.splitPanel("v")}
+					class="p-1.5 rounded-md text-zinc-400 hover:bg-zinc-900 hover:text-white transition-colors shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+					{@html icons.get("columns", "size-4 rotate-90")}
+				</Button>
+				{#if tabManager.activePanels.length > 1}
+					<Button
+						variant="raw"
+						size="none"
+						aria-label="Close active panel"
+						title="Close active panel (Ctrl+Shift+W)"
+						onclick={() => tabManager.closePanel()}
+						class="p-1.5 rounded-md text-zinc-400 hover:bg-zinc-900 hover:text-white transition-colors shrink-0 cursor-pointer">
+						{@html icons.get("x", "size-4")}
+					</Button>
+				{/if}
+				<div class="w-px h-4 bg-zinc-800 rounded-full mx-1"></div>
+			{/if}
+			<Button variant="raw" size="none" bind:ref={opsBtnEl} aria-label="Show file operations" aria-expanded={showOperations} onclick={openOperations} class="flex items-center p-1.5 rounded-md transition-colors shrink-0 cursor-pointer text-zinc-400 hover:text-white {showOperations ? 'bg-white/10' : 'bg-black hover:bg-zinc-900'}">
 				{@html icons.get("sandclock", "size-4")}
 				{#if $activeOperationCount > 0}
 					<span class="ml-1 pr-1 text-center">
@@ -919,7 +1193,31 @@
 			{tabIcons} />
 
 		{#if tabManager.currentMode === "files"}
-			{#if tabManager.activeTab}
+			{#if tabManager.activeLayout && tabManager.activeTab}
+				<div bind:this={panelContainerEl} class="relative grow flex min-w-0 min-h-0 overflow-hidden">
+					<SplitNode
+						bind:node={tabManager.activeTab.layout}
+						activePanelId={tabManager.activeTab.activePanelId ?? tabManager.activePanels[0]?.id}
+						{ctrlHeld}
+						dragId={panelDragId}
+						{resizingPanelId}
+						{resizeHud}
+						dropTarget={panelDropTarget}
+						canClosePanel={tabManager.activePanels.length > 1}
+						mtpDevices={data.mtp}
+						adbDevices={data.adb}
+						onFocus={(id) => tabManager.focusPanel(id)}
+						onStartDrag={(e, id) => startPanelCtrlDrag(e, id)}
+						onStartResize={(e, id) => startPanelCtrlResize(e, id)}
+						onClosePanel={(id) => tabManager.closePanel(id)}
+						onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
+					{#if ctrlHeld && !panelDragId && !resizingPanelId}
+						<div class="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-zinc-950/90 border border-white/10 text-xs text-zinc-300 shadow-xl backdrop-blur-md">
+							Ctrl + Left drag to move · Ctrl + Right drag to resize
+						</div>
+					{/if}
+				</div>
+			{:else if tabManager.activeTab}
 				<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} adbDevices={data.adb} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
 			{/if}
 		{:else if tabManager.currentMode === "analytics"}
