@@ -172,7 +172,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             "detailsWidth": clamp_i64(get_s("detailsWidth"), 220, 640, fb_i("detailsWidth")),
             "windowOpacity": clamp_f64(get_s("windowOpacity"), 0.0, 1.0, fb_f("windowOpacity"), 2),
             "modalOpacity": clamp_f64(get_s("modalOpacity"), 0.0, 1.0, fb_f("modalOpacity"), 2),
-            "brightness": clamp_i64(get_s("brightness"), 50, 150, fb_i("brightness")),
+            "brightness": clamp_i64(get_s("brightness"), 50, 200, fb_i("brightness")),
         }),
         "files" => {
             let sort_dir = match get_s("sortDir").and_then(|v| v.as_i64()) {

@@ -27,7 +27,7 @@ export const CONFIG_DEFAULTS = {
 		zoom: 1,
 		sidebarWidth: 256,
 		detailsWidth: 320,
-		windowOpacity: 0.9,
+		windowOpacity: 1,
 		modalOpacity: 0.5,
 		brightness: 100,
 	},
@@ -193,7 +193,7 @@ class ConfigStore {
 			}
 			const br = localStorage.getItem(LOCAL_KEYS.brightness);
 			if (br !== null && Number.isFinite(Number(br))) {
-				this.values.appearance.brightness = Math.round(Math.min(150, Math.max(50, Number(br))));
+				this.values.appearance.brightness = Math.round(Math.min(200, Math.max(50, Number(br))));
 			}
 		} catch {}
 
@@ -347,7 +347,7 @@ class ConfigStore {
 			}
 			if (Object.hasOwn(normalized, "brightness")) {
 				const raw = Number(normalized.brightness);
-				normalized.brightness = Math.round(Math.min(150, Math.max(50, Number.isFinite(raw) ? raw : CONFIG_DEFAULTS.appearance.brightness)));
+				normalized.brightness = Math.round(Math.min(200, Math.max(50, Number.isFinite(raw) ? raw : CONFIG_DEFAULTS.appearance.brightness)));
 			}
 		}
 		const next = { ...this.values[key], ...normalized };

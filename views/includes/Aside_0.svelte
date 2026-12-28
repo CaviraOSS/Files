@@ -499,7 +499,7 @@
 		ondragleave={(e) => onTargetDragLeave(e, "home")}
 		ondrop={(e) => onTargetDrop(e, "home", data.user.home)}
 		onclick={(e) => tabManager.openSidebarItem(e, { path: data.user.home }, data.user?.home || "/")}
-		class="{tabManager.currentTabPath === data.user.home && tabManager.currentMode === 'files' ? 'bg-zinc-900 rounded-full' : 'rounded-xl bg-zinc-950 hover:bg-zinc-900'} {dropHover === 'home' ? 'ring-1 ring-white/30 bg-white/10' : ''} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer transition-colors">
+		class="{tabManager.currentTabPath === data.user.home && tabManager.currentMode === 'files' ? 'bg-white/5 rounded-full' : 'rounded-xl bg-white/5 hover:bg-white/10'} {dropHover === 'home' ? 'ring-1 ring-white/30 bg-white/10' : ''} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer transition-colors">
 		<span class="size-5 shrink-0">
 			{@html icons.material("home", "size-5 -mt-1", true) || icons.get("home", "size-5")}
 		</span>
@@ -522,7 +522,7 @@
 					ondragover={(e) => onTargetDragOver(e, `place:${item.key}`, item.path)}
 					ondragleave={(e) => onTargetDragLeave(e, `place:${item.key}`)}
 					ondrop={(e) => onTargetDrop(e, `place:${item.key}`, item.path)}
-					class="group relative flex items-center {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-zinc-900'} {isDragging ? 'opacity-50' : ''} {dropHover === `place:${item.key}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
+					class="group relative flex items-center {active ? 'bg-white/10 rounded-full' : 'bg-white/5 rounded-sm first:rounded-t-xl last:rounded-b-xl hover:bg-white/10'} {isDragging ? 'opacity-50' : ''} {dropHover === `place:${item.key}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
 					{#if insertBefore}
 						<span class="pointer-events-none absolute -top-0.75 left-2 right-2 h-0.5 rounded-full bg-white/80 z-10"></span>
 					{/if}
@@ -550,7 +550,7 @@
 	<div class="flex flex-col">
 		<div class="flex items-center w-full justify-between gap-2 min-w-0">
 			<span class="text-zinc-400 pl-1 truncate">Devices</span>
-			<Button variant="raw" size="none" onclick={(e) => tabManager.openSidebarItem(e, { mode: "drives" }, data.user?.home || "/")} class="px-2 pl-2.5 py-1 text-xs rounded-full bg-zinc-950 hover:bg-zinc-900 flex items-center gap-1 shrink-0 cursor-pointer">
+			<Button variant="raw" size="none" onclick={(e) => tabManager.openSidebarItem(e, { mode: "drives" }, data.user?.home || "/")} class="px-2 pl-2.5 py-1 text-xs rounded-full bg-white/5 hover:bg-white/10 flex items-center gap-1 shrink-0 cursor-pointer">
 				<span class="capitalize truncate">All devices</span>
 				{@html icons.get("arrowTop", "size-3 rotate-45")}
 			</Button>
@@ -571,7 +571,7 @@
 						ondragover={(e) => mounted && onTargetDragOver(e, `drive:${drive.deviceNode}`, drive.path)}
 						ondragleave={(e) => onTargetDragLeave(e, `drive:${drive.deviceNode}`)}
 						ondrop={(e) => mounted && onTargetDrop(e, `drive:${drive.deviceNode}`, drive.path)}
-						class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 hover:bg-zinc-900'} {dropHover === `drive:${drive.deviceNode}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
+						class="group flex items-center min-w-0 {active ? 'bg-white/10 rounded-full' : 'bg-white/5 hover:bg-white/10'} {dropHover === `drive:${drive.deviceNode}` ? 'ring-1 ring-white/30 bg-white/10' : ''} transition-colors">
 						<Button
 							variant="raw"
 							size="none"
@@ -615,7 +615,7 @@
 					<div
 						role="presentation"
 						oncontextmenu={(e) => openDeviceMenu(e, "android", dev)}
-						class="group flex items-center min-w-0 {active ? 'bg-zinc-900 rounded-full' : 'bg-zinc-950 hover:bg-zinc-900'} transition-colors">
+						class="group flex items-center min-w-0 {active ? 'bg-white/10 rounded-full' : 'bg-white/5 hover:bg-white/10'} transition-colors">
 						<Button
 							variant="raw"
 							size="none"
@@ -663,7 +663,7 @@
 					variant="raw"
 					size="none"
 					onclick={(e) => tabManager.openSidebarItem(e, { mode: item.id }, data.user?.home || "/")}
-					class="{tabManager.currentMode === item.id ? 'rounded-full bg-zinc-900' : 'rounded-sm first:rounded-t-xl last:rounded-b-xl bg-zinc-950 hover:bg-zinc-900'} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer">
+					class="{tabManager.currentMode === item.id ? 'rounded-full bg-white/10' : 'rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 hover:bg-white/10'} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer">
 					<span class="shrink-0">
 						{@html icons.get(tabIcons[item.id], "size-5")}
 					</span>
@@ -724,7 +724,7 @@
 		role="tooltip"
 		style:left={`${hoverDrivePos.x}px`}
 		style:top={`${hoverDrivePos.y}px`}
-		class="fixed z-140 w-64 px-3.5 py-3 rounded-xl bg-zinc-950/95 backdrop-blur-xl border border-white/10 shadow-2xl pointer-events-none select-none text-xs flex flex-col gap-2">
+		class="fixed z-140 w-64 px-3.5 py-3 rounded-xl bg-black/60 backdrop-blur-xl border border-white/5 shadow-2xl pointer-events-none select-none text-xs flex flex-col gap-2">
 		<div class="flex items-center justify-between gap-2 min-w-0">
 			<span class="text-sm font-medium text-white truncate">{hoverDrive.display}</span>
 			{#if hoverDrive.fsType}

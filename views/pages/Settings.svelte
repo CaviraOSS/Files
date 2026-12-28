@@ -852,8 +852,8 @@
 										title="Brightness"
 										defaultValue={CONFIG_DEFAULTS.appearance.brightness}
 										min={50}
-										max={150}
-										step={1}
+										max={200}
+										step={5}
 										bind:value={() => appConfig.values.appearance.brightness ?? CONFIG_DEFAULTS.appearance.brightness, (v) => setAppearance({ brightness: v })} />
 								</div>
 							{/if}

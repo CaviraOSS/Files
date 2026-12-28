@@ -191,7 +191,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			detailsWidth: clamp(src.detailsWidth ?? base.detailsWidth, 220, 640, base.detailsWidth),
 			windowOpacity: clamp(src.windowOpacity ?? base.windowOpacity, 0, 1, base.windowOpacity, 2),
 			modalOpacity: clamp(src.modalOpacity ?? base.modalOpacity, 0, 1, base.modalOpacity, 2),
-			brightness: clamp(src.brightness ?? base.brightness, 50, 150, base.brightness),
+			brightness: clamp(src.brightness ?? base.brightness, 50, 200, base.brightness),
 		};
 	}
 	if (key === 'files') {

@@ -960,7 +960,7 @@
 	</div>
 {:else}
 <div
-	style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 0.9) * 100)}%, transparent)` : undefined}
+	style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 1) * 100)}%, transparent)` : undefined}
 	style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
 	data-window-blur={isNativeApp && !windowBlurSupported ? "compositor" : undefined}
 	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative">
