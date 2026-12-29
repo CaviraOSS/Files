@@ -287,6 +287,7 @@ pub fn run() {
             ops::apps_list,
             ops::open_with_list,
             ops::open_item,
+            ops::run_executable,
             ops::list_terminals,
             ops::open_terminal,
             packages::packages_list,

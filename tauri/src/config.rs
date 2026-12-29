@@ -87,7 +87,7 @@ pub fn defaults() -> Value {
             "accentDanger": "#f87171", "accentWarning": "#fbbf24",
             "accentSuccess": "#34d399", "accentInfo": "#38bdf8"
         },
-        "blur": { "enabled": true, "windowEnabled": false, "window": 16, "modal": 24, "md": 12, "lg": 16, "xl": 24 },
+        "blur": { "enabled": true, "windowEnabled": false, "window": 16, "modal": 24, "canvas": 0, "md": 12, "lg": 16, "xl": 24 },
         "animations": { "enabled": true, "pulse": true, "scale": 1.0, "fast": 100, "normal": 150, "slow": 200, "slower": 300 },
         "places": { "order": [], "custom": [] }
     })
@@ -298,6 +298,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             "windowEnabled": get_bool(get_s("windowEnabled"), fb_b("windowEnabled")),
             "window": clamp_i64(get_s("window"), 0, 48, fb_i("window")),
             "modal": clamp_i64(get_s("modal"), 0, 48, fb_i("modal")),
+            "canvas": clamp_i64(get_s("canvas"), 0, 48, fb_i("canvas")),
             "md": clamp_i64(get_s("md"), 0, 32, fb_i("md")),
             "lg": clamp_i64(get_s("lg"), 0, 40, fb_i("lg")),
             "xl": clamp_i64(get_s("xl"), 0, 48, fb_i("xl")),

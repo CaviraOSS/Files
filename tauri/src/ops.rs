@@ -275,10 +275,30 @@ fn measure_any(src: &str, total_bytes: &mut u64, total_items: &mut u64) -> Resul
     }
 }
 
+fn same_local_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn is_descendant_dir(src: &Path, dst: &Path) -> bool {
+    match (fs::canonicalize(src), fs::canonicalize(dst)) {
+        (Ok(cs), Ok(cd)) => cd != cs && cd.starts_with(&cs),
+        _ => dst != src && dst.starts_with(src),
+    }
+}
+
 fn copy_file_progress<F>(src: &Path, dst: &Path, gate: Option<&OpGate>, on_bytes: &mut F) -> Result<u64, String>
 where
     F: FnMut(u64),
 {
+    if same_local_path(src, dst) {
+        return Ok(0);
+    }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -322,6 +342,18 @@ where
     let (is_dir, _is_file, size) = stat_any(src)?.ok_or_else(|| format!("ENOENT: no such file or directory, stat '{src}'"))?;
 
     if is_dir {
+        if !src_rem && !dst_rem {
+            let sp = Path::new(src);
+            let dp = Path::new(dst);
+            if same_local_path(sp, dp) {
+                return Ok(());
+            }
+            if is_descendant_dir(sp, dp) {
+                return Err(format!("Cannot copy folder '{src}' into itself"));
+            }
+        } else if src_rem && dst_rem && src.trim_end_matches('/') == dst.trim_end_matches('/') {
+            return Ok(());
+        }
         if dst_rem {
             if stat_any(dst)?.is_none() {
                 let p = Path::new(dst);
@@ -359,6 +391,9 @@ where
     }
 
     if !src_rem && !dst_rem {
+        if same_local_path(Path::new(src), Path::new(dst)) {
+            return Ok(());
+        }
         let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
         if overwrite {
             rm_any(dst)?;
@@ -816,8 +851,22 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                                     _ => unique_any(&dest, bn, src_dir)?,
                                 };
                             }
-                            "replace" => rm_any(&dst)?,
+                            "replace" => {
+                                let same = (!is_remote(p) && !is_remote(&dst) && same_local_path(Path::new(p), Path::new(&dst)))
+                                    || p.trim_end_matches('/') == dst.trim_end_matches('/');
+                                if same {
+                                    skipped.push(p.clone());
+                                    continue;
+                                }
+                                rm_any(&dst)?;
+                            }
                             "write" => {
+                                let same = (!is_remote(p) && !is_remote(&dst) && same_local_path(Path::new(p), Path::new(&dst)))
+                                    || p.trim_end_matches('/') == dst.trim_end_matches('/');
+                                if same {
+                                    skipped.push(p.clone());
+                                    continue;
+                                }
                                 let (src_dir, _, _) = stat_any(p)?.ok_or_else(|| format!("ENOENT: {p}"))?;
                                 if src_dir && ex_dir {
                                     copy_any(p, &dst, true, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
@@ -1400,6 +1449,75 @@ pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -
         Command::new("cmd").args(["/c", "start", "", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     } else {
         Command::new("xdg-open").arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub fn run_executable(path: String) -> Result<Value, String> {
+    let target = Path::new(&path);
+    if !target.is_file() {
+        return Err(format!("Executable not found: {path}"));
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let cwd = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(target) {
+            let mode = meta.permissions().mode();
+            if mode & 0o111 == 0 {
+                let mut perms = meta.permissions();
+                perms.set_mode(mode | 0o755);
+                let _ = fs::set_permissions(target, perms);
+            }
+        }
+        if matches!(ext.as_str(), "sh" | "bash") {
+            Command::new("sh")
+                .arg(target)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to run script: {e}"))?;
+        } else {
+            Command::new(target)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to execute: {e}"))?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        if matches!(ext.as_str(), "bat" | "cmd") {
+            Command::new("cmd")
+                .args(["/c", &path])
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to run script: {e}"))?;
+        } else {
+            Command::new(target)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to execute: {e}"))?;
+        }
     }
     Ok(json!({ "ok": true }))
 }

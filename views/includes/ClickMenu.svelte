@@ -6,7 +6,7 @@
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
-	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isRemotePath, apiFsAction, apiOpenWithApp, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
+	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isExecutableFile, isRemotePath, apiFsAction, apiOpenWithApp, apiRunExecutable, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
 
 	let {
 		menu = $bindable(null),
@@ -174,6 +174,7 @@
 
 		if (menu.targetType === "file") {
 			const archived = isArchiveFile(menu.item);
+			const executable = isExecutableFile(menu.item);
 			const footer = [{ id: "details", label: "File details", icon: "info", shortcut: "Alt+Enter" }];
 			if (inTrashRoot) {
 				footer.push(
@@ -182,12 +183,17 @@
 				);
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
 			if (canClosePanel) footer.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
+			const openGroup = [];
+			if (executable && !inTrash && !isRemotePath(getItemFullPath(menu.item, directory))) {
+				openGroup.push({ id: "run-executable", label: "Execute", icon: "play" });
+			}
+			openGroup.push(
+				{ id: "open", label: openLabel, icon: "urlLink", shortcut: "Enter" },
+				{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
+				{ id: "share", label: "Share", icon: "send" },
+			);
 			return [
-				[
-					{ id: "open", label: openLabel, icon: "urlLink", shortcut: "Enter" },
-					{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
-					{ id: "share", label: "Share", icon: "send" },
-				],
+				openGroup,
 				[
 					{ id: "copy", label: "Copy", icon: "copy", shortcut: "Ctrl+C" },
 					{ id: "cut", label: "Cut", icon: "scissors", shortcut: "Ctrl+X" },
@@ -424,6 +430,9 @@
 			}
 
 			switch (actionItem.id) {
+				case "run-executable":
+					if (item) await apiRunExecutable(fullPath);
+					break;
 				case "open":
 					if (item?.isDirectory) directory = fullPath;
 					else if (!archiveDirectory && isArchiveFile(item)) directory = `${fullPath}!`;

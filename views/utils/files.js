@@ -651,6 +651,18 @@ export function isApkFile(item) {
 	return Boolean(item && !item.isDirectory && getFileExtension(item) === "apk");
 }
 
+const EXEC_EXTS = new Set(["appimage", "exe", "sh", "bash", "run", "bin", "bat", "cmd", "msi", "deb", "elf"]);
+
+export function isExecutableFile(item) {
+	if (!item || item.isDirectory) return false;
+	const ext = getFileExtension(item);
+	if (EXEC_EXTS.has(ext)) return true;
+	const perm = String(item.permissions || item.mode || "");
+	if (/^[-l][rwxstST-]{2}x/.test(perm)) return true;
+	if (typeof item.mode === "number" && (item.mode & 0o111) !== 0) return true;
+	return false;
+}
+
 export function getAudioCoverUrl(item, directory) {
 	return getThumbnailUrl(item, directory);
 }
@@ -687,6 +699,11 @@ export async function apiOpenWithApp(filePath, app = null) {
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || "Failed to open file");
 	return data;
+}
+
+export async function apiRunExecutable(filePath) {
+	if (!isTauri) throw new Error("Running executables is only supported in the desktop app");
+	return tauriInvoke("run_executable", { path: filePath });
 }
 
 export async function apiListPackages() {

@@ -963,7 +963,7 @@
 	style:background-color={isTauri ? `color-mix(in oklab, var(--color-black) ${Math.round((appConfig.values.appearance.windowOpacity ?? 1) * 100)}%, transparent)` : undefined}
 	style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
 	data-window-blur={isNativeApp && !windowBlurSupported ? "compositor" : undefined}
-	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative">
+	class="{isTauri ? '' : 'bg-black'} h-svh w-screen text-zinc-300 overflow-hidden relative select-none">
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0 w-full" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->

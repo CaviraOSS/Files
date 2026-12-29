@@ -43,6 +43,7 @@ export const BLUR_DEFAULTS = {
 	windowEnabled: false,
 	window: 16,
 	modal: 24,
+	canvas: 0,
 	md: 12,
 	lg: 16,
 	xl: 24,
@@ -51,6 +52,7 @@ export const BLUR_DEFAULTS = {
 export const BLUR_FIELDS = [
 	{ key: 'window', label: 'Window blur', desc: 'Backdrop blur applied to the app window frame', min: 0, max: 48, step: 2 },
 	{ key: 'modal', label: 'Modal blur', desc: 'Backdrop blur applied to modals, popups, and floating dialogs', min: 0, max: 48, step: 2 },
+	{ key: 'canvas', label: 'Canvas blur', desc: 'Backdrop blur applied to main panels, sidebars, toolbars, and canvas surfaces', min: 0, max: 48, step: 2 },
 	{ key: 'md', label: 'Medium blur', desc: 'Dropdowns, context menus, and lightboxes', min: 0, max: 32, step: 1 },
 	{ key: 'lg', label: 'Large blur', desc: 'Alerts and floating notifications', min: 0, max: 40, step: 1 },
 	{ key: 'xl', label: 'Extra-large blur', desc: 'Modals, popups, and toolbar overlays', min: 0, max: 48, step: 2 },
@@ -187,6 +189,7 @@ export function normalizeBlur(raw = {}) {
 		windowEnabled: typeof src.windowEnabled === 'boolean' ? src.windowEnabled : BLUR_DEFAULTS.windowEnabled,
 		window: clampNum(src.window, 0, 48, BLUR_DEFAULTS.window),
 		modal: clampNum(src.modal, 0, 48, BLUR_DEFAULTS.modal),
+		canvas: clampNum(src.canvas, 0, 48, BLUR_DEFAULTS.canvas),
 		md: clampNum(src.md, 0, 32, BLUR_DEFAULTS.md),
 		lg: clampNum(src.lg, 0, 40, BLUR_DEFAULTS.lg),
 		xl: clampNum(src.xl, 0, 48, BLUR_DEFAULTS.xl),
@@ -239,6 +242,7 @@ export function themeVariables(raw = {}, blurRaw = BLUR_DEFAULTS) {
 		'--color-emerald-400': c.accentSuccess,
 		'--color-sky-400': c.accentInfo,
 		'--blur-modal': b.enabled ? `${b.modal}px` : '0px',
+		'--blur-canvas': b.enabled ? `${b.canvas}px` : '0px',
 		'--blur-md': b.enabled ? `${b.md}px` : '0px',
 		'--blur-lg': b.enabled ? `${b.lg}px` : '0px',
 		'--blur-xl': b.enabled ? `${b.xl}px` : '0px',
@@ -250,6 +254,8 @@ function buildRuntimeCss(blur, anim) {
 	const dur = (ms) => (anim.enabled ? `${Math.round(ms * anim.scale)}ms` : '0ms');
 	if (!blur.enabled) {
 		rules.push('[class*="backdrop-blur"]{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}');
+	} else if (blur.canvas > 0) {
+		rules.push(`.bg-zinc-950\\/50{backdrop-filter:blur(${blur.canvas}px);-webkit-backdrop-filter:blur(${blur.canvas}px)}`);
 	}
 	if (!anim.enabled) {
 		rules.push('*,*::before,*::after{transition-duration:0ms!important;animation-duration:0.001ms!important;animation-iteration-count:1!important}');

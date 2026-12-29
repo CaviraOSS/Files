@@ -74,7 +74,7 @@
 		thumbObserver = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
-					const k = entry.target.dataset.itemKey;
+					const k = entry.target.dataset.thumbKey;
 					if (!k) continue;
 					if (entry.isIntersecting) {
 						visibleThumbKeys.add(k);
@@ -250,8 +250,15 @@
 		return [...map].map(([label, items]) => ({ label, items }));
 	});
 
+	let lastViewMode = null;
 	$effect(() => {
 		const mode = viewMode;
+		if (lastViewMode === null) {
+			lastViewMode = mode;
+			return;
+		}
+		if (mode === lastViewMode) return;
+		lastViewMode = mode;
 		const target = focusedKey || [...selectedKeys][0];
 		if (!target || !mode) return;
 		tick().then(() => {
@@ -793,7 +800,7 @@
 						<span class="text-zinc-600 tabular-nums">{section.items.length}</span>
 					</div>
 				{/if}
-				<div use:hoverScroll class="grid gap-3 grid-cols-[repeat(auto-fill,minmax({gridDisplaySize}px,1fr))]">
+				<div class="grid gap-3 grid-cols-[repeat(auto-fill,minmax({gridDisplaySize}px,1fr))]">
 					{#each section.items as item (item.path || item.name)}
 						{@const itemKey = item.path || item.name}
 						{@const isSelected = selectedKeys.has(itemKey)}
@@ -831,7 +838,7 @@
 							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused
 								? ' border-white/5'
 								: ''} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
-							<div use:observeThumb={itemKey} data-item-key={itemKey} class="w-full h-auto aspect-video rounded-lg bg-white/5 flex items-center justify-center overflow-hidden relative shrink-0">
+							<div use:observeThumb={itemKey} data-thumb-key={itemKey} class="w-full h-auto aspect-video rounded-lg bg-white/5 flex items-center justify-center overflow-hidden relative shrink-0">
 								{#if item.isDirectory}
 									<span class="text-zinc-300" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
 										{@html icons.material(item.name, "w-full h-full -mt-1", true) || icons.get(item.icon || "folder", "w-full h-full")}
