@@ -99,7 +99,7 @@ const DEFAULTS = {
 		zoom: 1,
 		sidebarWidth: 256,
 		detailsWidth: 320,
-		windowOpacity: 0.9,
+		windowOpacity: 1,
 		modalOpacity: 0.5,
 		brightness: 100,
 		sidebarStyle: 'classic',

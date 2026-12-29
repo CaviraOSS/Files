@@ -57,7 +57,7 @@ fn color_re() -> &'static Regex {
 
 pub fn defaults() -> Value {
     json!({
-        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 0.9, "modalOpacity": 0.5, "brightness": 100, "sidebarStyle": "classic" },
+        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 1, "modalOpacity": 0.5, "brightness": 100, "sidebarStyle": "classic" },
         "files": {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
