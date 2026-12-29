@@ -751,11 +751,12 @@ export function canAcceptDrop(e) {
 function decodeFileUri(raw) {
 	const trimmed = String(raw || "").trim();
 	if (!trimmed || trimmed.startsWith("#") || !/^file:\/\//i.test(trimmed)) return "";
-	let pathPart = trimmed.replace(/^file:\/\/[^/]*/i, "");
+	let pathPart = trimmed.replace(/^file:\/\/(?:localhost)?/i, "");
 	try {
 		pathPart = decodeURIComponent(pathPart);
 	} catch {}
 	if (/^\/[a-zA-Z]:/.test(pathPart)) pathPart = pathPart.slice(1);
+	if (!pathPart) return "";
 	return pathPart;
 }
 
@@ -781,6 +782,60 @@ export function extractDropPaths(e) {
 		}
 	}
 	return activeDragPaths.length > 0 ? [...activeDragPaths] : [];
+}
+
+export function extractDropUrls(e) {
+	const dt = e?.dataTransfer;
+	if (!dt) return [];
+	const seen = new Set();
+	const out = [];
+	const addLine = (raw) => {
+		const trimmed = String(raw || "").trim();
+		if (!trimmed || trimmed.startsWith("#")) return;
+		if (!/^https?:\/\//i.test(trimmed)) return;
+		try {
+			const u = new URL(trimmed);
+			if (u.protocol !== "http:" && u.protocol !== "https:") return;
+			const href = u.href;
+			if (!seen.has(href)) {
+				seen.add(href);
+				out.push(href);
+			}
+		} catch {}
+	};
+	const uriList = dt.getData("text/uri-list") || "";
+	if (uriList) uriList.split(/\r?\n/).forEach(addLine);
+	if (!out.length) {
+		const plain = dt.getData("text/plain") || "";
+		if (plain) plain.split(/\r?\n/).forEach(addLine);
+	}
+	return out;
+}
+
+export async function apiDownloadUrls({ urls, destPath }) {
+	if (!isTauri) throw new Error("Downloading URLs is only supported in the desktop app");
+	const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+	if (!list.length) return { ok: false, files: [] };
+	const opId = startOperation("download", list, "", { totalItems: list.length });
+	setOperationControls(opId, {
+		cancel: async () => {
+			await tauriInvoke("fs_control", { body: { id: opId, action: "cancel" } });
+		},
+	});
+	const unlisten = await tauriListen("ops:progress", (ev) => {
+		const p = ev?.payload;
+		if (p?.id === opId) updateOperationProgress(opId, p);
+	}).catch(() => null);
+	try {
+		const res = await tauriInvoke("download_urls", { urls: list, destPath, operationId: opId });
+		finishOperation(opId);
+		return res;
+	} catch (err) {
+		finishOperation(opId, err);
+		throw err;
+	} finally {
+		if (typeof unlisten === "function") unlisten();
+	}
 }
 
 export async function dropToPath(e, destPath) {

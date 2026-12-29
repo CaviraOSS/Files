@@ -73,6 +73,17 @@
 	const menuGroups = $derived.by(() => {
 		if (!menu) return [];
 
+		if (menu.targetType === "drop-url") {
+			return [
+				[
+					{ id: "drop-download", dropAction: "download", label: menu.inFolder ? "Download into this folder" : "Download here", icon: "download" },
+					{ id: "drop-download-open", dropAction: "download-open", label: "Download and open", icon: "urlLink" },
+					{ id: "drop-copy-url", dropAction: "copy-url", label: (menu.urls?.length || 0) > 1 ? "Copy URLs" : "Copy URL", icon: "copy" },
+					{ id: "drop-cancel", label: "Cancel", icon: "x" },
+				],
+			];
+		}
+
 		if (menu.targetType === "drop") {
 			return [
 				[
@@ -416,15 +427,16 @@
 		const targetPaths = targets.map((t) => getItemFullPath(t, directory));
 		const fullPath = item ? getItemFullPath(item, directory) : directory;
 		const permanent = isShiftClick || shiftHeld;
-		const dropMenu = menu?.targetType === "drop";
+		const dropMenu = menu?.targetType === "drop" || menu?.targetType === "drop-url";
 		const dropPaths = menu?.paths ?? [];
+		const dropUrls = menu?.urls ?? [];
 		const dropDestPath = menu?.destPath;
 		close();
 
 		try {
 			if (dropMenu) {
 				if (actionItem.dropAction) {
-					await onDropAction({ action: actionItem.dropAction, paths: dropPaths, destPath: dropDestPath });
+					await onDropAction({ action: actionItem.dropAction, paths: dropPaths, urls: dropUrls, destPath: dropDestPath });
 				}
 				return;
 			}

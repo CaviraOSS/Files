@@ -27,6 +27,7 @@ const ACTION_LABELS = {
 	"new-folder": "Creating folder",
 	"new-file": "Creating file",
 	upload: "Uploading",
+	download: "Downloading",
 };
 
 function getOperationTitle(action, paths, name) {

@@ -1,69 +1,88 @@
 Core
-	Tabbed browsing with session restore
-	List, grid, and column views with adjustable grid size
-	Breadcrumb bar with editable path input and directory autocomplete
+	Tabbed browsing with draggable tab reordering, spring-open drag hover, and session restore
+	BSP tiling split panels with Ctrl+Left-drag move preview, Ctrl+Right-drag resize HUD, hover-to-focus, and panel keybinds
+	List, grid, and column views with adjustable grid size and smooth IntersectionObserver thumbnail loading
+	Breadcrumb bar with auto-scrolling path pills, editable path input, and directory autocomplete
 	Sorting (name, modified, created, accessed, size, type, extension, permissions, owner)
 	Natural sort, folders first, hidden last, and grouping
-	Type-to-jump: press a letter to jump straight to matching files
-	Live folder updates and custom search (current folder or recursive, by name or content)
+	Type-to-jump: press a letter to jump straight to matching files (scoped to the focused panel)
+	Live folder updates and custom search (current folder or recursive, by name or content), auto-clearing filter on close
 	Resizable Places and Details sidebars
-	Draggable Places list with custom pinned folders
+	Draggable Places list with custom pinned folders and right-click menu (open, new tab, details, remove)
 
 File operations
 	Copy, move, link, rename, duplicate, compress to ZIP, and extract
-	Conflict dialog with skip, rename, replace, and merge options
-	Pause, resume, and cancel controls with speed, progress, and ETA
-	Optional lockable or detached floating operations window
-	Trash with restore and permanent delete (Recycle Bin on Windows, Finder Trash on macOS)
-	Directory picker and file picker modals
+	Execute executable files directly (.AppImage, .sh, .run, .bin, .exe, and +x files)
+	Conflict dialog with skip, rename, replace, and merge options (same-dir safe)
+	Pause, resume, and cancel controls with expandable operation details, speed, progress, and ETA
+	Optional lockable, auto-hiding, or detached floating operations window
+	Multi-device unified Trash view with source filtering, restore, permanent delete, and streaming size calculation
+	Configurable trash behavior (device vs host) for MTP, ADB, and external drives
+	Directory picker and file picker modals with live folder updates and new-folder auto-selection
 	File checksums (MD5, SHA-1, SHA-256, SHA-384, SHA-512)
-	Drag and drop across items and into folders
+	Global drag and drop across items, folders, Places, tabs, and external apps (via drag-rs with file icon preview)
+	Drop URLs directly into folders to download with progress, open-after-download, or copy URL options
 	Built-in upload and clipboard URI/file copy
 
-Archives
-	Browse inside ZIP, TAR, GZ, XZ, BZ2, 7Z, RAR, ISO, APK, and JAR files
-	Open archived files directly via temp staging
+Archives & disk images
+	Browse inside ZIP, TAR, GZ, XZ, BZ2, 7Z, RAR, ISO, APK, JAR, VHD, VHDX, VMDK, VDI, QCOW2, OVA, OVF, IMG, and RAW files
+	Content-sniffed .img detection (filesystem/disk image vs raster image)
+	Open archived files directly via temp staging, including from ADB and MTP devices
 	Export selected entries to any folder with a directory picker
 	Open with menu support inside archives
 
 Media & details
-	Cached thumbnails for images, videos, and embedded audio cover art
+	In-app media viewer with cursor-centered zoom, rotate, flip, presets, adjustments, and inline metadata
+	Video playback with GStreamer/FFmpeg support and cached thumbnails for images, videos, and audio cover art
+	APK app icon extraction (toggleable) across local, ADB, and MTP storage
 	Video hover previews and optional GIF looping toggle
-	Details sidebar with metadata, image info, and inline audio playback
+	Tabbed Details sidebar (general, permissions, checksums, audio tags, trash metadata, and indexed/live dir size with pause/cancel/cache)
 	MPEG-TS vs TypeScript detection for .ts files
 	Expanded preview modal and truncated-text tooltips
 
-Devices & remote storage
-	Local drives overview with usage breakdown, swap/pagefile details, and live hotplug updates
-	Mount and unmount block drives and inspect SMART health (Linux, cached with PolicyKit prompt)
-	Android file management over ADB (preferred when authorized) and MTP
-	Multi-storage support for Android devices (internal storage and SD card)
+Devices, containers & remote storage
+	Local drives overview with usage breakdown, swap/pagefile details, live hotplug updates, and Aside hover usage tooltip
+	Mount and unmount block drives with NTFS hibernation recovery modal, busy-process blocker list, and kill-all option
+	SMART health inspection (Linux, cached with PolicyKit prompt)
+	Docker container browsing (docker: prefix) and VM disk/VHD listing
+	Android file management over ADB (internal storage, SD card, and root /) and MTP
 	Single unified device entry with right-click switching between ADB and MTP
+	Device-native Android trash naming and metadata (.trashed-* files)
 	Temp caching for remote file opens and cross-device transfers with live progress
 
 Git integration
 	Branch, ahead/behind, dirty state, and last commit in the footer when inside a repository
 	Popup with remotes, author details, fetch, pull, push, and branch checkout
 
-Apps & terminals
-	Open with menu showing default and recently used apps
+Apps, plugins & terminals
+	Open with menu showing default and recently used apps (for files and directories), with middle-click quick open
 	Full app picker with optional default toggle and custom binary selector
 	Per-extension default app priority editor
 	Terminal editor launching (Neovim, Vim, Nano, Micro, Helix, Kakoune)
 	Detected terminals list with configurable priority (Linux, Windows, macOS)
+	Plugins section listing optional packages (ntfs-3g, gst-libav, etc.) with detected package manager install commands
 
 Quick Share (LAN)
 	Local network send and receive with peer discovery over mDNS
 	Encryption handshake, incoming approval prompt, and configurable receive folder
 
-Storage analytics & cleanup
-	Home disk usage breakdown by media type and developer caches
-	File and folder group cleanup manager (large files, old files, caches, build artifacts)
+Storage analytics & app usage
+	Rust background filesystem indexer with incremental directory caching, live core/throttle tuning, pause/cancel, and configurable interval
+	Tabbed Analytics page (Overview, Cleanup, Apps) with live disk usage bar, shimmer skeletons, and caching
+	Cleanup manager for node_modules (with project path), caches, build artifacts, GGUF models, large files, and old files with Shift-click permanent delete
+	Installed app storage usage with publisher/repo detection (pacman, yay, paru), copyable package names, and Clear cache/data actions
+
+Updates & packaging
+	Built-in updater supporting Releases and Commits channels without GitHub authentication
+	Live auto-scrolling update logs, local Downloads reuse/hash verification, optional auto-update, and in-app restart
+	Multi-instance app support and Cavira Files AUR PKGBUILDs (cavira-files / cavira-files-bin)
+	Cross-platform builds for Linux (AppImage, pacman .zst) and Windows (NSIS .exe)
 
 Customization & desktop
-	Customizable theme colors, opacity, brightness, blur, and animation speeds
-	Window blur support and optional detached modal windows
-	Remappable keybinds with conflict detection
+	Customizable theme colors, opacity, brightness, animations, and blur (window, modal, canvas, md, lg, xl)
+	Configurable size unit display (IEC, SI, bit-IEC, bit-SI)
+	Window blur support (including Hyprland) and optional detached floating modal windows
+	Hardened Tauri Content Security Policy and non-selectable UI chrome
+	Remappable keybinds (including panel, search, and terminal shortcuts) with conflict detection
 	Live cross-window settings sync
-	Cross-platform support for Linux and Windows (native Tauri and web server)
 	Cache inspection and per-category clearing

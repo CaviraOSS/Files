@@ -1601,3 +1601,216 @@ pub fn upload_file(dir: String, name: String, data: Vec<u8>) -> Result<Value, St
     })?;
     Ok(json!({ "ok": true, "name": name }))
 }
+
+fn filename_from_url(raw: &str) -> String {
+    let fallback = format!("download-{}", now_ms());
+    let parsed = match url::Url::parse(raw) {
+        Ok(u) => u,
+        Err(_) => return fallback,
+    };
+    let seg = parsed
+        .path_segments()
+        .and_then(|mut s| s.rfind(|part| !part.is_empty()))
+        .unwrap_or("");
+    if seg.is_empty() {
+        return fallback;
+    }
+    let decoded = percent_encoding::percent_decode_str(seg)
+        .decode_utf8_lossy()
+        .to_string();
+    let cleaned: String = decoded
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        fallback
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+#[tauri::command]
+pub async fn download_urls(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    urls: Vec<String>,
+    dest_path: String,
+    operation_id: Option<String>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let clean_urls: Vec<String> = urls
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .collect();
+        if clean_urls.is_empty() {
+            return Err("No valid http/https URLs to download".to_string());
+        }
+        if dest_path.is_empty() || dest_path.contains("!/") {
+            return Err("Cannot download into an archive path".to_string());
+        }
+        let op_id = operation_id.filter(|s| !s.is_empty() && s.len() <= 128);
+        let gate = op_id.as_deref().map(|id| gate_for(&st, id));
+        if let (Some(id), Some(g)) = (op_id.as_deref(), gate.as_ref()) {
+            g.started.store(true, Ordering::SeqCst);
+            let rec = json!({
+                "id": id,
+                "action": "download",
+                "paths": clean_urls,
+                "status": "running",
+                "title": format!("Downloading {}", clean_urls.len()),
+                "details": "",
+                "startedAt": now_ms(),
+                "updatedAt": now_ms(),
+                "bytesTransferred": 0,
+                "totalBytes": Value::Null,
+                "completedItems": 0,
+                "totalItems": clean_urls.len(),
+            });
+            save_record(&st, rec, true);
+        }
+
+        let total_items = clean_urls.len() as u64;
+        let dest_is_remote = is_remote(&dest_path);
+        let mut downloaded_paths = Vec::new();
+        let mut total_done_bytes = 0_u64;
+        let mut completed = 0_u64;
+
+        let result: Result<Value, String> = (|| {
+            for raw_url in &clean_urls {
+                if let Some(g) = &gate {
+                    if g.cancelled.load(Ordering::SeqCst) {
+                        return Err("Operation cancelled".to_string());
+                    }
+                }
+                let fname = filename_from_url(raw_url);
+                let target_dst = unique_any(&dest_path, &fname, false)?;
+                let local_target = if dest_is_remote {
+                    std::env::temp_dir().join(format!("files-url-dl-{}-{}", std::process::id(), now_ms()))
+                } else {
+                    if let Some(parent) = Path::new(&target_dst).parent() {
+                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    PathBuf::from(&target_dst)
+                };
+
+                let mut child = if cfg!(target_os = "windows") {
+                    let ps = format!(
+                        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing -UserAgent 'Cavira-Files'",
+                        raw_url.replace('\'', "''"),
+                        local_target.to_string_lossy().replace('\'', "''")
+                    );
+                    Command::new("powershell")
+                        .args(["-NoProfile", "-Command", &ps])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| e.to_string())?
+                } else {
+                    Command::new("curl")
+                        .args([
+                            "-sSL",
+                            "--fail",
+                            "--max-time",
+                            "600",
+                            "-A",
+                            "Cavira-Files",
+                            "-o",
+                            &local_target.to_string_lossy(),
+                            raw_url,
+                        ])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| e.to_string())?
+                };
+
+                let status = loop {
+                    if let Some(g) = &gate {
+                        if g.cancelled.load(Ordering::SeqCst) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = fs::remove_file(&local_target);
+                            return Err("Operation cancelled".to_string());
+                        }
+                    }
+                    match child.try_wait().map_err(|e| e.to_string())? {
+                        Some(st_code) => break st_code,
+                        None => {
+                            let cur_sz = fs::metadata(&local_target).map(|m| m.len()).unwrap_or(0);
+                            emit_progress(
+                                &app,
+                                &st,
+                                op_id.as_deref(),
+                                json!({
+                                    "bytesTransferred": total_done_bytes + cur_sz,
+                                    "completedItems": completed,
+                                    "totalItems": total_items,
+                                    "status": "running",
+                                }),
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(120));
+                        }
+                    }
+                };
+
+                if !status.success() {
+                    let mut err_buf = String::new();
+                    if let Some(mut err_pipe) = child.stderr.take() {
+                        let _ = err_pipe.read_to_string(&mut err_buf);
+                    }
+                    let _ = fs::remove_file(&local_target);
+                    let msg = err_buf.trim();
+                    return Err(if msg.is_empty() {
+                        format!("Failed to download {raw_url}")
+                    } else {
+                        msg.to_string()
+                    });
+                }
+
+                let file_bytes = fs::metadata(&local_target).map(|m| m.len()).unwrap_or(0);
+                if dest_is_remote {
+                    let send_res = send_remote(&local_target, &target_dst, gate.as_deref(), |_, _| {});
+                    let _ = fs::remove_file(&local_target);
+                    send_res?;
+                }
+                total_done_bytes += file_bytes;
+                completed += 1;
+                downloaded_paths.push(target_dst);
+                emit_progress(
+                    &app,
+                    &st,
+                    op_id.as_deref(),
+                    json!({
+                        "bytesTransferred": total_done_bytes,
+                        "completedItems": completed,
+                        "totalItems": total_items,
+                        "status": "running",
+                    }),
+                );
+            }
+            Ok(json!({ "ok": true, "files": downloaded_paths }))
+        })();
+
+        match &result {
+            Ok(_) => finish_op(&app, &st, op_id.as_deref(), "completed"),
+            Err(e) => {
+                if let Some(g) = &gate {
+                    *g.error.lock().unwrap() = Some(e.clone());
+                }
+                let st_label = if e.contains("cancelled") { "cancelled" } else { "failed" };
+                finish_op(&app, &st, op_id.as_deref(), st_label);
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

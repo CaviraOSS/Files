@@ -306,6 +306,7 @@ pub fn run() {
             drag::start_external_drag,
             ops::clipboard_copy,
             ops::upload_file,
+            ops::download_urls,
             stats::stats_get,
             stats::disk_stats,
             stats::manage_categories,
@@ -337,7 +338,8 @@ pub fn run() {
                 .first()
                 .cloned()
                 .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Missing window config"))?;
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &win)?.build()?;
+            let built = tauri::WebviewWindowBuilder::from_config(app.handle(), &win)?.build()?;
+            drag::attach_native_file_drop(&built);
             Ok(())
         })
         .run(tauri::generate_context!())

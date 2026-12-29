@@ -29,6 +29,7 @@
 		isAudioFile,
 		isMtpPath,
 		isRemotePath,
+		clearActiveDrag,
 		formatSize,
 		formatDate,
 		compareItems,
@@ -43,6 +44,7 @@
 		apiOpenMtpFile,
 		apiOpenWithTerminal,
 		apiUploadFiles,
+		apiDownloadUrls,
 		getUniqueFilename,
 		apiSaveFileContent,
 		apiCopyToOsClipboard,
@@ -502,6 +504,68 @@
 		return { folders: folders.length, fileCount: regularFiles.length, totalSize: formatSize(totalSize) };
 	});
 
+	let lastDropSig = "";
+	let lastDropAt = 0;
+
+	function showDropMenuOnce(drop) {
+		const list = drop?.paths || drop?.urls || [];
+		const sig = `${drop?.targetType}|${normalizeDirPath(drop?.destPath || directory)}|${list.join("\n")}`;
+		const now = Date.now();
+		if (sig === lastDropSig && now - lastDropAt < 500) return;
+		lastDropSig = sig;
+		lastDropAt = now;
+		contextMenu = drop;
+	}
+
+	$effect(() => {
+		if (!isTauri) return;
+		let unlisten = null;
+		let active = true;
+		tauriListen("native-file-drop", (ev) => {
+			if (!active || !explorerEl) return;
+			const payload = ev?.payload || {};
+			const paths = Array.isArray(payload.paths) ? payload.paths.filter((p) => typeof p === "string" && p) : [];
+			if (!paths.length) return;
+			const dpr = window.devicePixelRatio || 1;
+			let x = Number(payload.x ?? 0);
+			let y = Number(payload.y ?? 0);
+			const rect = explorerEl.getBoundingClientRect();
+			const inside = (px, py) => px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom;
+			if (!inside(x, y) && inside(x / dpr, y / dpr)) {
+				x /= dpr;
+				y /= dpr;
+			}
+			if (!inside(x, y)) return;
+			let destPath = directory;
+			const targetEl = document.elementFromPoint(x, y)?.closest?.("[data-item-key]");
+			const hitKey = targetEl?.dataset?.itemKey;
+			if (hitKey) {
+				const hitItem = allItems.find((i) => (i.path || i.name) === hitKey);
+				if (hitItem?.isDirectory) {
+					destPath = getItemFullPath(hitItem, directory);
+				}
+			}
+			const filtered = paths.filter((src) => {
+				const cs = normalizeDirPath(src);
+				const cd = normalizeDirPath(destPath);
+				if (cs === cd) return false;
+				const sep = cs.includes("\\") && !cs.includes("/") ? "\\" : "/";
+				const nd = cd.endsWith(sep) ? cd : `${cd}${sep}`;
+				return !nd.startsWith(cs.endsWith(sep) ? cs : `${cs}${sep}`);
+			});
+			clearActiveDrag();
+			if (!filtered.length) return;
+			showDropMenuOnce({ targetType: "drop", paths: filtered, destPath, x, y });
+		}).then((fn) => {
+			if (active) unlisten = fn;
+			else fn();
+		});
+		return () => {
+			active = false;
+			unlisten?.();
+		};
+	});
+
 	$effect(() => {
 		apiGetDefaults()
 			.then((d) => (defaultAppsMap = d))
@@ -830,7 +894,41 @@
 		}
 	}
 
-	async function handleDropItems({ action, paths, destPath, conflictResolution, conflictChoices }) {
+	async function handleDropItems({ action, paths, urls, destPath, conflictResolution, conflictChoices }) {
+		if (action === "copy-url") {
+			const text = (urls || []).join("\n");
+			if (text) {
+				await navigator.clipboard?.writeText(text).catch(() => {});
+				showAlert(urls.length > 1 ? "URLs copied to clipboard" : "URL copied to clipboard", 2000);
+			}
+			return { skipped: [] };
+		}
+		if (action === "download" || action === "download-open") {
+			try {
+				const targetDir = destPath || directory;
+				const result = await apiDownloadUrls({ urls, destPath: targetDir });
+				const cleanDest = normalizeDirPath(targetDir);
+				const cleanCur = normalizeDirPath(directory);
+				const downloaded = Array.isArray(result?.files) ? result.files : [];
+				if (cleanDest === cleanCur) {
+					await loadDirectory(directory);
+					if (downloaded.length) {
+						const present = downloaded.filter((k) => files.some((f) => normalizeDirPath(getItemFullPath(f, directory)) === normalizeDirPath(k)));
+						if (present.length) revealKeys(present);
+					}
+				}
+				if (downloaded.length) {
+					showAlert(downloaded.length > 1 ? `Downloaded ${downloaded.length} files` : `Downloaded ${downloaded[0].split(/[\\/]/).at(-1)}`, 2500);
+					if (action === "download-open") {
+						await apiOpenWithApp(downloaded[0], null).catch((err) => reportError(err.message));
+					}
+				}
+				return { skipped: [] };
+			} catch (err) {
+				reportError(err.message);
+				return false;
+			}
+		}
 		try {
 			const result = await apiFsAction({ action, paths, destPath, conflictResolution, conflictChoices });
 			const cleanDest = normalizeDirPath(destPath || directory);
@@ -1531,7 +1629,7 @@
 				}
 			}}
 			onDropItems={handleDropItems}
-			onDropMenu={(drop) => (contextMenu = drop)} />
+			onDropMenu={showDropMenuOnce} />
 
 		{#if showDetails && (detailsOverrideItem || focusedItem)}
 			{@const dItem = detailsOverrideItem || focusedItem}

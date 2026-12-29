@@ -5,7 +5,7 @@
 	import Button from "#lib/components/Button.svelte";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths, setActiveDrag, clearActiveDrag } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths, extractDropUrls, setActiveDrag, getActiveDrag, clearActiveDrag } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 
 	let {
@@ -560,7 +560,7 @@
 
 	function isInternalDrag(e) {
 		const types = Array.from(e.dataTransfer?.types ?? []);
-		return types.includes(INTERNAL_DRAG_TYPE) || types.includes("text/uri-list");
+		return draggingPaths.length > 0 || getActiveDrag().length > 0 || types.includes(INTERNAL_DRAG_TYPE);
 	}
 
 	function isSameOrChildPath(parent, candidate) {
@@ -613,30 +613,42 @@
 	}
 
 	async function handleDirectoryDrop(e, item) {
-		if (!isInternalDrag(e)) return;
 		clearSpring();
 		e.preventDefault();
 		e.stopPropagation();
 		stopAutoScroll();
 		dropTargetKey = null;
-		const parsed = extractDropPaths(e);
-		const paths = parsed.length ? parsed : draggingPaths;
 		const destPath = getItemFullPath(item, directory);
-		if (!paths.length || !canDropOn(item)) return;
-
-		const action = getDropAction(e) || dragAction;
-		if (action) {
-			await onDropItems({ action, paths, destPath });
-			return;
+		if (isInternalDrag(e)) {
+			const parsed = extractDropPaths(e);
+			const paths = parsed.length ? parsed : draggingPaths;
+			if (paths.length && canDropOn(item)) {
+				const action = getDropAction(e) || dragAction;
+				if (action) {
+					await onDropItems({ action, paths, destPath });
+					return;
+				}
+				onDropMenu({
+					targetType: "drop",
+					paths,
+					destPath,
+					x: e.clientX,
+					y: e.clientY,
+				});
+				return;
+			}
 		}
-
-		onDropMenu({
-			targetType: "drop",
-			paths,
-			destPath,
-			x: e.clientX,
-			y: e.clientY,
-		});
+		const urls = extractDropUrls(e);
+		if (urls.length) {
+			onDropMenu({
+				targetType: "drop-url",
+				urls,
+				destPath,
+				inFolder: true,
+				x: e.clientX,
+				y: e.clientY,
+			});
+		}
 	}
 
 	function stopAutoScroll() {
@@ -810,14 +822,17 @@
 		e.preventDefault();
 		isDraggingOver = false;
 		stopAutoScroll();
-		if (isInternalDrag(e)) {
-			const paths = extractDropPaths(e);
-			if (paths.length) onDropMenu({ targetType: "drop", paths, destPath: directory, x: e.clientX, y: e.clientY });
-		} else {
-			const paths = extractDropPaths(e);
-			if (paths.length) onDropItems({ action: getDropAction(e) || "copy", paths, destPath: directory });
-			else if (e.dataTransfer?.files?.length) onFileDrop(e.dataTransfer.files);
+		const paths = extractDropPaths(e);
+		if (paths.length) {
+			onDropMenu({ targetType: "drop", paths, destPath: directory, x: e.clientX, y: e.clientY });
+			return;
 		}
+		const urls = extractDropUrls(e);
+		if (urls.length) {
+			onDropMenu({ targetType: "drop-url", urls, destPath: directory, x: e.clientX, y: e.clientY });
+			return;
+		}
+		if (e.dataTransfer?.files?.length) onFileDrop(e.dataTransfer.files);
 	}}
 	class="relative grow min-h-0 bg-zinc-950/50 rounded-sm overflow-auto flex flex-col gap-4 p-4 pr-1 min-w-0 outline-none">
 	{#if isLoading}
