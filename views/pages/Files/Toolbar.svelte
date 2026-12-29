@@ -348,7 +348,7 @@
 	</div>
 
 	<div class="relative flex items-center gap-1 bg-zinc-950/50 rounded-tr-2xl rounded-br-sm rounded-l-sm p-1.5 shrink-0">
-		<Button variant="icon-ghost" size="none" active={showSearch} title="Toggle Search" onclick={() => (showSearch = !showSearch)} class="p-2 text-xs">
+		<Button variant="icon-ghost" size="none" active={showSearch} title="Toggle Search" onclick={() => { showSearch = !showSearch; if (!showSearch) searchQuery = ""; }} class="p-2 text-xs">
 			{@html icons.get("search", "size-4")}
 		</Button>
 		<Button variant="icon-ghost" size="none" bind:ref={adjustmentsBtnEl} active={showAdjustments} title="Show Adjustments" aria-expanded={showAdjustments} onclick={() => (showAdjustments = !showAdjustments)} class="p-2 text-xs">

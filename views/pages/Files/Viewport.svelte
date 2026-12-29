@@ -285,25 +285,45 @@
 	});
 
 	function handleMarqueeStart(e) {
-		if (e.button !== 0 || e.target.closest("[data-item-key]")) return;
+		if (e.button !== 0 || e.target.closest("[data-item-key]") || !explorerEl) return;
 		const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+		const baseSelection = additive ? new Set(selectedKeys) : new Set();
 		if (!additive) selectedKeys = new Set();
 
-		marquee = { startX: e.clientX, startY: e.clientY, curX: e.clientX, curY: e.clientY, additive };
+		const toContent = (clientX, clientY) => {
+			const er = explorerEl.getBoundingClientRect();
+			return {
+				x: clientX - er.left + explorerEl.scrollLeft,
+				y: clientY - er.top + explorerEl.scrollTop,
+			};
+		};
 
-		const onMove = (ev) => {
-			if (!marquee) return;
-			marquee = { ...marquee, curX: ev.clientX, curY: ev.clientY };
-			const left = Math.min(marquee.startX, marquee.curX);
-			const right = Math.max(marquee.startX, marquee.curX);
-			const top = Math.min(marquee.startY, marquee.curY);
-			const bottom = Math.max(marquee.startY, marquee.curY);
+		let lastClientX = e.clientX;
+		let lastClientY = e.clientY;
+		const start = toContent(e.clientX, e.clientY);
+		marquee = { startX: start.x, startY: start.y, curX: start.x, curY: start.y };
 
-			const next = marquee.additive ? new Set(selectedKeys) : new Set();
-			const nodes = explorerEl?.querySelectorAll("[data-item-key]") ?? [];
+		const updateSelection = () => {
+			if (!marquee || !explorerEl) return;
+			const cur = toContent(lastClientX, lastClientY);
+			marquee = { ...marquee, curX: cur.x, curY: cur.y };
+			const left = Math.min(marquee.startX, cur.x);
+			const right = Math.max(marquee.startX, cur.x);
+			const top = Math.min(marquee.startY, cur.y);
+			const bottom = Math.max(marquee.startY, cur.y);
+			const er = explorerEl.getBoundingClientRect();
+			const sx = explorerEl.scrollLeft;
+			const sy = explorerEl.scrollTop;
+
+			const next = new Set(baseSelection);
+			const nodes = explorerEl.querySelectorAll("[data-item-key]");
 			for (const node of nodes) {
 				const r = node.getBoundingClientRect();
-				if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+				const nLeft = r.left - er.left + sx;
+				const nRight = r.right - er.left + sx;
+				const nTop = r.top - er.top + sy;
+				const nBottom = r.bottom - er.top + sy;
+				if (nRight >= left && nLeft <= right && nBottom >= top && nTop <= bottom) {
 					next.add(node.dataset.itemKey);
 				}
 			}
@@ -311,14 +331,27 @@
 			if (next.size > 0) focusedKey = [...next].at(-1);
 		};
 
+		const onMove = (ev) => {
+			lastClientX = ev.clientX;
+			lastClientY = ev.clientY;
+			updateSelection();
+		};
+
+		const onScroll = () => {
+			updateSelection();
+		};
+
+		const el = explorerEl;
 		const onUp = () => {
 			marquee = null;
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
+			el.removeEventListener("scroll", onScroll);
 		};
 
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
+		el.addEventListener("scroll", onScroll, { passive: true });
 	}
 
 	function waitForVideoEvent(video, eventName, task) {
@@ -548,7 +581,7 @@
 		updateAutoScroll(e);
 		const allowed = canDropOn(item);
 		dragAction = allowed ? getDropAction(e) : null;
-		e.dataTransfer.dropEffect = allowed ? (dragAction === urlLink ? urlLink : dragAction === "move" ? "move" : "copy") : "none";
+		e.dataTransfer.dropEffect = allowed ? (dragAction === "link" ? "link" : dragAction === "move" ? "move" : "copy") : "none";
 		dropTargetKey = allowed ? itemKey : null;
 		if (allowed && springKey !== itemKey) {
 			clearSpring();
@@ -573,7 +606,7 @@
 	}
 
 	function getDropAction(e) {
-		if (e.shiftKey && (e.ctrlKey || e.metaKey)) return urlLink;
+		if (e.shiftKey && (e.ctrlKey || e.metaKey)) return "link";
 		if (e.ctrlKey || e.metaKey) return "copy";
 		if (e.shiftKey) return "move";
 		return null;
@@ -1097,7 +1130,7 @@
 
 	{#if marquee}
 		<div
-			class="fixed pointer-events-none z-40 border border-white/40 bg-white/10 rounded-sm"
+			class="absolute pointer-events-none z-40 border border-white/40 bg-white/10 rounded-sm"
 			style:left={`${Math.min(marquee.startX, marquee.curX)}px`}
 			style:top={`${Math.min(marquee.startY, marquee.curY)}px`}
 			style:width={`${Math.abs(marquee.curX - marquee.startX)}px`}

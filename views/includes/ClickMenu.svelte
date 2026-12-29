@@ -78,7 +78,7 @@
 				[
 					{ id: "drop-copy", dropAction: "copy", label: "Copy here", icon: "copy", shortcut: "Shift" },
 					{ id: "drop-move", dropAction: "move", label: "Move here", icon: "folder", shortcut: "Ctrl" },
-					{ id: "drop-link", dropAction: "urlLink", label: "Link here", icon: "urlLink", shortcut: "Ctrl+Shift" },
+					{ id: "drop-link", dropAction: "link", label: "Link here", icon: "urlLink", shortcut: "Ctrl+Shift" },
 					{ id: "drop-move-into", dropAction: "move", label: "Move into this folder", icon: "folder" },
 					{ id: "drop-cancel", label: "Cancel", icon: "x" },
 				],
@@ -333,7 +333,7 @@
 			if (menu?.targetType === "drop" && ["Shift", "Control", "Meta"].includes(e.key)) {
 				if (e.key === "Shift") dropShiftHeld = true;
 				if (e.key === "Control" || e.key === "Meta") dropCtrlHeld = true;
-				const action = dropCtrlHeld && dropShiftHeld ? "urlLink" : dropCtrlHeld ? "move" : dropShiftHeld ? "copy" : null;
+				const action = dropCtrlHeld && dropShiftHeld ? "link" : dropCtrlHeld ? "move" : dropShiftHeld ? "copy" : null;
 				dropCtrlHeld = false;
 				dropShiftHeld = false;
 				if (action) {

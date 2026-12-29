@@ -1121,6 +1121,7 @@
 			return;
 		}
 		showSearch = false;
+		searchQuery = "";
 	}
 
 	function handleGlobalKeydown(e) {
@@ -1642,7 +1643,7 @@
 			</div>
 
 			<div class="px-3 pb-3 flex flex-col gap-0.5">
-				{#if transferConflict.action !== urlLink}
+				{#if transferConflict.action !== "link" && transferConflict.action !== "urlLink"}
 					<Button variant="raw" size="none" onclick={() => resolveTransferConflict("write")} class="w-full px-3 py-2 rounded-lg flex items-center justify-between gap-3 text-left text-zinc-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer group">
 						<div class="flex items-center gap-2.5 min-w-0">
 							{@html icons.get("backwardItem", "size-4")}
