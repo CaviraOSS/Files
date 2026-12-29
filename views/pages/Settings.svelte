@@ -211,6 +211,7 @@
 	const showBrightness = $derived(hit("appearance", "brightness filter dim light exposure"));
 	const showViewMode = $derived(hit("files", "default view mode layout list grid columns"));
 	const showGridSize = $derived(hit("files", "grid item size thumbnail width card"));
+	const showPerDirConfig = $derived(hit("files", "per directory folder config view sort group remember individual"));
 	const showSortBy = $derived(hit("files", "sort by name modified created accessed size type extension permissions owner"));
 	const showSortDir = $derived(hit("files", "sort direction order ascending descending"));
 	const showGroupBy = $derived(hit("files", "group by initial letter type extension date created accessed size permissions owner"));
@@ -296,7 +297,7 @@
 	const hasAnimMatches = $derived(showAnimToggles || filteredAnimFields.length > 0);
 
 	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showModalOpacity || showBrightness);
-	const hasLayoutMatches = $derived(showViewMode || showGridSize);
+	const hasLayoutMatches = $derived(showViewMode || showGridSize || showPerDirConfig);
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showApkIconsOpt || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
@@ -1008,6 +1009,16 @@
 										max={500}
 										step={10}
 										bind:value={() => appConfig.values.files.gridDisplaySize, (v) => setFiles({ gridDisplaySize: v })} />
+								</div>
+							{/if}
+
+							{#if showPerDirConfig}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Per-directory config</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Save view mode, grid size, sort, and group settings separately for each folder</div>
+									</div>
+									<Switch bind:checked={() => appConfig.values.files.perDirConfig, (v) => setFiles({ perDirConfig: v }, { debounce: 0 })} />
 								</div>
 							{/if}
 						</div>

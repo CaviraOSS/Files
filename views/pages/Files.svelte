@@ -384,39 +384,77 @@
 
 	const useRemoteSearch = $derived(Boolean(searchQuery.trim()) && !archiveDirectory && (findWhere === "all" || searchInContent));
 
+	const PER_DIR_KEY = "files:perDirConfig";
+	const VALID_VIEWS = ["list", "grid", "columns"];
+	const VALID_SORTS = ["name", "modified", "created", "accessed", "size", "type", "extension", "permissions", "owner"];
+	const VALID_GROUPS = ["none", "name", "type", "extension", "date", "created", "accessed", "size", "permissions", "owner"];
+	let perDirAppliedDir = "";
+	let perDirActive = false;
+
+	function readPerDirMap() {
+		try {
+			const raw = localStorage.getItem(PER_DIR_KEY);
+			const parsed = raw ? JSON.parse(raw) : null;
+			return parsed && typeof parsed === "object" ? parsed : {};
+		} catch {
+			return {};
+		}
+	}
+
+	function writePerDirMap(map) {
+		try {
+			localStorage.setItem(PER_DIR_KEY, JSON.stringify(map));
+		} catch {}
+	}
+
+	function applyFilesPrefs(saved) {
+		if (!saved || typeof saved !== "object") return;
+		if (VALID_VIEWS.includes(saved.viewMode)) viewMode = saved.viewMode;
+		if (typeof saved.showHidden === "boolean") showHidden = saved.showHidden;
+		if (typeof saved.showDotFiles === "boolean") showDotFiles = saved.showDotFiles;
+		if (typeof saved.showFolders === "boolean") showFolders = saved.showFolders;
+		if (typeof saved.showExtensions === "boolean") showExtensions = saved.showExtensions;
+		if (typeof saved.showThumbnails === "boolean") showThumbnails = saved.showThumbnails;
+		if (typeof saved.showApkIcons === "boolean") showApkIcons = saved.showApkIcons;
+		if (typeof saved.showHoverPreviews === "boolean") showHoverPreviews = saved.showHoverPreviews;
+		if (typeof saved.loopGifs === "boolean") loopGifs = saved.loopGifs;
+		if (typeof saved.showHiddenBadges === "boolean") showHiddenBadges = saved.showHiddenBadges;
+		if (VALID_SORTS.includes(saved.sortKey)) sortKey = saved.sortKey;
+		if (saved.sortDir === 1 || saved.sortDir === -1) sortDir = saved.sortDir;
+		if (typeof saved.foldersFirst === "boolean") foldersFirst = saved.foldersFirst;
+		if (typeof saved.naturalSort === "boolean") naturalSort = saved.naturalSort;
+		if (typeof saved.hiddenLast === "boolean") hiddenLast = saved.hiddenLast;
+		if (typeof saved.doubleClickOpen === "boolean") doubleClickOpen = saved.doubleClickOpen;
+		if (typeof saved.openMediaInApp === "boolean") openMediaInApp = saved.openMediaInApp;
+		if (VALID_GROUPS.includes(saved.groupBy)) groupBy = saved.groupBy;
+		if (typeof saved.showSearch === "boolean") showSearch = saved.showSearch;
+		if (["here", "all"].includes(saved.searchScope)) findWhere = saved.searchScope;
+		if (Number.isFinite(saved.gridDisplaySize)) gridDisplaySize = Math.min(500, Math.max(120, saved.gridDisplaySize));
+	}
+
 	$effect(() => {
 		appConfig.hydrateLocal();
 		appConfig.version;
-		const saved = appConfig.values.files;
-		if (saved && typeof saved === "object") {
-			if (["list", "grid", "columns"].includes(saved.viewMode)) viewMode = saved.viewMode;
-			if (typeof saved.showHidden === "boolean") showHidden = saved.showHidden;
-			if (typeof saved.showDotFiles === "boolean") showDotFiles = saved.showDotFiles;
-			if (typeof saved.showFolders === "boolean") showFolders = saved.showFolders;
-			if (typeof saved.showExtensions === "boolean") showExtensions = saved.showExtensions;
-			if (typeof saved.showThumbnails === "boolean") showThumbnails = saved.showThumbnails;
-			if (typeof saved.showApkIcons === "boolean") showApkIcons = saved.showApkIcons;
-			if (typeof saved.showHoverPreviews === "boolean") showHoverPreviews = saved.showHoverPreviews;
-			if (typeof saved.loopGifs === "boolean") loopGifs = saved.loopGifs;
-			if (typeof saved.showHiddenBadges === "boolean") showHiddenBadges = saved.showHiddenBadges;
-			if (["name", "modified", "created", "accessed", "size", "type", "extension", "permissions", "owner"].includes(saved.sortKey)) sortKey = saved.sortKey;
-			if (saved.sortDir === 1 || saved.sortDir === -1) sortDir = saved.sortDir;
-			if (typeof saved.foldersFirst === "boolean") foldersFirst = saved.foldersFirst;
-			if (typeof saved.naturalSort === "boolean") naturalSort = saved.naturalSort;
-			if (typeof saved.hiddenLast === "boolean") hiddenLast = saved.hiddenLast;
-			if (typeof saved.doubleClickOpen === "boolean") doubleClickOpen = saved.doubleClickOpen;
-			if (typeof saved.openMediaInApp === "boolean") openMediaInApp = saved.openMediaInApp;
-			if (["none", "name", "type", "extension", "date", "created", "accessed", "size", "permissions", "owner"].includes(saved.groupBy)) groupBy = saved.groupBy;
-			if (typeof saved.showSearch === "boolean") showSearch = saved.showSearch;
-			if (["here", "all"].includes(saved.searchScope)) findWhere = saved.searchScope;
-			if (Number.isFinite(saved.gridDisplaySize)) gridDisplaySize = Math.min(500, Math.max(120, saved.gridDisplaySize));
+		const usePerDir = Boolean(appConfig.values.files?.perDirConfig);
+		const dirKey = normalizeDirPath(directory);
+		const base = appConfig.values.files;
+		if (usePerDir) {
+			const map = readPerDirMap();
+			const entry = map[dirKey];
+			perDirAppliedDir = dirKey;
+			perDirActive = true;
+			applyFilesPrefs(entry ? { ...base, ...entry } : base);
+		} else {
+			perDirAppliedDir = "";
+			perDirActive = false;
+			applyFilesPrefs(base);
 		}
 		viewPrefsLoaded = true;
 	});
 
 	$effect(() => {
 		if (!viewPrefsLoaded) return;
-		appConfig.set("files", {
+		const patch = {
 			viewMode,
 			showHidden,
 			showDotFiles,
@@ -438,7 +476,25 @@
 			showSearch,
 			searchScope: findWhere,
 			gridDisplaySize,
-		}, { debounce: 250 });
+		};
+		const usePerDir = Boolean(appConfig.values.files?.perDirConfig);
+		const dirKey = normalizeDirPath(directory);
+		if (usePerDir) {
+			if (!perDirActive || perDirAppliedDir !== dirKey) return;
+			const base = appConfig.values.files || {};
+			const map = readPerDirMap();
+			const differs = Object.keys(patch).some((k) => patch[k] !== base[k]);
+			if (!differs && !map[dirKey]) return;
+			if (!differs && map[dirKey]) {
+				delete map[dirKey];
+				writePerDirMap(map);
+				return;
+			}
+			map[dirKey] = patch;
+			writePerDirMap(map);
+			return;
+		}
+		appConfig.set("files", patch, { debounce: 250 });
 	});
 
 	$effect(() => {

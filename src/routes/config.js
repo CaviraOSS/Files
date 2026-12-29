@@ -124,6 +124,7 @@ const DEFAULTS = {
 		showSearch: false,
 		searchScope: 'here',
 		doubleClickOpen: true,
+		perDirConfig: false,
 	},
 	general: {
 		defaultHome: '',
@@ -219,6 +220,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			showSearch: bool(src.showSearch, base.showSearch),
 			searchScope: pick(src.searchScope, SEARCH_SCOPES, base.searchScope),
 			doubleClickOpen: bool(src.doubleClickOpen, base.doubleClickOpen),
+			perDirConfig: bool(src.perDirConfig, base.perDirConfig),
 		};
 	}
 	if (key === 'general') {

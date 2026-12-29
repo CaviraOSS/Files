@@ -62,7 +62,7 @@ pub fn defaults() -> Value {
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
             "showHidden": true, "showDotFiles": true, "showFolders": true, "showExtensions": true,
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "openMediaInApp": true, "showHiddenBadges": true,
-            "showSearch": false, "searchScope": "here", "doubleClickOpen": true
+            "showSearch": false, "searchScope": "here", "doubleClickOpen": true, "perDirConfig": false
         },
         "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
         "keybinds": {
@@ -202,6 +202,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "showSearch": get_bool(get_s("showSearch"), fb_b("showSearch")),
                 "searchScope": pick_str(get_s("searchScope"), &SEARCH_SCOPES, fb_str("searchScope")),
                 "doubleClickOpen": get_bool(get_s("doubleClickOpen"), fb_b("doubleClickOpen")),
+                "perDirConfig": get_bool(get_s("perDirConfig"), fb_b("perDirConfig")),
             })
         }
         "general" => {
