@@ -132,14 +132,20 @@
 	function fromDisplayPath(raw) {
 		const text = String(raw || "").trim();
 		if (/^adb:\/?/i.test(text)) {
-			const parts = text.replace(/^adb:\/*/i, "").split("/").filter(Boolean);
+			const parts = text
+				.replace(/^adb:\/*/i, "")
+				.split("/")
+				.filter(Boolean);
 			if (!parts.length) return "/adb";
 			const hit = adbDevices.find((d) => d.display === parts[0] || d.serial === parts[0]);
 			parts[0] = hit?.serial || parts[0];
 			return normalizeDirPath(`/adb/${parts.join("/")}`);
 		}
 		if (/^mtp:\/?/i.test(text)) {
-			const parts = text.replace(/^mtp:\/*/i, "").split("/").filter(Boolean);
+			const parts = text
+				.replace(/^mtp:\/*/i, "")
+				.split("/")
+				.filter(Boolean);
 			if (!parts.length) return "/mtp";
 			const hit = mtpDevices.find((d) => d.display === parts[0] || d.id === parts[0]);
 			parts[0] = hit?.id || parts[0];
@@ -151,7 +157,7 @@
 	const parsedDraft = $derived.by(() => {
 		const trimmed = pathDraft.trim().replace(/\\/g, "/");
 		const isRem = /^(?:mtp|adb):/i.test(trimmed);
-		const raw = isRem ? fromDisplayPath(trimmed) + (trimmed.endsWith("/") ? "/" : "") : (isWinPath(trimmed) || trimmed.startsWith("/") ? trimmed : "/" + trimmed);
+		const raw = isRem ? fromDisplayPath(trimmed) + (trimmed.endsWith("/") ? "/" : "") : isWinPath(trimmed) || trimmed.startsWith("/") ? trimmed : "/" + trimmed;
 		const lastSlash = raw.lastIndexOf("/");
 		if (isWinPath(raw)) {
 			const root = `${raw.slice(0, 2)}/`;
@@ -348,7 +354,16 @@
 	</div>
 
 	<div class="relative flex items-center gap-1 bg-zinc-950/50 rounded-tr-2xl rounded-br-sm rounded-l-sm p-1.5 shrink-0">
-		<Button variant="icon-ghost" size="none" active={showSearch} title="Toggle Search" onclick={() => { showSearch = !showSearch; if (!showSearch) searchQuery = ""; }} class="p-2 text-xs">
+		<Button
+			variant="icon-ghost"
+			size="none"
+			active={showSearch}
+			title="Toggle Search"
+			onclick={() => {
+				showSearch = !showSearch;
+				if (!showSearch) searchQuery = "";
+			}}
+			class="p-2 text-xs">
 			{@html icons.get("search", "size-4")}
 		</Button>
 		<Button variant="icon-ghost" size="none" bind:ref={adjustmentsBtnEl} active={showAdjustments} title="Show Adjustments" aria-expanded={showAdjustments} onclick={() => (showAdjustments = !showAdjustments)} class="p-2 text-xs">

@@ -1,0 +1,26 @@
+[package]
+name = "cavira-files-native"
+version = "0.2.0"
+description = "Cavira Files native GTK desktop application"
+authors = ["CaviraOSS"]
+edition = "2024"
+rust-version = "1.92"
+
+[dependencies]
+cavira-files-core = { path = "../core" }
+gtk = "0.19"
+gdk = "0.19"
+glib = "0.22"
+pango = "0.22"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+dirs = "6"
+
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

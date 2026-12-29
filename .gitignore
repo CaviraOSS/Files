@@ -21,5 +21,7 @@ todo.txt
 
 tauri/target/
 tauri/binaries/node-*
+native/target/
+core/target/
 
 package-lock.json

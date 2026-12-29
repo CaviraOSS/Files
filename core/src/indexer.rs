@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use crate::compat::{AppHandle, Emitter, State};
 
 #[derive(Default)]
 struct IndexRuntime {
@@ -141,13 +141,9 @@ fn should_skip_dir(path: &Path) -> bool {
         false
     }
 }
-
-#[tauri::command]
 pub fn indexer_status(state: State<'_, AppState>) -> Value {
     status_json(&state)
 }
-
-#[tauri::command]
 pub async fn indexer_dir_size(state: State<'_, AppState>, path: String) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -206,8 +202,6 @@ pub async fn indexer_dir_size(state: State<'_, AppState>, path: String) -> Resul
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn indexer_tune(threads: Option<usize>, delay_ms: Option<u64>) -> Value {
     let max_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).max(1);
     let rt = runtime().lock().unwrap();
@@ -223,8 +217,6 @@ pub fn indexer_tune(threads: Option<usize>, delay_ms: Option<u64>) -> Value {
         "delayMs": rt.delay_ms.load(Ordering::Relaxed),
     })
 }
-
-#[tauri::command]
 pub fn indexer_control(action: String) -> Result<Value, String> {
     let mut rt = runtime().lock().unwrap();
     match action.as_str() {
@@ -251,8 +243,6 @@ pub fn indexer_control(action: String) -> Result<Value, String> {
     }
     Ok(json!({ "ok": true, "status": rt.status }))
 }
-
-#[tauri::command]
 pub async fn indexer_start(
     app: AppHandle,
     state: State<'_, AppState>,

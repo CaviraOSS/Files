@@ -2,7 +2,7 @@ use crate::state::{AppState, fmt_short};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, sync::OnceLock};
-use tauri::State;
+use crate::compat::State;
 
 pub fn is_docker_path(val: &str) -> bool {
     val == "/docker" || val.starts_with("/docker/")
@@ -388,8 +388,6 @@ pub fn list_vhd_dir(st: &AppState, raw: &str) -> Result<Vec<Value>, String> {
     flush(&cur_path, cur_size, cur_dir, &mut items, &mut seen);
     Ok(items)
 }
-
-#[tauri::command]
 pub async fn virtual_devices(state: State<'_, AppState>) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {

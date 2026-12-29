@@ -2,7 +2,7 @@ use crate::state::{AppState, home_dir};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, fs, path::Path, sync::OnceLock};
-use tauri::State;
+use crate::compat::State;
 
 const TABLE: &str = "config";
 const ALL_KEY: &str = "all";
@@ -43,6 +43,7 @@ const GROUP_KEYS: [&str; 10] = [
 ];
 const SEARCH_SCOPES: [&str; 2] = ["here", "all"];
 const TRASH_MODES: [&str; 2] = ["device", "host"];
+const SIDEBAR_STYLES: [&str; 2] = ["classic", "tree"];
 const SIZE_UNITS: [&str; 4] = ["iec", "si", "bit-iec", "bit-si"];
 const UPDATE_CHANNELS: [&str; 2] = ["releases", "commits"];
 
@@ -56,7 +57,7 @@ fn color_re() -> &'static Regex {
 
 pub fn defaults() -> Value {
     json!({
-        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 0.9, "modalOpacity": 0.5, "brightness": 100 },
+        "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 0.9, "modalOpacity": 0.5, "brightness": 100, "sidebarStyle": "classic" },
         "files": {
             "viewMode": "grid", "gridDisplaySize": 150, "sortKey": "name", "sortDir": 1,
             "foldersFirst": true, "naturalSort": true, "hiddenLast": false, "groupBy": "none",
@@ -173,6 +174,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
             "windowOpacity": clamp_f64(get_s("windowOpacity"), 0.0, 1.0, fb_f("windowOpacity"), 2),
             "modalOpacity": clamp_f64(get_s("modalOpacity"), 0.0, 1.0, fb_f("modalOpacity"), 2),
             "brightness": clamp_i64(get_s("brightness"), 50, 200, fb_i("brightness")),
+            "sidebarStyle": pick_str(get_s("sidebarStyle"), &SIDEBAR_STYLES, fb_str("sidebarStyle")),
         }),
         "files" => {
             let sort_dir = match get_s("sortDir").and_then(|v| v.as_i64()) {
@@ -482,8 +484,6 @@ fn merge_objects(base: &Value, patch: &Value) -> Value {
     }
     Value::Object(map)
 }
-
-#[tauri::command]
 pub fn config_get(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
         "config": read_all(&state),
@@ -493,8 +493,6 @@ pub fn config_get(state: State<'_, AppState>) -> Result<Value, String> {
         "info": app_info(&state),
     }))
 }
-
-#[tauri::command]
 pub fn config_post(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
     if action == "clear-cache" {

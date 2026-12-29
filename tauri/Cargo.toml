@@ -14,30 +14,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+cavira-files-core = { path = "../core" }
 tauri = { version = "2", features = [] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "process", "sync", "time", "macros"] }
-sha2 = "0.10"
-sha1 = "0.10"
-md-5 = "0.10"
-notify = "8"
-walkdir = "2"
-dirs = "6"
-url = "2"
-chrono = { version = "0.4", features = ["clock"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 percent-encoding = "2"
-regex = "1"
-p256 = { version = "0.13", features = ["ecdh"] }
-aes = "0.8"
-cbc = { version = "0.1", features = ["std", "alloc"] }
-hmac = "0.12"
-rand = "0.8"
-base64 = "0.22"
-socket2 = { version = "0.5", features = ["all"] }
-if-addrs = "0.13"
-uuid = { version = "1", features = ["v4"] }
 drag = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -46,3 +27,8 @@ gtk = "0.19"
 [profile.dev]
 debug = 0
 incremental = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

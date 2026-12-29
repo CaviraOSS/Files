@@ -206,6 +206,7 @@
 
 	const showZoom = $derived(hit("appearance", "interface scale zoom text size ctrl"));
 	const showSidebarWidth = $derived(hit("appearance", "sidebar width resize divider aside"));
+	const showSidebarStyle = $derived(hit("appearance", "sidebar style layout aside classic tree"));
 	const showWindowOpacity = $derived(hit("appearance", "window opacity transparency alpha tauri desktop"));
 	const showModalOpacity = $derived(hit("appearance", "modal opacity transparency alpha dialog popup"));
 	const showBrightness = $derived(hit("appearance", "brightness filter dim light exposure"));
@@ -296,7 +297,7 @@
 	const hasBlurMatches = $derived(showBlurToggles || filteredBlurFields.length > 0);
 	const hasAnimMatches = $derived(showAnimToggles || filteredAnimFields.length > 0);
 
-	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showWindowOpacity || showModalOpacity || showBrightness);
+	const hasAppearanceMatches = $derived(showZoom || showSidebarWidth || showSidebarStyle || showWindowOpacity || showModalOpacity || showBrightness);
 	const hasLayoutMatches = $derived(showViewMode || showGridSize || showPerDirConfig);
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showApkIconsOpt || showHoverPreviews || showLoopGifs || showHiddenBadges);
@@ -780,6 +781,20 @@
 										max={1.5}
 										step={0.05}
 										bind:value={() => appConfig.values.appearance.zoom, (v) => setAppearance({ zoom: v })} />
+								</div>
+							{/if}
+
+							{#if showSidebarStyle}
+								<div class={colRowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Sidebar style</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Choose between the classic grouped sidebar (Aside_0) and collapsible tree sidebar (Aside_1)</div>
+									</div>
+									<div class="w-fit">
+										<Tabs
+											items={[{ value: "classic", label: "Classic" }, { value: "tree", label: "Tree" }]}
+											bind:value={() => appConfig.values.appearance.sidebarStyle || "classic", (v) => setAppearance({ sidebarStyle: v }, { debounce: 0 })} />
+									</div>
 								</div>
 							{/if}
 

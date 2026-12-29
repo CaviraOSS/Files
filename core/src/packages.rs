@@ -146,8 +146,6 @@ fn build_install_args(mgr: &ManagerDef, pkg: &str) -> Vec<String> {
     args.extend(pkgs);
     args
 }
-
-#[tauri::command]
 pub async fn packages_list() -> Result<Value, String> {
     let specs: Vec<PluginSpec> =
         serde_json::from_str(CATALOG_JSON).map_err(|e| format!("Invalid plugin catalog: {}", e))?;
@@ -207,8 +205,6 @@ pub async fn packages_list() -> Result<Value, String> {
         "plugins": plugins,
     }))
 }
-
-#[tauri::command]
 pub async fn packages_install(id: String, manager: Option<String>) -> Result<Value, String> {
     let specs: Vec<PluginSpec> =
         serde_json::from_str(CATALOG_JSON).map_err(|e| format!("Invalid plugin catalog: {}", e))?;

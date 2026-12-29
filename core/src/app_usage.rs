@@ -7,7 +7,7 @@ use std::{
     path::Path,
     process::Command,
 };
-use tauri::State;
+use crate::compat::State;
 
 fn parse_size_str(raw: &str) -> u64 {
     let mut parts = raw.split_whitespace();
@@ -628,8 +628,6 @@ fn build_app_usage(st: &AppState) -> Value {
     let _ = fs::write(&cache, serde_json::to_string(&out).unwrap_or_default());
     out
 }
-
-#[tauri::command]
 pub async fn apps_storage_usage(state: State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -669,8 +667,6 @@ fn dir_bytes(p: &Path) -> u64 {
     }
     sum
 }
-
-#[tauri::command]
 pub async fn app_clear_data(state: State<'_, AppState>, id: String, kind: String) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {

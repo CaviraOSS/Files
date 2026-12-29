@@ -30,6 +30,7 @@ export const CONFIG_DEFAULTS = {
 		windowOpacity: 1,
 		modalOpacity: 0.5,
 		brightness: 100,
+		sidebarStyle: "classic",
 	},
 	files: {
 		viewMode: "grid",

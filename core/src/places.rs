@@ -14,7 +14,7 @@ use std::{
     sync::{OnceLock, mpsc},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, State};
+use crate::compat::{AppHandle, Emitter, State};
 
 const DEFAULT_PLACES_JSON: &str = include_str!("../../app/config/places.json");
 const LSBLK_COLS: &str = "NAME,KNAME,PATH,FSTYPE,FSVER,SIZE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINT,MOUNTPOINTS,LABEL,PARTLABEL,UUID,PARTUUID,PTTYPE,PARTTYPE,PARTTYPENAME,PARTFLAGS,RO,RM,HOTPLUG,ROTA,MODEL,VENDOR,SERIAL,TRAN,TYPE,STATE,PKNAME";
@@ -922,8 +922,6 @@ fn ntfs_mount_target(drive: &Value, device: &str) -> String {
         .collect();
     format!("{base}/{safe}")
 }
-
-#[tauri::command]
 pub async fn places_get() -> Result<Value, String> {
     tokio::task::spawn_blocking(|| Ok(places_snapshot()))
         .await
@@ -1058,8 +1056,6 @@ fn find_mount_blockers(mountpoints: &[String]) -> Vec<Value> {
     out.truncate(20);
     out
 }
-
-#[tauri::command]
 pub async fn places_post(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {

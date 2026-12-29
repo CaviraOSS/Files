@@ -11,6 +11,7 @@ const VIEW_MODES = new Set(['list', 'grid', 'columns']);
 const SORT_KEYS = new Set(['name', 'modified', 'created', 'accessed', 'size', 'type', 'extension', 'permissions', 'owner']);
 const GROUP_KEYS = new Set(['none', 'name', 'type', 'extension', 'date', 'created', 'accessed', 'size', 'permissions', 'owner']);
 const SEARCH_SCOPES = new Set(['here', 'all']);
+const SIDEBAR_STYLES = new Set(['classic', 'tree']);
 const TRASH_MODES = new Set(['device', 'host']);
 const UPDATE_CHANNELS = new Set(['releases', 'commits']);
 const COLOR_RE = /^(transparent|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\([^)]+\))$/;
@@ -101,6 +102,7 @@ const DEFAULTS = {
 		windowOpacity: 0.9,
 		modalOpacity: 0.5,
 		brightness: 100,
+		sidebarStyle: 'classic',
 	},
 	files: {
 		viewMode: 'grid',
@@ -194,6 +196,7 @@ function sanitize(key, raw = {}, base = DEFAULTS[key]) {
 			windowOpacity: clamp(src.windowOpacity ?? base.windowOpacity, 0, 1, base.windowOpacity, 2),
 			modalOpacity: clamp(src.modalOpacity ?? base.modalOpacity, 0, 1, base.modalOpacity, 2),
 			brightness: clamp(src.brightness ?? base.brightness, 50, 200, base.brightness),
+			sidebarStyle: pick(src.sidebarStyle, SIDEBAR_STYLES, base.sidebarStyle),
 		};
 	}
 	if (key === 'files') {

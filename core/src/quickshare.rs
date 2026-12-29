@@ -30,7 +30,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State};
+use crate::compat::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 const DEVICE_TYPE: u8 = 3;
@@ -1100,13 +1100,9 @@ pub fn boot(app: AppHandle, state: &AppState) {
         let _ = start_receiver(&app, &qs, &cfg);
     }
 }
-
-#[tauri::command]
 pub fn quickshare_get(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({ "success": true, "data": load_config(&state) }))
 }
-
-#[tauri::command]
 pub fn quickshare_post(app: AppHandle, state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     let cur = load_config(&state);
     let updated = patch_config(&cur, &body)?;
@@ -1120,13 +1116,9 @@ pub fn quickshare_post(app: AppHandle, state: State<'_, AppState>, body: Value) 
     apply_config(&app, &state.quickshare, &updated)?;
     Ok(json!({ "success": true, "data": updated }))
 }
-
-#[tauri::command]
 pub fn quickshare_status(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(snapshot(&state.quickshare.lock().unwrap()))
 }
-
-#[tauri::command]
 pub async fn quickshare_peers(timeout_ms: Option<u64>) -> Result<Value, String> {
     let ms = timeout_ms.unwrap_or(3500).clamp(500, 10000);
     let peers = tokio::task::spawn_blocking(move || discover_receivers(ms))
@@ -1134,8 +1126,6 @@ pub async fn quickshare_peers(timeout_ms: Option<u64>) -> Result<Value, String> 
         .map_err(|e| e.to_string())?;
     Ok(json!({ "success": true, "peers": peers }))
 }
-
-#[tauri::command]
 pub fn quickshare_send(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1184,8 +1174,6 @@ pub fn quickshare_send(
     });
     Ok(json!({ "success": true, "job": job }))
 }
-
-#[tauri::command]
 pub fn quickshare_active(app: AppHandle, state: State<'_, AppState>, active: bool) -> Result<Value, String> {
     let cfg = load_config(&state);
     let mode = cfg["availability"].as_str().unwrap_or("nobody");
@@ -1202,8 +1190,6 @@ pub fn quickshare_active(app: AppHandle, state: State<'_, AppState>, active: boo
     }
     Ok(out)
 }
-
-#[tauri::command]
 pub fn quickshare_decision(state: State<'_, AppState>, request_id: String, decision: String) -> Result<Value, String> {
     if request_id.is_empty() || request_id.len() > 64 || !matches!(decision.as_str(), "accept" | "decline") {
         return Err("Invalid share decision".to_string());

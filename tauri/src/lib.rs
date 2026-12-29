@@ -1,26 +1,26 @@
-mod adb;
-mod app_usage;
-mod archive;
-mod config;
 mod drag;
-mod files;
-mod indexer;
-mod mtp;
-mod ops;
-mod packages;
-mod places;
-mod quickshare;
-mod quickshare_crypto;
-mod quickshare_mdns;
-mod quickshare_proto;
-mod state;
-mod stats;
-mod trash;
-mod updater;
-mod virtual_fs;
 
-use state::AppState;
-use tauri::Manager;
+use cavira_files_core::{
+    app_usage, compat, config, files, indexer, ops, packages, places, quickshare,
+    state::AppState,
+    stats, updater, virtual_fs,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use tauri::{Emitter, Manager};
+
+fn make_core_handle(app: &tauri::AppHandle) -> compat::AppHandle {
+    let handle = compat::AppHandle::new();
+    let app_ev = app.clone();
+    handle.subscribe(move |event, payload| {
+        let _ = app_ev.emit(event, payload.clone());
+    });
+    let app_ex = app.clone();
+    handle.set_exit_handler(move |code| {
+        app_ex.exit(code);
+    });
+    handle
+}
 
 #[tauri::command]
 fn close_app(app: tauri::AppHandle) {
@@ -82,7 +82,7 @@ fn register_hyprland_float(label: &str, title: &str, width: f64, height: f64, pi
             .output()
         {
             if out.status.success() {
-                if let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                if let Ok(clients) = serde_json::from_slice::<Value>(&out.stdout) {
                     addr = clients
                         .as_array()
                         .and_then(|list| {
@@ -171,8 +171,7 @@ fn set_hyprland_blur(enabled: bool) -> Result<bool, String> {
         if !out.status.success() {
             return Ok(false);
         }
-        let clients: serde_json::Value =
-            serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        let clients: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
         addr = clients
             .as_array()
             .and_then(|list| {
@@ -245,6 +244,251 @@ async fn set_window_blur(window: tauri::WebviewWindow, enabled: bool, radius: f6
     }
 }
 
+#[tauri::command]
+fn config_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    config::config_get(compat::State::new(state.inner()))
+}
+#[tauri::command]
+fn config_post(state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    config::config_post(compat::State::new(state.inner()), body)
+}
+#[tauri::command]
+async fn places_get() -> Result<Value, String> {
+    places::places_get().await
+}
+#[tauri::command]
+async fn places_post(state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    places::places_post(compat::State::new(state.inner()), body).await
+}
+#[tauri::command]
+async fn files_list(state: tauri::State<'_, AppState>, dir: String) -> Result<Value, String> {
+    files::files_list(compat::State::new(state.inner()), dir).await
+}
+#[tauri::command]
+async fn files_hash(path: String, algo: Option<String>) -> Result<Value, String> {
+    files::files_hash(path, algo).await
+}
+#[tauri::command]
+async fn files_export(archive_path: String, entries: Option<Vec<String>>, dest_path: String) -> Result<Value, String> {
+    files::files_export(archive_path, entries, dest_path).await
+}
+#[tauri::command]
+async fn files_info(state: tauri::State<'_, AppState>, path: String, calc_size: Option<bool>) -> Result<Value, String> {
+    files::files_info(compat::State::new(state.inner()), path, calc_size).await
+}
+#[tauri::command]
+fn dirsize_start(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String, path: String) -> Result<Value, String> {
+    files::dirsize_start(make_core_handle(&app), compat::State::new(state.inner()), id, path)
+}
+#[tauri::command]
+fn dirsize_control(state: tauri::State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
+    files::dirsize_control(compat::State::new(state.inner()), id, action)
+}
+#[tauri::command]
+async fn files_summary(paths: Vec<String>) -> Result<Value, String> {
+    files::files_summary(paths).await
+}
+#[tauri::command]
+async fn files_search(dir: String, query: String, recursive: Option<bool>, names: Option<bool>, content: Option<bool>, hidden: Option<bool>) -> Result<Value, String> {
+    files::files_search(dir, query, recursive, names, content, hidden).await
+}
+#[tauri::command]
+async fn files_git(dir: String, cmd: Option<String>, branch: Option<String>) -> Result<Value, String> {
+    files::files_git(dir, cmd, branch).await
+}
+#[tauri::command]
+fn files_watch_start(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String, dir: String) -> Result<(), String> {
+    files::files_watch_start(make_core_handle(&app), compat::State::new(state.inner()), id, dir)
+}
+#[tauri::command]
+fn files_watch_stop(state: tauri::State<'_, AppState>, id: String) {
+    files::files_watch_stop(compat::State::new(state.inner()), id)
+}
+#[tauri::command]
+async fn audio_meta(path: String) -> Result<Value, String> {
+    files::audio_meta(path).await
+}
+#[tauri::command]
+async fn video_preview_frames(state: tauri::State<'_, AppState>, path: String, positions: Vec<f64>) -> Result<Vec<String>, String> {
+    files::video_preview_frames(compat::State::new(state.inner()), path, positions).await
+}
+#[tauri::command]
+fn fs_operations_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    ops::fs_operations_get(compat::State::new(state.inner()))
+}
+#[tauri::command]
+fn fs_operations_post(state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    ops::fs_operations_post(compat::State::new(state.inner()), body)
+}
+#[tauri::command]
+fn fs_suggest(dir: String, name: String, directory: Option<bool>) -> Result<Value, String> {
+    ops::fs_suggest(dir, name, directory)
+}
+#[tauri::command]
+fn fs_control(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
+    ops::fs_control(make_core_handle(&app), compat::State::new(state.inner()), id, action)
+}
+#[tauri::command]
+async fn fs_action(app: tauri::AppHandle, state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    ops::fs_action(make_core_handle(&app), compat::State::new(state.inner()), body).await
+}
+#[tauri::command]
+fn defaults_get() -> Result<Value, String> {
+    ops::defaults_get()
+}
+#[tauri::command]
+fn defaults_post(body: Value) -> Result<Value, String> {
+    ops::defaults_post(body)
+}
+#[tauri::command]
+async fn apps_list() -> Result<Value, String> {
+    ops::apps_list().await
+}
+#[tauri::command]
+async fn open_with_list(path: String) -> Result<Value, String> {
+    ops::open_with_list(path).await
+}
+#[tauri::command]
+fn open_item(state: tauri::State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
+    ops::open_item(compat::State::new(state.inner()), path, app)
+}
+#[tauri::command]
+fn run_executable(path: String) -> Result<Value, String> {
+    ops::run_executable(path)
+}
+#[tauri::command]
+fn list_terminals(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    ops::list_terminals(compat::State::new(state.inner()))
+}
+#[tauri::command]
+fn open_terminal(state: tauri::State<'_, AppState>, path: String, preferred: Option<String>) -> Result<Value, String> {
+    ops::open_terminal(compat::State::new(state.inner()), path, preferred)
+}
+#[tauri::command]
+fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {
+    ops::clipboard_copy(paths)
+}
+#[tauri::command]
+fn upload_file(dir: String, name: String, data: Vec<u8>) -> Result<Value, String> {
+    ops::upload_file(dir, name, data)
+}
+#[tauri::command]
+async fn download_urls(app: tauri::AppHandle, state: tauri::State<'_, AppState>, urls: Vec<String>, dest_path: String, operation_id: Option<String>) -> Result<Value, String> {
+    ops::download_urls(make_core_handle(&app), compat::State::new(state.inner()), urls, dest_path, operation_id).await
+}
+#[tauri::command]
+async fn packages_list() -> Result<Value, String> {
+    packages::packages_list().await
+}
+#[tauri::command]
+async fn packages_install(id: String, manager: Option<String>) -> Result<Value, String> {
+    packages::packages_install(id, manager).await
+}
+#[tauri::command]
+fn app_version() -> String {
+    updater::app_version()
+}
+#[tauri::command]
+fn app_commit() -> String {
+    updater::app_commit()
+}
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    updater::open_url(url)
+}
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+    updater::restart_app(make_core_handle(&app))
+}
+#[tauri::command]
+async fn updater_fetch(url: String) -> Result<Value, String> {
+    updater::updater_fetch(url).await
+}
+#[tauri::command]
+async fn install_update(url: String, file_name: String, expected_size: Option<u64>, expected_hash: Option<String>) -> Result<Value, String> {
+    updater::install_update(url, file_name, expected_size, expected_hash).await
+}
+#[tauri::command]
+fn indexer_status(state: tauri::State<'_, AppState>) -> Value {
+    indexer::indexer_status(compat::State::new(state.inner()))
+}
+#[tauri::command]
+async fn indexer_dir_size(state: tauri::State<'_, AppState>, path: String) -> Result<Value, String> {
+    indexer::indexer_dir_size(compat::State::new(state.inner()), path).await
+}
+#[tauri::command]
+async fn indexer_start(app: tauri::AppHandle, state: tauri::State<'_, AppState>, root: Option<String>, threads: Option<usize>, delay_ms: Option<u64>) -> Result<Value, String> {
+    indexer::indexer_start(make_core_handle(&app), compat::State::new(state.inner()), root, threads, delay_ms).await
+}
+#[tauri::command]
+fn indexer_control(action: String) -> Result<Value, String> {
+    indexer::indexer_control(action)
+}
+#[tauri::command]
+fn indexer_tune(threads: Option<usize>, delay_ms: Option<u64>) -> Value {
+    indexer::indexer_tune(threads, delay_ms)
+}
+#[tauri::command]
+async fn stats_get(state: tauri::State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
+    stats::stats_get(compat::State::new(state.inner()), refresh).await
+}
+#[tauri::command]
+fn disk_stats() -> Value {
+    stats::disk_stats()
+}
+#[tauri::command]
+async fn manage_categories(state: tauri::State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
+    stats::manage_categories(compat::State::new(state.inner()), refresh).await
+}
+#[tauri::command]
+async fn manage_items(state: tauri::State<'_, AppState>, category: String) -> Result<Value, String> {
+    stats::manage_items(compat::State::new(state.inner()), category).await
+}
+#[tauri::command]
+fn manage_delete(state: tauri::State<'_, AppState>, paths: Vec<String>, permanent: Option<bool>) -> Result<Value, String> {
+    stats::manage_delete(compat::State::new(state.inner()), paths, permanent)
+}
+#[tauri::command]
+async fn apps_storage_usage(state: tauri::State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
+    app_usage::apps_storage_usage(compat::State::new(state.inner()), refresh).await
+}
+#[tauri::command]
+async fn app_clear_data(state: tauri::State<'_, AppState>, id: String, kind: String) -> Result<Value, String> {
+    app_usage::app_clear_data(compat::State::new(state.inner()), id, kind).await
+}
+#[tauri::command]
+async fn virtual_devices(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    virtual_fs::virtual_devices(compat::State::new(state.inner())).await
+}
+#[tauri::command]
+fn quickshare_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    quickshare::quickshare_get(compat::State::new(state.inner()))
+}
+#[tauri::command]
+fn quickshare_post(app: tauri::AppHandle, state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    quickshare::quickshare_post(make_core_handle(&app), compat::State::new(state.inner()), body)
+}
+#[tauri::command]
+fn quickshare_status(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    quickshare::quickshare_status(compat::State::new(state.inner()))
+}
+#[tauri::command]
+async fn quickshare_peers(timeout_ms: Option<u64>) -> Result<Value, String> {
+    quickshare::quickshare_peers(timeout_ms).await
+}
+#[tauri::command]
+fn quickshare_send(app: tauri::AppHandle, state: tauri::State<'_, AppState>, body: Value) -> Result<Value, String> {
+    quickshare::quickshare_send(make_core_handle(&app), compat::State::new(state.inner()), body)
+}
+#[tauri::command]
+fn quickshare_active(app: tauri::AppHandle, state: tauri::State<'_, AppState>, active: bool) -> Result<Value, String> {
+    quickshare::quickshare_active(make_core_handle(&app), compat::State::new(state.inner()), active)
+}
+#[tauri::command]
+fn quickshare_decision(state: tauri::State<'_, AppState>, request_id: String, decision: String) -> Result<Value, String> {
+    quickshare::quickshare_decision(compat::State::new(state.inner()), request_id, decision)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -252,7 +496,24 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = app.state::<AppState>();
-                responder.respond(files::handle_protocol(&state, req));
+                let method = req.method().as_str().to_string();
+                let uri = req.uri().to_string();
+                let mut headers = HashMap::new();
+                for (k, v) in req.headers() {
+                    if let Ok(vs) = v.to_str() {
+                        headers.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
+                    }
+                }
+                let core_req = compat::http::Request::with_parts(method, uri, headers, req.body().clone());
+                let core_resp = files::handle_protocol(&state, core_req);
+                let mut builder = tauri::http::Response::builder().status(core_resp.status.0);
+                for (k, v) in core_resp.headers {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+                let resp = builder
+                    .body(core_resp.body)
+                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(Vec::new()).unwrap());
+                responder.respond(resp);
             });
         })
         .invoke_handler(tauri::generate_handler![
@@ -260,75 +521,76 @@ pub fn run() {
             open_sub_window,
             close_sub_window,
             set_window_blur,
-            config::config_get,
-            config::config_post,
-            places::places_get,
-            places::places_post,
-            files::files_list,
-            files::files_hash,
-            files::files_export,
-            files::files_info,
-            files::dirsize_start,
-            files::dirsize_control,
-            files::files_summary,
-            files::files_search,
-            files::files_git,
-            files::files_watch_start,
-            files::files_watch_stop,
-            files::audio_meta,
-            files::video_preview_frames,
-            ops::fs_operations_get,
-            ops::fs_operations_post,
-            ops::fs_suggest,
-            ops::fs_control,
-            ops::fs_action,
-            ops::defaults_get,
-            ops::defaults_post,
-            ops::apps_list,
-            ops::open_with_list,
-            ops::open_item,
-            ops::run_executable,
-            ops::list_terminals,
-            ops::open_terminal,
-            packages::packages_list,
-            packages::packages_install,
-            updater::app_version,
-            updater::app_commit,
-            updater::open_url,
-            updater::restart_app,
-            updater::updater_fetch,
-            updater::install_update,
-            indexer::indexer_status,
-            indexer::indexer_dir_size,
-            indexer::indexer_start,
-            indexer::indexer_control,
-            indexer::indexer_tune,
+            config_get,
+            config_post,
+            places_get,
+            places_post,
+            files_list,
+            files_hash,
+            files_export,
+            files_info,
+            dirsize_start,
+            dirsize_control,
+            files_summary,
+            files_search,
+            files_git,
+            files_watch_start,
+            files_watch_stop,
+            audio_meta,
+            video_preview_frames,
+            fs_operations_get,
+            fs_operations_post,
+            fs_suggest,
+            fs_control,
+            fs_action,
+            defaults_get,
+            defaults_post,
+            apps_list,
+            open_with_list,
+            open_item,
+            run_executable,
+            list_terminals,
+            open_terminal,
+            clipboard_copy,
+            upload_file,
+            download_urls,
+            packages_list,
+            packages_install,
+            app_version,
+            app_commit,
+            open_url,
+            restart_app,
+            updater_fetch,
+            install_update,
+            indexer_status,
+            indexer_dir_size,
+            indexer_start,
+            indexer_control,
+            indexer_tune,
             drag::start_external_drag,
-            ops::clipboard_copy,
-            ops::upload_file,
-            ops::download_urls,
-            stats::stats_get,
-            stats::disk_stats,
-            stats::manage_categories,
-            stats::manage_items,
-            stats::manage_delete,
-            app_usage::apps_storage_usage,
-            app_usage::app_clear_data,
-            virtual_fs::virtual_devices,
-            quickshare::quickshare_get,
-            quickshare::quickshare_post,
-            quickshare::quickshare_status,
-            quickshare::quickshare_peers,
-            quickshare::quickshare_send,
-            quickshare::quickshare_active,
-            quickshare::quickshare_decision,
+            stats_get,
+            disk_stats,
+            manage_categories,
+            manage_items,
+            manage_delete,
+            apps_storage_usage,
+            app_clear_data,
+            virtual_devices,
+            quickshare_get,
+            quickshare_post,
+            quickshare_status,
+            quickshare_peers,
+            quickshare_send,
+            quickshare_active,
+            quickshare_decision,
         ])
         .setup(|app| {
             let app_data = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let state = AppState::new(app_data, cache_dir)?;
-            quickshare::boot(app.handle().clone(), &state);
-            places::boot_watch(app.handle().clone());
+            let core_handle = make_core_handle(app.handle());
+            quickshare::boot(core_handle.clone(), &state);
+            places::boot_watch(core_handle);
             app.manage(state);
 
             let win = app

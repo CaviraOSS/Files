@@ -80,7 +80,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, atomic::Ordering},
 };
-use tauri::{AppHandle, Emitter, State};
+use crate::compat::{AppHandle, Emitter, State};
 use zip::{CompressionMethod, write::SimpleFileOptions};
 
 const TABLE: &str = "file_operations";
@@ -304,7 +304,7 @@ where
     }
     let mut reader = File::open(src).map_err(|e| e.to_string())?;
     let mut writer = File::create(dst).map_err(|e| e.to_string())?;
-    let mut buf = [0_u8; 65536];
+    let mut buf = vec![0_u8; 262144];
     let mut total = 0_u64;
     loop {
         if let Some(g) = gate {
@@ -493,7 +493,7 @@ where
             } else if entry.file_type().is_file() {
                 writer.start_file(&arc_name, opts).map_err(|e| e.to_string())?;
                 let mut f = File::open(p).map_err(|e| e.to_string())?;
-                let mut buf = [0_u8; 65536];
+                let mut buf = vec![0_u8; 262144];
                 loop {
                     let n = f.read(&mut buf).map_err(|e| e.to_string())?;
                     if n == 0 {
@@ -511,8 +511,6 @@ where
     writer.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
-
-#[tauri::command]
 pub fn fs_operations_get(state: State<'_, AppState>) -> Result<Value, String> {
     let mut changed = false;
     let mut list = history(&state);
@@ -552,8 +550,6 @@ pub fn fs_operations_get(state: State<'_, AppState>) -> Result<Value, String> {
     out.extend(list.into_iter().filter(|x| !is_active(x.get("status").and_then(|v| v.as_str()).unwrap_or(""))).take(12));
     Ok(json!({ "operations": out }))
 }
-
-#[tauri::command]
 pub fn fs_operations_post(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     if body.get("clearFinished").and_then(|v| v.as_bool()) == Some(true) {
         let kept: Vec<Value> = history(&state)
@@ -588,8 +584,6 @@ pub fn fs_operations_post(state: State<'_, AppState>, body: Value) -> Result<Val
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub fn fs_suggest(dir: String, name: String, directory: Option<bool>) -> Result<Value, String> {
     if dir.is_empty() || !valid_name(&name) {
         return Err("Invalid destination or name".to_string());
@@ -609,8 +603,6 @@ pub fn fs_suggest(dir: String, name: String, directory: Option<bool>) -> Result<
     let p = unique_path(Path::new(&dir), &name, is_dir);
     Ok(json!({ "name": p.file_name().and_then(|n| n.to_str()).unwrap_or(&name) }))
 }
-
-#[tauri::command]
 pub fn fs_control(app: AppHandle, state: State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
     if id.is_empty() || id.len() > 128 {
         return Err("Invalid operation id".to_string());
@@ -650,8 +642,6 @@ pub fn fs_control(app: AppHandle, state: State<'_, AppState>, id: String, action
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -997,13 +987,9 @@ fn read_defaults() -> Value {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}))
 }
-
-#[tauri::command]
 pub fn defaults_get() -> Result<Value, String> {
     Ok(read_defaults())
 }
-
-#[tauri::command]
 pub fn defaults_post(body: Value) -> Result<Value, String> {
     let ext = body.get("ext").and_then(|v| v.as_str()).unwrap_or("").trim().trim_start_matches('.').to_ascii_lowercase();
     if ext.is_empty() {
@@ -1070,8 +1056,6 @@ fn desktop_apps(dirs: &[PathBuf], filter_mime: Option<&str>) -> Vec<Value> {
     }
     out
 }
-
-#[tauri::command]
 pub async fn apps_list() -> Result<Value, String> {
     tokio::task::spawn_blocking(|| {
         if cfg!(target_os = "windows") {
@@ -1114,8 +1098,6 @@ pub async fn apps_list() -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub async fn open_with_list(path: String) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let archive = parse_archive_path(&path);
@@ -1259,8 +1241,6 @@ fn installed_terminals(order: &[String]) -> Vec<Value> {
     }
     found
 }
-
-#[tauri::command]
 pub fn list_terminals(state: State<'_, AppState>) -> Result<Value, String> {
     let (pref, order) = general_config(&state);
     let terminals = installed_terminals(&order);
@@ -1364,8 +1344,6 @@ fn is_terminal_editor(bin: &str, id: &str) -> bool {
         "nvim" | "neovim" | "vim" | "vi" | "nano" | "micro" | "hx" | "helix" | "kak"
     ) || matches!(id_base.as_str(), "nvim" | "neovim" | "vim" | "nano" | "micro" | "helix")
 }
-
-#[tauri::command]
 pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
     let mut target = path.clone();
     if let Some(arch) = parse_archive_path(&path) {
@@ -1452,8 +1430,6 @@ pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub fn run_executable(path: String) -> Result<Value, String> {
     let target = Path::new(&path);
     if !target.is_file() {
@@ -1521,8 +1497,6 @@ pub fn run_executable(path: String) -> Result<Value, String> {
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option<String>) -> Result<Value, String> {
     let chosen = resolve_terminal(&state, preferred.as_deref())
         .ok_or_else(|| "No supported terminal emulator is installed".to_string())?;
@@ -1537,8 +1511,6 @@ pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option
         .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
     Ok(json!({ "ok": true, "terminal": chosen }))
 }
-
-#[tauri::command]
 pub fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {
     if paths.is_empty() {
         return Err("No paths".to_string());
@@ -1578,8 +1550,6 @@ pub fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub fn upload_file(dir: String, name: String, data: Vec<u8>) -> Result<Value, String> {
     if dir.is_empty() || !valid_name(&name) {
         return Err("Invalid directory or filename".to_string());
@@ -1632,8 +1602,6 @@ fn filename_from_url(raw: &str) -> String {
         trimmed.chars().take(180).collect()
     }
 }
-
-#[tauri::command]
 pub async fn download_urls(
     app: AppHandle,
     state: State<'_, AppState>,

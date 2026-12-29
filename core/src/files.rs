@@ -26,7 +26,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Emitter, State, http::{Request, Response, StatusCode}};
+use crate::compat::{AppHandle, Emitter, State, http::{Request, Response, StatusCode}};
 use tokio::sync::Notify;
 
 const SKIP_DIRS: [&str; 8] = [
@@ -111,8 +111,6 @@ fn meta_json(name: &str, target: &str, meta: Option<&fs::Metadata>, is_dir: bool
     obj.insert("inode".into(), json!(ino));
     Value::Object(obj)
 }
-
-#[tauri::command]
 pub async fn files_list(state: State<'_, AppState>, dir: String) -> Result<Value, String> {
     let app_st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -295,8 +293,6 @@ fn compute_digest<D: Digest>(file: &Path) -> Result<String, String> {
     }
     Ok(hex_encode(&hasher.finalize()))
 }
-
-#[tauri::command]
 pub async fn files_hash(path: String, algo: Option<String>) -> Result<Value, String> {
     let algo = algo.unwrap_or_else(|| "sha256".to_string()).to_ascii_lowercase();
     tokio::task::spawn_blocking(move || {
@@ -320,8 +316,6 @@ pub async fn files_hash(path: String, algo: Option<String>) -> Result<Value, Str
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub async fn files_export(
     archive_path: String,
     entries: Option<Vec<String>>,
@@ -504,8 +498,6 @@ fn write_dirsize_cache(state: &AppState, path: &str, bytes: u64, files: u64, dir
     let _ = fs::write(dirsize_cache_path(state, path), serde_json::to_string(&payload).unwrap_or_default());
     iso
 }
-
-#[tauri::command]
 pub async fn files_info(state: State<'_, AppState>, path: String, calc_size: Option<bool>) -> Result<Value, String> {
     let do_size = calc_size.unwrap_or(false);
     let st_app = state.inner().clone();
@@ -666,8 +658,6 @@ pub async fn files_info(state: State<'_, AppState>, path: String, calc_size: Opt
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn dirsize_control(state: State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
     let gate = state
         .dirsize_jobs
@@ -690,8 +680,6 @@ pub fn dirsize_control(state: State<'_, AppState>, id: String, action: String) -
     }
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub fn dirsize_start(app: AppHandle, state: State<'_, AppState>, id: String, path: String) -> Result<Value, String> {
     let gate = Arc::new(OpGate::new());
     if let Ok(mut map) = state.dirsize_jobs.lock() {
@@ -834,8 +822,6 @@ pub fn dirsize_start(app: AppHandle, state: State<'_, AppState>, id: String, pat
     });
     Ok(json!({ "ok": true }))
 }
-
-#[tauri::command]
 pub async fn files_summary(paths: Vec<String>) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let mut summaries = Vec::with_capacity(paths.len());
@@ -872,8 +858,6 @@ pub async fn files_summary(paths: Vec<String>) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub async fn files_search(
     dir: String,
     query: String,
@@ -972,8 +956,6 @@ fn git_cmd(cwd: &str, args: &[&str]) -> Option<String> {
     }
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
-
-#[tauri::command]
 pub async fn files_git(
     dir: String,
     cmd: Option<String>,
@@ -1151,8 +1133,6 @@ pub async fn files_git(
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn files_watch_start(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1199,8 +1179,6 @@ pub fn files_watch_start(
     });
     Ok(())
 }
-
-#[tauri::command]
 pub async fn audio_meta(path: String) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let local = if is_mtp_path(&path) {
@@ -1294,8 +1272,6 @@ pub async fn audio_meta(path: String) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
     if let Ok(mut map) = state.watchers.lock() {
         if let Some((_, stop)) = map.remove(&id) {
@@ -1303,8 +1279,6 @@ pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
         }
     }
 }
-
-#[tauri::command]
 pub async fn video_preview_frames(
     state: State<'_, AppState>,
     path: String,

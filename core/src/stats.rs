@@ -8,7 +8,7 @@ use std::{
     fs,
     path::Path,
 };
-use tauri::State;
+use crate::compat::State;
 
 const DEV_CATS: [(&str, &[&str]); 7] = [
     ("npm / node_modules", &["/node_modules", "/.npm", "/.cache/npm"]),
@@ -43,8 +43,6 @@ fn media_label(id: &str) -> (&'static str, &'static str, &'static str, &'static 
         _ => ("Other Files", "folder", "bg-zinc-400", "bg-zinc-400/70"),
     }
 }
-
-#[tauri::command]
 pub async fn stats_get(state: State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
     let st = state.inner().clone();
     let force = refresh.unwrap_or(false);
@@ -207,8 +205,6 @@ pub async fn stats_get(state: State<'_, AppState>, refresh: Option<bool>) -> Res
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn disk_stats() -> Value {
     let root_mount = if cfg!(target_os = "windows") {
         let h = home_dir();
@@ -525,8 +521,6 @@ fn load_or_build_manage(st: &AppState) -> Result<Value, String> {
     }
     build_manage_cache(st)
 }
-
-#[tauri::command]
 pub async fn manage_categories(state: State<'_, AppState>, refresh: Option<bool>) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -541,8 +535,6 @@ pub async fn manage_categories(state: State<'_, AppState>, refresh: Option<bool>
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub async fn manage_items(state: State<'_, AppState>, category: String) -> Result<Value, String> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -609,8 +601,6 @@ fn prune_manage_cache(meta_dir: &Path, deleted_set: &std::collections::HashSet<S
     }
     let _ = fs::write(&cache, serde_json::to_string(&val).unwrap_or_default());
 }
-
-#[tauri::command]
 pub fn manage_delete(state: State<'_, AppState>, paths: Vec<String>, permanent: Option<bool>) -> Result<Value, String> {
     if paths.is_empty() {
         return Err("No paths provided".to_string());

@@ -26,7 +26,8 @@
 	import Alerts from "#lib/components/Alerts.svelte";
 	import Tooltip from "#lib/components/Tooltip.svelte";
 	import SplitNode from "#lib/components/SplitNode.svelte";
-	import Aside from "#lib/includes/Aside_0.svelte";
+	import Aside0 from "#lib/includes/Aside_0.svelte";
+	import Aside1 from "#lib/includes/Aside_1.svelte";
 	import DirPicker from "#lib/components/DirPicker.svelte";
 
 	applyTheme();
@@ -1181,16 +1182,29 @@
 	<Alerts />
 	<Tooltip />
 	<main class="relative flex h-[calc(100svh-3rem)] w-screen pt-2.5">
-		<Aside
-			onDrivesChanged={async () => { data = await apiPlacesGet(); }}
-			onOpenDriveProperties={(id) => {
-				focusedDrive = id;
-				tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
-			}}
-			{tabManager}
-			{data}
-			{miscList}
-			{tabIcons} />
+		{#if appConfig.values.appearance.sidebarStyle === "tree"}
+			<Aside1
+				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+				onOpenDriveProperties={(id) => {
+					focusedDrive = id;
+					tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
+				}}
+				{tabManager}
+				{data}
+				{miscList}
+				{tabIcons} />
+		{:else}
+			<Aside0
+				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+				onOpenDriveProperties={(id) => {
+					focusedDrive = id;
+					tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
+				}}
+				{tabManager}
+				{data}
+				{miscList}
+				{tabIcons} />
+		{/if}
 
 		{#if tabManager.currentMode === "files"}
 			{#if tabManager.activeLayout && tabManager.activeTab}

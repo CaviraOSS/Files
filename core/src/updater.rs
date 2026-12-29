@@ -8,8 +8,6 @@ fn allowed_update_url(url: &str) -> bool {
         || url.starts_with("https://objects.githubusercontent.com/")
         || url.starts_with("https://release-assets.githubusercontent.com/")
 }
-
-#[tauri::command]
 pub async fn updater_fetch(url: String) -> Result<serde_json::Value, String> {
     if !allowed_update_url(&url) {
         return Err("Untrusted URL".to_string());
@@ -49,18 +47,12 @@ pub async fn updater_fetch(url: String) -> Result<serde_json::Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
 pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
-
-#[tauri::command]
 pub fn app_commit() -> String {
     option_env!("BUILD_COMMIT").unwrap_or("").to_string()
 }
-
-#[tauri::command]
 pub fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http/https URLs are allowed".to_string());
@@ -78,9 +70,7 @@ pub fn open_url(url: String) -> Result<(), String> {
         Err("Failed to open URL in browser".to_string())
     }
 }
-
-#[tauri::command]
-pub fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+pub fn restart_app(app: crate::compat::AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let launch = if cfg!(target_os = "linux") && std::path::Path::new("/usr/bin/files").exists() && exe.to_string_lossy().contains("/usr/") {
         PathBuf::from("/usr/bin/files")
@@ -100,8 +90,6 @@ fn file_sha256_hex(path: &PathBuf) -> Option<String> {
     let hash = Sha256::digest(&bytes);
     Some(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
-
-#[tauri::command]
 pub async fn install_update(
     url: String,
     file_name: String,
