@@ -7,8 +7,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "3"
+  CARGO_TERM_COLOR: always
 
 jobs:
   check-release:
@@ -19,6 +28,8 @@ jobs:
       should_release: ${{ steps.meta.outputs.should_release }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: package.json
       - id: meta
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,33 +52,50 @@ jobs:
           fi
 
   build-linux:
-    needs: check-release
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - name: Install Arch build dependencies
-        run: pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl patchelf udisks2
       - uses: actions/checkout@v4
-      - name: Initialize environment
-        run: cp .env.example .env
-      - name: Sync version from package.json
-        env:
-          PKGVER: ${{ needs.check-release.outputs.version }}
+      - name: Cache pacman packages
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/pacman/pkg
+          key: linux-pacman-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: linux-pacman-${{ runner.os }}-
+      - name: Install Arch build dependencies
         run: |
+          sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
+          pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl patchelf udisks2 zstd
+      - name: Initialize environment and sync version
+        run: |
+          cp .env.example .env
           node -e '
             const fs = require("fs");
-            const v = process.env.PKGVER;
+            const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
             const cfg = JSON.parse(fs.readFileSync("tauri/tauri.conf.json", "utf8"));
             cfg.version = v;
             fs.writeFileSync("tauri/tauri.conf.json", JSON.stringify(cfg, null, 2) + "\n");
+            for (const p of ["tauri/Cargo.toml", "core/Cargo.toml"]) {
+              const s = fs.readFileSync(p, "utf8").replace(/^version = ".*"$/m, `version = "${v}"`);
+              fs.writeFileSync(p, s);
+            }
           '
-      - name: Cache npm dependencies
+      - name: Cache node_modules and npm cache
+        id: npm-cache
         uses: actions/cache@v4
         with:
-          path: ~/.npm
-          key: linux-npm-${{ hashFiles('package-lock.json', 'package.json') }}
-          restore-keys: linux-npm-
-      - name: Cache Rust build artifacts
+          path: |
+            node_modules
+            ~/.npm
+          key: linux-node-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: linux-node-
+      - name: Cache Tauri bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri
+          key: linux-tauri-tools-v1
+          restore-keys: linux-tauri-tools-
+      - name: Cache Cargo registry and target
         uses: actions/cache@v4
         with:
           path: |
@@ -75,19 +103,21 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tauri/target
-          key: linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml') }}
-          restore-keys: linux-cargo-
+          key: linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-
+            linux-cargo-
       - name: Install JavaScript dependencies
+        if: steps.npm-cache.outputs.cache-hit != 'true'
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          if [ -f package-lock.json ]; then npm ci --prefer-offline --no-audit --no-fund; else npm install --prefer-offline --no-audit --no-fund; fi
       - name: Build AppImage
         run: npm run tauri:build -- --target x86_64-unknown-linux-gnu --bundles appimage
       - name: Build Arch pacman package and collect Linux artifacts
         shell: bash
-        env:
-          PKGVER: ${{ needs.check-release.outputs.version }}
         run: |
           set -euo pipefail
+          PKGVER=$(node -p "require('./package.json').version")
           mkdir -p "$GITHUB_WORKSPACE/dist" /tmp/cavira-pkgbuild
           appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*' -print -quit)
           test -n "$appimage"
@@ -96,7 +126,7 @@ jobs:
           cp tauri/target/x86_64-unknown-linux-gnu/release/files /tmp/cavira-pkgbuild/files
           cp -a app/config /tmp/cavira-pkgbuild/config
           cp -a app/themes /tmp/cavira-pkgbuild/themes
-          cp aur/cavira-files/cavira-files.desktop /tmp/cavira-pkgbuild/app.cavira.files.desktop
+          cp packages/aur/cavira-files/cavira-files.desktop /tmp/cavira-pkgbuild/app.cavira.files.desktop
           cp tauri/icons/32x32.png /tmp/cavira-pkgbuild/icon-32.png
           cp tauri/icons/128x128.png /tmp/cavira-pkgbuild/icon-128.png
           cp tauri/icons/128x128@2x.png /tmp/cavira-pkgbuild/icon-256.png
@@ -128,6 +158,7 @@ jobs:
           useradd -m builder
           chown -R builder:builder /tmp/cavira-pkgbuild
           cd /tmp/cavira-pkgbuild
+          echo 'COMPRESSZST=(zstd -c -T0 -3 -)' >> /etc/makepkg.conf
           runuser -u builder -- makepkg --noconfirm
           pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
           test -n "$pkg"
@@ -136,10 +167,10 @@ jobs:
         with:
           name: cavira-files-linux-x86_64
           path: dist/
+          compression-level: 0
           if-no-files-found: error
 
   build-windows:
-    needs: check-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,27 +178,37 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
-      - name: Initialize environment
-        shell: pwsh
-        run: Copy-Item .env.example .env
-      - name: Sync version from package.json
-        env:
-          PKGVER: ${{ needs.check-release.outputs.version }}
+      - name: Initialize environment and sync version
         shell: pwsh
         run: |
-          node -e "
-            const fs = require('fs');
-            const cfg = JSON.parse(fs.readFileSync('tauri/tauri.conf.json', 'utf8'));
-            cfg.version = process.env.PKGVER;
-            fs.writeFileSync('tauri/tauri.conf.json', JSON.stringify(cfg, null, 2) + '\n');
-          "
-      - name: Cache npm dependencies
+          Copy-Item .env.example .env
+          @'
+          const fs = require("fs");
+          const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+          const cfg = JSON.parse(fs.readFileSync("tauri/tauri.conf.json", "utf8"));
+          cfg.version = v;
+          fs.writeFileSync("tauri/tauri.conf.json", JSON.stringify(cfg, null, 2) + "\n");
+          for (const p of ["tauri/Cargo.toml", "core/Cargo.toml"]) {
+            const s = fs.readFileSync(p, "utf8").replace(/^version = ".*"$/m, `version = "${v}"`);
+            fs.writeFileSync(p, s);
+          }
+          '@ | node -
+      - name: Cache node_modules and npm cache
+        id: npm-cache
         uses: actions/cache@v4
         with:
-          path: ~/AppData/Local/npm-cache
-          key: windows-npm-${{ hashFiles('package-lock.json', 'package.json') }}
-          restore-keys: windows-npm-
-      - name: Cache Rust build artifacts
+          path: |
+            node_modules
+            ~/AppData/Local/npm-cache
+          key: windows-node-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: windows-node-
+      - name: Cache Tauri bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/tauri
+          key: windows-tauri-tools-v1
+          restore-keys: windows-tauri-tools-
+      - name: Cache Cargo registry and target
         uses: actions/cache@v4
         with:
           path: |
@@ -175,26 +216,30 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             tauri/target
-          key: windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml') }}
-          restore-keys: windows-cargo-
+          key: windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-
+            windows-cargo-
       - name: Install JavaScript dependencies
+        if: steps.npm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
         run: |
-          if (Test-Path package-lock.json) { npm ci } else { npm install --no-audit --no-fund }
+          if (Test-Path package-lock.json) { npm ci --prefer-offline --no-audit --no-fund } else { npm install --prefer-offline --no-audit --no-fund }
       - name: Build Windows installer (.exe)
         run: npm run tauri:build -- --bundles nsis
       - name: Collect Windows artifacts
-        env:
-          PKGVER: ${{ needs.check-release.outputs.version }}
         shell: pwsh
         run: |
+          $PKGVER = (node -p "require('./package.json').version").Trim()
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = Get-ChildItem -Path "tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
           if (-not $exe) { throw "No NSIS .exe installer found" }
-          Copy-Item $exe.FullName -Destination "dist/files-x86_64-windows-v$($env:PKGVER).exe"
+          Copy-Item $exe.FullName -Destination "dist/files-x86_64-windows-v$PKGVER.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-windows-x86_64
           path: dist/
+          compression-level: 0
           if-no-files-found: error
 
   release:

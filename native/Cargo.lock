@@ -185,9 +185,11 @@ dependencies = [
 name = "cavira-files-native"
 version = "0.2.0"
 dependencies = [
+ "cairo-rs",
  "cavira-files-core",
  "dirs",
  "gdk",
+ "gdk-pixbuf",
  "glib",
  "gtk",
  "pango",

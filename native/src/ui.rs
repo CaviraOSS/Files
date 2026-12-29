@@ -1,3 +1,4 @@
+use crate::icons;
 use cavira_files_core::{
     compat::{AppHandle, State},
     config, files, indexer, ops, packages, places, quickshare,
@@ -396,6 +397,79 @@ fn has_git_ancestor(dir: &str) -> bool {
     false
 }
 
+fn icon_button_rot(icon_name: &str, size: i32, color: &str, deg: i32, css_class: &str, tooltip: &str) -> gtk::Button {
+    let btn = gtk::Button::new();
+    btn.set_relief(gtk::ReliefStyle::None);
+    btn.set_image(Some(&icons::ui_image_rot(icon_name, size, color, deg)));
+    btn.set_always_show_image(true);
+    btn.style_context().add_class(css_class);
+    if !tooltip.is_empty() {
+        btn.set_tooltip_text(Some(tooltip));
+    }
+    btn
+}
+
+fn icon_button(icon_name: &str, size: i32, color: &str, css_class: &str, tooltip: &str) -> gtk::Button {
+    icon_button_rot(icon_name, size, color, 0, css_class, tooltip)
+}
+
+fn capitalize_label(raw: &str) -> String {
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn extract_file_array(val: Value) -> Vec<Value> {
+    match val {
+        Value::Array(arr) => arr,
+        Value::Object(mut obj) => obj
+            .remove("files")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn ordered_places(places_data: &Value, cfg: &Value) -> Vec<(String, String, String, String, bool)> {
+    let mut items: Vec<(String, String, String, String, bool)> = Vec::new();
+    if let Some(obj) = places_data.get("places").and_then(|v| v.as_object()) {
+        for (key, val) in obj {
+            let p = val.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let ic = val.get("icon").and_then(|v| v.as_str()).unwrap_or("folder").to_string();
+            if !p.is_empty() {
+                items.push((key.clone(), capitalize_label(key), p, ic, false));
+            }
+        }
+    }
+    if let Some(custom) = cfg.get("places").and_then(|p| p.get("custom")).and_then(|v| v.as_array()) {
+        for c in custom {
+            let k = c.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let nm = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let p = c.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let ic = c.get("icon").and_then(|v| v.as_str()).unwrap_or("folder").to_string();
+            if !k.is_empty() && !p.is_empty() {
+                items.push((k, nm, p, ic, true));
+            }
+        }
+    }
+    let order: HashMap<String, usize> = cfg
+        .get("places")
+        .and_then(|p| p.get("order"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by_key(|it| *order.get(&it.0).unwrap_or(&usize::MAX));
+    items
+}
+
 fn reload_directory(w: &Widgets) {
     let dir = w.model.borrow().active_tab().path.clone();
     let res = w.rt.block_on(files::files_list(
@@ -404,11 +478,7 @@ fn reload_directory(w: &Widgets) {
     ));
     match res {
         Ok(val) => {
-            let list = val
-                .get("files")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
+            let list = extract_file_array(val);
             let mut m = w.model.borrow_mut();
             m.items = list;
             m.git_summary = String::new();
@@ -726,11 +796,26 @@ fn render_tabs(w: &Widgets) {
     };
     let tab_count = tabs.len();
     for tab in tabs {
-        let box_t = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let box_t = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let active = tab.id == active_id;
         box_t.style_context().add_class(if active { "tab-pill-active" } else { "tab-pill" });
-        let btn = gtk::Button::with_label(&tab_label(&tab));
+        let btn = gtk::Button::new();
         btn.set_relief(gtk::ReliefStyle::None);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let ic = match tab.mode.as_str() {
+            "drives" => icons::ui_image("sdcard", 14, if active { "#f4f4f5" } else { "#a1a1aa" }),
+            "analytics" => icons::ui_image("chart", 14, if active { "#f4f4f5" } else { "#a1a1aa" }),
+            "quickshare" => icons::ui_image("send", 14, if active { "#f4f4f5" } else { "#a1a1aa" }),
+            "settings" => icons::ui_image("cog", 14, if active { "#f4f4f5" } else { "#a1a1aa" }),
+            _ => {
+                let nm = tab_label(&tab);
+                icons::material_image(&nm, true, 16, "folder", "#d4d4d8")
+            }
+        };
+        let lbl = gtk::Label::new(Some(&tab_label(&tab)));
+        inner.pack_start(&ic, false, false, 0);
+        inner.pack_start(&lbl, false, false, 0);
+        btn.add(&inner);
         let id = tab.id;
         let w_c = w.clone();
         btn.connect_clicked(move |_| {
@@ -745,9 +830,8 @@ fn render_tabs(w: &Widgets) {
             }
         });
         box_t.pack_start(&btn, false, false, 0);
-        if tab_count > 1 {
-            let close = gtk::Button::with_label("×");
-            close.set_relief(gtk::ReliefStyle::None);
+        if tab_count > 1 && active {
+            let close = icon_button("x", 12, "#a1a1aa", "icon-btn", "Close tab");
             let w_c = w.clone();
             close.connect_clicked(move |_| {
                 let mut switch_files = false;
@@ -772,8 +856,7 @@ fn render_tabs(w: &Widgets) {
         w.tab_bar.pack_start(&box_t, false, false, 0);
     }
 
-    let add_btn = gtk::Button::with_label("+");
-    add_btn.style_context().add_class("ghost-btn");
+    let add_btn = icon_button("plus", 14, "#a1a1aa", "icon-btn", "New tab (Ctrl+T)");
     let w_c = w.clone();
     add_btn.connect_clicked(move |_| {
         let home = home_dir().to_string_lossy().into_owned();
@@ -800,8 +883,7 @@ fn render_tabs(w: &Widgets) {
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     w.tab_bar.pack_start(&spacer, true, true, 0);
 
-    let ops_btn = gtk::Button::with_label("Operations");
-    ops_btn.style_context().add_class("pill-btn");
+    let ops_btn = icon_button("download", 14, "#d4d4d8", "icon-btn-round", "File operations");
     let w_c = w.clone();
     ops_btn.connect_clicked(move |_| show_operations_dialog(&w_c));
     w.tab_bar.pack_start(&ops_btn, false, false, 0);
@@ -811,20 +893,16 @@ fn render_tabs(w: &Widgets) {
 
 fn load_tree_dirs(w: &Widgets, dir: &str) {
     if let Ok(val) = w.rt.block_on(files::files_list(State::new(&w.state), dir.to_string())) {
-        let mut dirs: Vec<(String, String)> = val
-            .get("files")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter(|it| it.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false))
-                    .map(|it| {
-                        let nm = it.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let p = item_path(it, dir);
-                        (nm, p)
-                    })
-                    .collect()
+        let arr = extract_file_array(val);
+        let mut dirs: Vec<(String, String)> = arr
+            .iter()
+            .filter(|it| it.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false))
+            .map(|it| {
+                let nm = it.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let p = item_path(it, dir);
+                (nm, p)
             })
-            .unwrap_or_default();
+            .collect();
         dirs.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
         w.model.borrow_mut().tree_cache.insert(dir.to_string(), dirs);
     } else {
@@ -868,12 +946,16 @@ fn append_tree_children(w: &Widgets, parent_box: &gtk::Box, dir: &str, depth: i3
         });
         row.pack_start(&chev, false, false, 0);
 
-        let btn = gtk::Button::with_label(&format!("📁  {name}"));
+        let btn = gtk::Button::new();
         btn.set_relief(gtk::ReliefStyle::None);
-        if let Some(child) = btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-            child.set_xalign(0.0);
-            child.set_ellipsize(pango::EllipsizeMode::End);
-        }
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let ic = icons::material_image(&name, true, 16, "folder", "#a1a1aa");
+        let lbl = gtk::Label::new(Some(&name));
+        lbl.set_xalign(0.0);
+        lbl.set_ellipsize(pango::EllipsizeMode::End);
+        inner.pack_start(&ic, false, false, 0);
+        inner.pack_start(&lbl, true, true, 0);
+        btn.add(&inner);
         let path_c = path.clone();
         let w_c = w.clone();
         btn.connect_clicked(move |_| navigate(&w_c, path_c.clone(), true));
@@ -899,7 +981,7 @@ fn render_sidebar(w: &Widgets) {
         .unwrap_or_else(|| home_dir().to_string_lossy().into_owned());
     let cur_mode = m.active_tab().mode.clone();
     let cur_path = m.active_tab().path.clone();
-    let places_obj = m.places_data.get("places").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    let places_list = ordered_places(&m.places_data, &m.cfg);
     let drives = m.places_data.get("drives").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let adb = m.places_data.get("adb").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mtp = m.places_data.get("mtp").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -909,21 +991,28 @@ fn render_sidebar(w: &Widgets) {
     drop(m);
 
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    panel.style_context().add_class("panel");
-    panel.set_margin_start(6);
-    panel.set_margin_bottom(6);
-    panel.set_border_width(8);
-
-    let home_btn = gtk::Button::with_label("Home");
-    home_btn.set_relief(gtk::ReliefStyle::None);
-    home_btn.style_context().add_class(if cur_mode == "files" && cur_path == home {
-        if is_tree { "tree-item-active" } else { "sidebar-item-active" }
-    } else {
-        if is_tree { "tree-item" } else { "sidebar-item" }
-    });
-    if let Some(lbl) = home_btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-        lbl.set_xalign(0.0);
+    if is_tree {
+        panel.style_context().add_class("tree-shell");
     }
+    panel.set_margin_start(8);
+    panel.set_margin_bottom(8);
+
+    let home_btn = gtk::Button::new();
+    home_btn.set_relief(gtk::ReliefStyle::None);
+    let home_active = cur_mode == "files" && cur_path == home;
+    home_btn.style_context().add_class(if is_tree {
+        if home_active { "tree-item-active" } else { "tree-item" }
+    } else if home_active {
+        "sidebar-home-active"
+    } else {
+        "sidebar-home"
+    });
+    let home_in = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    home_in.pack_start(&icons::material_image("home", true, 20, "home", "#e4e4e7"), false, false, 0);
+    let home_lbl = gtk::Label::new(Some("Home"));
+    home_lbl.set_xalign(0.0);
+    home_in.pack_start(&home_lbl, true, true, 0);
+    home_btn.add(&home_in);
     let home_c = home.clone();
     let w_c = w.clone();
     home_btn.connect_clicked(move |_| navigate(&w_c, home_c.clone(), true));
@@ -953,33 +1042,44 @@ fn render_sidebar(w: &Widgets) {
     }
 
     if !is_tree || open_places {
-        for (name, val) in places_obj {
-            let p = val.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if p.is_empty() {
-                continue;
-            }
+        let grp = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let len = places_list.len();
+        for (idx, (_key, name, p, ic_name, _custom)) in places_list.into_iter().enumerate() {
             let active = cur_mode == "files" && (cur_path == p || (p != "/" && cur_path.starts_with(&format!("{p}/"))));
-            let btn = gtk::Button::with_label(&name);
+            let btn = gtk::Button::new();
             btn.set_relief(gtk::ReliefStyle::None);
-            btn.style_context().add_class(if active {
-                if is_tree { "tree-item-active" } else { "sidebar-item-active" }
-            } else {
-                if is_tree { "tree-item" } else { "sidebar-item" }
-            });
+            let sc = btn.style_context();
             if is_tree {
-                btn.set_margin_start(12);
+                sc.add_class(if active { "tree-item-active" } else { "tree-item" });
+                btn.set_margin_start(10);
+            } else if active {
+                sc.add_class("group-item-active");
+            } else {
+                sc.add_class("group-item");
+                if idx == 0 {
+                    sc.add_class("group-item-first");
+                }
+                if idx + 1 == len {
+                    sc.add_class("group-item-last");
+                }
             }
-            if let Some(lbl) = btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-                lbl.set_xalign(0.0);
-                lbl.set_ellipsize(pango::EllipsizeMode::End);
-            }
+            let row_in = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let img = icons::material_image(&ic_name, true, 18, &ic_name, "#d4d4d8");
+            let lbl = gtk::Label::new(Some(&name));
+            lbl.set_xalign(0.0);
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            row_in.pack_start(&img, false, false, 0);
+            row_in.pack_start(&lbl, true, true, 0);
+            btn.add(&row_in);
             let w_c = w.clone();
             btn.connect_clicked(move |_| navigate(&w_c, p.clone(), true));
-            panel.pack_start(&btn, false, false, 0);
+            grp.pack_start(&btn, false, false, 0);
         }
+        panel.pack_start(&grp, false, false, 0);
     }
 
     let dev_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    dev_hdr.set_margin_top(6);
     if is_tree {
         let sec = gtk::Button::with_label(if open_drives { "▾  Drives" } else { "▸  Drives" });
         sec.set_relief(gtk::ReliefStyle::None);
@@ -1002,28 +1102,42 @@ fn render_sidebar(w: &Widgets) {
         lbl.style_context().add_class("sidebar-section-label");
         dev_hdr.pack_start(&lbl, true, true, 0);
     }
-    let all_btn = gtk::Button::with_label("All");
+    let all_btn = gtk::Button::with_label("All devices");
     all_btn.style_context().add_class("pill-btn");
+    all_btn.set_valign(gtk::Align::Center);
     let w_c = w.clone();
     all_btn.connect_clicked(move |_| open_mode(&w_c, "drives"));
     dev_hdr.pack_start(&all_btn, false, false, 0);
     panel.pack_start(&dev_hdr, false, false, 0);
 
     if !is_tree || open_drives {
-        for drv in drives {
-            if drv.get("hideFromUI").and_then(|v| v.as_bool()).unwrap_or(false) {
-                continue;
-            }
+        let grp = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let vis_drives: Vec<&Value> = drives
+            .iter()
+            .filter(|d| !d.get("hideFromUI").and_then(|v| v.as_bool()).unwrap_or(false))
+            .collect();
+        let total_devs = vis_drives.len() + adb.len() + mtp.len();
+        let mut idx = 0usize;
+        for drv in vis_drives {
             let disp = drv.get("display").and_then(|v| v.as_str()).unwrap_or("Drive").to_string();
             let mp = drv.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let mounted = drv.get("isMounted").and_then(|v| v.as_bool()).unwrap_or(false) && !mp.is_empty();
             let active = mounted && cur_mode == "files" && cur_path == mp;
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            row.style_context().add_class(if active {
-                if is_tree { "tree-item-active" } else { "sidebar-item-active" }
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let sc = row.style_context();
+            if is_tree {
+                sc.add_class(if active { "tree-item-active" } else { "tree-item" });
+            } else if active {
+                sc.add_class("group-item-active");
             } else {
-                if is_tree { "tree-item" } else { "sidebar-item" }
-            });
+                sc.add_class("group-item");
+                if idx == 0 {
+                    sc.add_class("group-item-first");
+                }
+                if idx + 1 == total_devs {
+                    sc.add_class("group-item-last");
+                }
+            }
             if is_tree && mounted {
                 let is_open = w.model.borrow().tree_expanded.contains(&mp);
                 let chev = gtk::Button::with_label(if is_open { "▾" } else { "▸" });
@@ -1048,12 +1162,22 @@ fn render_sidebar(w: &Widgets) {
                 });
                 row.pack_start(&chev, false, false, 0);
             }
-            let btn = gtk::Button::with_label(&disp);
+            let btn = gtk::Button::new();
             btn.set_relief(gtk::ReliefStyle::None);
-            if let Some(lbl) = btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-                lbl.set_xalign(0.0);
-                lbl.set_ellipsize(pango::EllipsizeMode::End);
-            }
+            let bi = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let ic = icons::material_image(
+                if drv.get("detectedOS").and_then(|v| v.as_str()) == Some("Windows") { "windows" } else { "storage" },
+                true,
+                18,
+                "sdcard",
+                if mounted { "#d4d4d8" } else { "#71717a" },
+            );
+            let lbl = gtk::Label::new(Some(&disp));
+            lbl.set_xalign(0.0);
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            bi.pack_start(&ic, false, false, 0);
+            bi.pack_start(&lbl, true, true, 0);
+            btn.add(&bi);
             let mp_c = mp.clone();
             let w_c = w.clone();
             btn.connect_clicked(move |_| {
@@ -1064,23 +1188,38 @@ fn render_sidebar(w: &Widgets) {
                 }
             });
             row.pack_start(&btn, true, true, 0);
-            panel.pack_start(&row, false, false, 0);
+            grp.pack_start(&row, false, false, 0);
 
             if is_tree && mounted && w.model.borrow().tree_expanded.contains(&mp) {
-                append_tree_children(w, &panel, &mp, 1);
+                append_tree_children(w, &grp, &mp, 1);
             }
+            idx += 1;
         }
 
         for dev in adb.iter().chain(mtp.iter()) {
             let disp = dev.get("display").and_then(|v| v.as_str()).unwrap_or("Device").to_string();
             let p = dev.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let btn = gtk::Button::with_label(&disp);
+            let btn = gtk::Button::new();
             btn.set_relief(gtk::ReliefStyle::None);
-            btn.style_context().add_class(if is_tree { "tree-item" } else { "sidebar-item" });
-            if let Some(lbl) = btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-                lbl.set_xalign(0.0);
-                lbl.set_ellipsize(pango::EllipsizeMode::End);
+            let sc = btn.style_context();
+            if is_tree {
+                sc.add_class("tree-item");
+            } else {
+                sc.add_class("group-item");
+                if idx == 0 {
+                    sc.add_class("group-item-first");
+                }
+                if idx + 1 == total_devs {
+                    sc.add_class("group-item-last");
+                }
             }
+            let bi = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            bi.pack_start(&icons::material_image("android", true, 18, "android", "#d4d4d8"), false, false, 0);
+            let lbl = gtk::Label::new(Some(&disp));
+            lbl.set_xalign(0.0);
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            bi.pack_start(&lbl, true, true, 0);
+            btn.add(&bi);
             let w_c = w.clone();
             btn.connect_clicked(move |_| {
                 if !p.is_empty() {
@@ -1089,8 +1228,10 @@ fn render_sidebar(w: &Widgets) {
                     open_mode(&w_c, "drives");
                 }
             });
-            panel.pack_start(&btn, false, false, 0);
+            grp.pack_start(&btn, false, false, 0);
+            idx += 1;
         }
+        panel.pack_start(&grp, false, false, 0);
     }
 
     if is_tree {
@@ -1113,34 +1254,49 @@ fn render_sidebar(w: &Widgets) {
         let lbl = gtk::Label::new(Some("Misc"));
         lbl.set_xalign(0.0);
         lbl.style_context().add_class("sidebar-section-label");
+        lbl.set_margin_top(6);
         panel.pack_start(&lbl, false, false, 0);
     }
 
     if !is_tree || open_misc {
         let misc = [
-            ("analytics", "Analytics"),
-            ("quickshare", "Quick Share"),
-            ("settings", "Settings"),
+            ("analytics", "Analytics", "chart"),
+            ("quickshare", "Quick Share", "send"),
+            ("settings", "Settings", "cog"),
         ];
-        for (id, label) in misc {
-            let btn = gtk::Button::with_label(label);
+        let grp = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let len = misc.len();
+        for (idx, (id, label, ic_name)) in misc.into_iter().enumerate() {
+            let active = cur_mode == id;
+            let btn = gtk::Button::new();
             btn.set_relief(gtk::ReliefStyle::None);
-            btn.style_context().add_class(if cur_mode == id {
-                if is_tree { "tree-item-active" } else { "sidebar-item-active" }
-            } else {
-                if is_tree { "tree-item" } else { "sidebar-item" }
-            });
+            let sc = btn.style_context();
             if is_tree {
-                btn.set_margin_start(12);
+                sc.add_class(if active { "tree-item-active" } else { "tree-item" });
+                btn.set_margin_start(10);
+            } else if active {
+                sc.add_class("group-item-active");
+            } else {
+                sc.add_class("group-item");
+                if idx == 0 {
+                    sc.add_class("group-item-first");
+                }
+                if idx + 1 == len {
+                    sc.add_class("group-item-last");
+                }
             }
-            if let Some(lbl) = btn.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-                lbl.set_xalign(0.0);
-            }
+            let bi = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            bi.pack_start(&icons::ui_image(ic_name, 18, if active { "#ffffff" } else { "#d4d4d8" }), false, false, 0);
+            let lbl = gtk::Label::new(Some(label));
+            lbl.set_xalign(0.0);
+            bi.pack_start(&lbl, true, true, 0);
+            btn.add(&bi);
             let id_s = id.to_string();
             let w_c = w.clone();
             btn.connect_clicked(move |_| open_mode(&w_c, &id_s));
-            panel.pack_start(&btn, false, false, 0);
+            grp.pack_start(&btn, false, false, 0);
         }
+        panel.pack_start(&grp, false, false, 0);
     }
 
     let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -1158,11 +1314,12 @@ fn render_files_view(w: &Widgets) {
     let unit = w.model.borrow().size_unit().to_string();
     let visible = filtered_sorted_items(&w.model.borrow());
 
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    toolbar.style_context().add_class("toolbar-box");
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
 
-    let back_btn = gtk::Button::with_label("←");
-    back_btn.style_context().add_class("ghost-btn");
+    let tb_left = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    tb_left.style_context().add_class("tb-left");
+
+    let back_btn = icon_button_rot("arrowTop", 16, if tab.history_idx > 0 { "#d4d4d8" } else { "#52525b" }, 270, "icon-btn", "Back");
     back_btn.set_sensitive(tab.history_idx > 0);
     let w_c = w.clone();
     back_btn.connect_clicked(move |_| {
@@ -1180,10 +1337,9 @@ fn render_files_view(w: &Widgets) {
             navigate(&w_c, p, false);
         }
     });
-    toolbar.pack_start(&back_btn, false, false, 0);
+    tb_left.pack_start(&back_btn, false, false, 0);
 
-    let fwd_btn = gtk::Button::with_label("→");
-    fwd_btn.style_context().add_class("ghost-btn");
+    let fwd_btn = icon_button_rot("arrowTop", 16, if tab.history_idx + 1 < tab.history.len() { "#d4d4d8" } else { "#52525b" }, 90, "icon-btn", "Forward");
     fwd_btn.set_sensitive(tab.history_idx + 1 < tab.history.len());
     let w_c = w.clone();
     fwd_btn.connect_clicked(move |_| {
@@ -1201,10 +1357,9 @@ fn render_files_view(w: &Widgets) {
             navigate(&w_c, p, false);
         }
     });
-    toolbar.pack_start(&fwd_btn, false, false, 0);
+    tb_left.pack_start(&fwd_btn, false, false, 0);
 
-    let up_btn = gtk::Button::with_label("↑");
-    up_btn.style_context().add_class("ghost-btn");
+    let up_btn = icon_button("arrowTop", 16, "#d4d4d8", "icon-btn", "Up");
     let w_c = w.clone();
     up_btn.connect_clicked(move |_| {
         let cur = w_c.model.borrow().active_tab().path.clone();
@@ -1213,8 +1368,11 @@ fn render_files_view(w: &Widgets) {
             navigate(&w_c, if ps.is_empty() { "/".to_string() } else { ps }, true);
         }
     });
-    toolbar.pack_start(&up_btn, false, false, 0);
+    tb_left.pack_start(&up_btn, false, false, 0);
+    toolbar.pack_start(&tb_left, false, false, 0);
 
+    let tb_center = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    tb_center.style_context().add_class("tb-center");
     if editing_path {
         let path_entry = gtk::Entry::new();
         path_entry.set_text(&tab.path);
@@ -1223,41 +1381,44 @@ fn render_files_view(w: &Widgets) {
             let txt = e.text().to_string();
             navigate(&w_c, txt, true);
         });
-        toolbar.pack_start(&path_entry, true, true, 0);
+        tb_center.pack_start(&path_entry, true, true, 0);
         path_entry.grab_focus();
     } else {
         let crumb_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let segs: Vec<&str> = tab.path.split('/').filter(|s| !s.is_empty()).collect();
         let root_btn = gtk::Button::with_label("/");
-        root_btn.style_context().add_class("crumb-btn");
+        root_btn.style_context().add_class(if segs.is_empty() { "crumb-btn-last" } else { "crumb-btn" });
         let w_c = w.clone();
         root_btn.connect_clicked(move |_| navigate(&w_c, "/".to_string(), true));
         crumb_box.pack_start(&root_btn, false, false, 0);
         let mut acc = String::new();
-        for seg in tab.path.split('/').filter(|s| !s.is_empty()) {
+        for (i, seg) in segs.iter().enumerate() {
             acc = format!("{acc}/{seg}");
             let b = gtk::Button::with_label(seg);
-            b.style_context().add_class("crumb-btn");
+            b.style_context().add_class(if i + 1 == segs.len() { "crumb-btn-last" } else { "crumb-btn" });
             let dest = acc.clone();
             let w_c = w.clone();
             b.connect_clicked(move |_| navigate(&w_c, dest.clone(), true));
             crumb_box.pack_start(&b, false, false, 0);
         }
-        let edit_btn = gtk::Button::with_label("Edit");
-        edit_btn.style_context().add_class("ghost-btn");
+        let crumb_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        crumb_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+        crumb_scroll.add(&crumb_box);
+        let edit_btn = icon_button("edit", 14, "#71717a", "icon-btn", "Edit path (Ctrl+L)");
         let w_c = w.clone();
         edit_btn.connect_clicked(move |_| {
             w_c.model.borrow_mut().editing_path = true;
             render_main(&w_c);
         });
-        let crumb_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        crumb_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-        crumb_scroll.add(&crumb_box);
-        toolbar.pack_start(&crumb_scroll, true, true, 0);
-        toolbar.pack_start(&edit_btn, false, false, 0);
+        tb_center.pack_start(&crumb_scroll, true, true, 0);
+        tb_center.pack_start(&edit_btn, false, false, 0);
     }
+    toolbar.pack_start(&tb_center, true, true, 0);
 
-    let search_btn = gtk::Button::with_label("Search");
-    search_btn.style_context().add_class(if tab.show_search { "ghost-btn-active" } else { "ghost-btn" });
+    let tb_right = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    tb_right.style_context().add_class("tb-right");
+
+    let search_btn = icon_button("search", 16, if tab.show_search { "#ffffff" } else { "#a1a1aa" }, if tab.show_search { "icon-btn-active" } else { "icon-btn" }, "Toggle search (Ctrl+F)");
     let w_c = w.clone();
     search_btn.connect_clicked(move |_| {
         {
@@ -1271,10 +1432,15 @@ fn render_files_view(w: &Widgets) {
         render_main(&w_c);
         set_status(&w_c);
     });
-    toolbar.pack_start(&search_btn, false, false, 0);
+    tb_right.pack_start(&search_btn, false, false, 0);
 
-    let view_btn = gtk::Button::with_label(if view_mode == "grid" { "List" } else { "Grid" });
-    view_btn.style_context().add_class("ghost-btn");
+    let view_btn = icon_button(
+        if view_mode == "grid" { "lines3" } else { "grid" },
+        16,
+        "#a1a1aa",
+        "icon-btn",
+        if view_mode == "grid" { "Switch to list view" } else { "Switch to grid view" },
+    );
     let w_c = w.clone();
     view_btn.connect_clicked(move |_| {
         let next = if w_c.model.borrow().view_mode == "grid" { "list" } else { "grid" };
@@ -1287,10 +1453,15 @@ fn render_files_view(w: &Widgets) {
         }
         render_main(&w_c);
     });
-    toolbar.pack_start(&view_btn, false, false, 0);
+    tb_right.pack_start(&view_btn, false, false, 0);
 
-    let hid_btn = gtk::Button::with_label(if show_hidden { "Hidden: On" } else { "Hidden: Off" });
-    hid_btn.style_context().add_class("ghost-btn");
+    let hid_btn = icon_button(
+        "preference",
+        16,
+        if show_hidden { "#ffffff" } else { "#71717a" },
+        if show_hidden { "icon-btn-active" } else { "icon-btn" },
+        if show_hidden { "Hide hidden files (Ctrl+H)" } else { "Show hidden files (Ctrl+H)" },
+    );
     let w_c = w.clone();
     hid_btn.connect_clicked(move |_| {
         let next = !w_c.model.borrow().show_hidden;
@@ -1304,10 +1475,9 @@ fn render_files_view(w: &Widgets) {
         render_main(&w_c);
         set_status(&w_c);
     });
-    toolbar.pack_start(&hid_btn, false, false, 0);
+    tb_right.pack_start(&hid_btn, false, false, 0);
 
-    let det_btn = gtk::Button::with_label("Details");
-    det_btn.style_context().add_class(if tab.show_details { "ghost-btn-active" } else { "ghost-btn" });
+    let det_btn = icon_button("info", 16, if tab.show_details { "#ffffff" } else { "#a1a1aa" }, if tab.show_details { "icon-btn-active" } else { "icon-btn" }, "Toggle details (Alt+Enter)");
     let w_c = w.clone();
     det_btn.connect_clicked(move |_| {
         {
@@ -1317,19 +1487,19 @@ fn render_files_view(w: &Widgets) {
         }
         render_main(&w_c);
     });
-    toolbar.pack_start(&det_btn, false, false, 0);
+    tb_right.pack_start(&det_btn, false, false, 0);
 
-    let ref_btn = gtk::Button::with_label("↻");
-    ref_btn.style_context().add_class("ghost-btn");
+    let ref_btn = icon_button("rotateLeft", 15, "#a1a1aa", "icon-btn", "Refresh (F5)");
     let w_c = w.clone();
     ref_btn.connect_clicked(move |_| reload_directory(&w_c));
-    toolbar.pack_start(&ref_btn, false, false, 0);
+    tb_right.pack_start(&ref_btn, false, false, 0);
 
+    toolbar.pack_start(&tb_right, false, false, 0);
     w.main_area.pack_start(&toolbar, false, false, 0);
 
     if tab.show_search {
         let sbox = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        sbox.style_context().add_class("toolbar-box");
+        sbox.style_context().add_class("tb-search");
         let entry = gtk::Entry::new();
         entry.set_placeholder_text(Some("Search files (Ctrl+F)..."));
         entry.set_text(&tab.search);
@@ -1362,16 +1532,43 @@ fn render_files_view(w: &Widgets) {
         for item in &visible {
             let is_dir = item.get("isDirectory").and_then(|v| v.as_bool()).unwrap_or(false);
             let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let is_hidden = item.get("isHidden").and_then(|v| v.as_bool()).unwrap_or(false) || name.starts_with('.');
             let full = item_path(item, &tab.path);
             let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            card.set_size_request(132, 86);
-            card.set_border_width(8);
-            let icon = gtk::Label::new(Some(if is_dir { "📁" } else if is_executable_item(item) { "⚙" } else if is_archive_item(item) { "🗜" } else { "📄" }));
+            card.set_size_request(152, -1);
+
+            let well = gtk::Overlay::new();
+            let well_bg = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            well_bg.style_context().add_class("thumb-well");
+            well_bg.set_size_request(152, 88);
+            let graphic = if is_dir {
+                icons::material_image(&name, true, 46, "folder", "#d4d4d8")
+            } else if let Some(thumb) = icons::thumb_image(&full, 152, 88) {
+                thumb
+            } else {
+                icons::material_image(&name, false, 44, "textFile", "#a1a1aa")
+            };
+            graphic.set_halign(gtk::Align::Center);
+            graphic.set_valign(gtk::Align::Center);
+            well_bg.pack_start(&graphic, true, true, 0);
+            well.add(&well_bg);
+
+            if is_hidden {
+                let badge = gtk::Label::new(Some("Hidden"));
+                badge.style_context().add_class("hidden-badge");
+                badge.set_halign(gtk::Align::End);
+                badge.set_valign(gtk::Align::Start);
+                badge.set_margin_top(6);
+                badge.set_margin_end(6);
+                well.add_overlay(&badge);
+            }
+
             let lbl = gtk::Label::new(Some(&name));
+            lbl.style_context().add_class("item-name");
             lbl.set_ellipsize(pango::EllipsizeMode::End);
-            lbl.set_max_width_chars(18);
+            lbl.set_max_width_chars(20);
             lbl.set_tooltip_text(Some(&name));
-            card.pack_start(&icon, true, true, 0);
+            card.pack_start(&well, false, false, 0);
             card.pack_start(&lbl, false, false, 0);
 
             let ebox = gtk::EventBox::new();
@@ -1885,7 +2082,19 @@ pub fn build_window(
     let window = gtk::ApplicationWindow::new(application);
     window.set_title("Cavira Files");
     window.set_default_size(1200, 800);
+    window.set_app_paintable(true);
+    if let Some(screen) = gtk::prelude::GtkWindowExt::screen(&window) {
+        if let Some(visual) = screen.rgba_visual() {
+            window.set_visual(Some(&visual));
+        }
+    }
     window.style_context().add_class("app-root");
+    window.connect_draw(|_, ctx| {
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.88);
+        ctx.set_operator(cairo::Operator::Source);
+        let _ = ctx.paint();
+        glib::Propagation::Proceed
+    });
 
     let cfg = config::config_get(State::new(&state))
         .unwrap_or_else(|_| config::defaults());
