@@ -73,6 +73,7 @@ const DEFAULT_KEYBINDS = {
 	trash: 'Delete',
 	deletePermanent: 'Shift+Delete',
 	openTerminal: 'F4',
+	newFolder: 'Ctrl+Shift+N',
 	toggleHidden: 'Ctrl+H',
 	toggleSearch: 'Ctrl+F',
 	toggleDetails: 'Alt+Enter',

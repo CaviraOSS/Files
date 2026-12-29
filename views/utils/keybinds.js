@@ -17,6 +17,7 @@ export const KEYBIND_DEFS = [
 	{ id: "trash", group: "Selection & actions", label: "Move to Trash", desc: "Send selected items to Trash", fallback: "Delete" },
 	{ id: "deletePermanent", group: "Selection & actions", label: "Delete permanently", desc: "Bypass Trash and delete immediately", fallback: "Shift+Delete" },
 	{ id: "openTerminal", group: "Selection & actions", label: "Open terminal", desc: "Launch a terminal in the current folder", fallback: "F4" },
+	{ id: "newFolder", group: "Selection & actions", label: "New folder", desc: "Create a new folder in the current directory", fallback: "Ctrl+Shift+N" },
 
 	// View & interface
 	{ id: "toggleHidden", group: "View & interface", label: "Hidden files", desc: "Show or hide hidden files", fallback: "Ctrl+H" },

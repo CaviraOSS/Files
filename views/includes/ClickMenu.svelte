@@ -73,6 +73,7 @@
 	const isWindowsHost = typeof navigator !== "undefined" && /win/i.test(navigator.userAgent || "");
 	const canOpenTerminal = (targetPath) => !isWindowsHost || (!isRemotePath(targetPath) && !getArchiveVirtualPath(targetPath));
 	const terminalShortcut = $derived(appConfig.values.keybinds?.openTerminal ?? DEFAULT_KEYBINDS.openTerminal);
+	const newFolderShortcut = $derived(appConfig.values.keybinds?.newFolder ?? DEFAULT_KEYBINDS.newFolder);
 
 	const menuGroups = $derived.by(() => {
 		if (!menu) return [];
@@ -232,7 +233,7 @@
 		if (canClosePanel) emptyExtras.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
 		return [
 			[
-				{ id: "new-folder", label: "New folder", icon: "folder", shortcut: "Ctrl+Shift+N" },
+				{ id: "new-folder", label: "New folder", icon: "folder", shortcut: newFolderShortcut },
 				{ id: "new-file", label: "New file", icon: "textFile" },
 			],
 			[

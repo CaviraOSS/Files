@@ -1457,6 +1457,11 @@
 			selectedKeys = new Set(allItems.map((i) => i.path || i.name));
 			return;
 		}
+		if (hit("newFolder") && !archiveDirectory && !inTrash) {
+			e.preventDefault();
+			contextMenuRef?.runPrompt("new-folder");
+			return;
+		}
 		if (hit("copy")) {
 			e.preventDefault();
 			copySelected("copy");
