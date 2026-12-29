@@ -139,7 +139,7 @@ jobs:
           arch=('x86_64')
           url='https://github.com/CaviraOSS/Files'
           license=('MIT')
-          depends=('gcc-libs' 'glib2' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libsoup3' 'webkit2gtk-4.1')
+          depends=('glib2' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libgcc' 'libsoup3' 'libstdc++' 'webkit2gtk-4.1')
           provides=('cavira-files')
           conflicts=('cavira-files')
           options=('!strip' '!debug')
@@ -159,7 +159,7 @@ jobs:
           chown -R builder:builder /tmp/cavira-pkgbuild
           cd /tmp/cavira-pkgbuild
           echo 'COMPRESSZST=(zstd -c -T0 -3 -)' >> /etc/makepkg.conf
-          runuser -u builder -- makepkg --noconfirm
+          runuser -u builder -- makepkg --noconfirm -d
           pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
           test -n "$pkg"
           cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.tar.zst"
