@@ -8,6 +8,19 @@ use std::process::Command;
 const CATALOG_JSON: &str = include_str!("../../app/config/plugins.json");
 
 #[derive(Debug, Deserialize)]
+struct PluginProviderSpec {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    bins: Vec<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    packages: HashMap<String, Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
 struct PluginSpec {
     id: String,
     name: String,
@@ -18,6 +31,8 @@ struct PluginSpec {
     #[serde(default)]
     paths: Vec<String>,
     packages: HashMap<String, Option<String>>,
+    #[serde(default)]
+    providers: Vec<PluginProviderSpec>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,18 +92,22 @@ fn find_bin(name: &str) -> Option<String> {
     None
 }
 
-fn find_plugin_presence(spec: &PluginSpec) -> Option<String> {
-    for b in &spec.bins {
+fn find_paths_presence(bins: &[String], paths: &[String]) -> Option<String> {
+    for b in bins {
         if let Some(p) = find_bin(b) {
             return Some(p);
         }
     }
-    for p in &spec.paths {
+    for p in paths {
         if Path::new(p).exists() {
             return Some(p.clone());
         }
     }
     None
+}
+
+fn find_plugin_presence(spec: &PluginSpec) -> Option<String> {
+    find_paths_presence(&spec.bins, &spec.paths)
 }
 
 fn format_cmd(mgr: &ManagerDef, pkg: &str) -> String {
@@ -173,7 +192,33 @@ pub async fn packages_list() -> Result<Value, String> {
 
     let mut plugins = Vec::with_capacity(specs.len());
     for spec in specs {
-        let found = find_plugin_presence(&spec);
+        let mut providers_out = Vec::with_capacity(spec.providers.len());
+        let mut any_provider_found: Option<String> = None;
+        for prov in &spec.providers {
+            let pfound = find_paths_presence(&prov.bins, &prov.paths);
+            if any_provider_found.is_none() && pfound.is_some() {
+                any_provider_found = pfound.clone();
+            }
+            let mut pcommands = serde_json::Map::new();
+            for m in MANAGERS {
+                if let Some(Some(pkg)) = prov.packages.get(m.id) {
+                    pcommands.insert(m.id.into(), json!(format_cmd(m, pkg)));
+                }
+            }
+            providers_out.push(json!({
+                "id": prov.id,
+                "name": prov.name,
+                "description": prov.description,
+                "bins": prov.bins,
+                "installed": pfound.is_some(),
+                "foundPath": pfound,
+                "packages": prov.packages,
+                "commands": pcommands,
+                "defaultPackage": prov.packages.get(detected_mgr).and_then(|v| v.clone()),
+                "defaultCommand": pcommands.get(detected_mgr).and_then(|v| v.as_str()),
+            }));
+        }
+        let found = any_provider_found.or_else(|| find_plugin_presence(&spec));
         let mut commands = serde_json::Map::new();
         for m in MANAGERS {
             if let Some(Some(pkg)) = spec.packages.get(m.id) {
@@ -192,6 +237,7 @@ pub async fn packages_list() -> Result<Value, String> {
             "nativeBuiltin": native_builtin,
             "packages": spec.packages,
             "commands": commands,
+            "providers": providers_out,
             "defaultManager": detected_mgr,
             "defaultPackage": spec.packages.get(detected_mgr).and_then(|v| v.clone()),
             "defaultCommand": commands.get(detected_mgr).and_then(|v| v.as_str()),
@@ -208,10 +254,21 @@ pub async fn packages_list() -> Result<Value, String> {
 pub async fn packages_install(id: String, manager: Option<String>) -> Result<Value, String> {
     let specs: Vec<PluginSpec> =
         serde_json::from_str(CATALOG_JSON).map_err(|e| format!("Invalid plugin catalog: {}", e))?;
-    let spec = specs
-        .into_iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| format!("Unknown plugin: {}", id))?;
+    let mut target_name = String::new();
+    let mut target_packages: Option<HashMap<String, Option<String>>> = None;
+    for s in specs {
+        if s.id == id {
+            target_name = s.name;
+            target_packages = Some(s.packages);
+            break;
+        }
+        if let Some(p) = s.providers.into_iter().find(|p| p.id == id) {
+            target_name = p.name;
+            target_packages = Some(p.packages);
+            break;
+        }
+    }
+    let packages = target_packages.ok_or_else(|| format!("Unknown plugin: {}", id))?;
 
     let mgr_id = manager
         .filter(|s| !s.trim().is_empty())
@@ -226,11 +283,10 @@ pub async fn packages_install(id: String, manager: Option<String>) -> Result<Val
     let mgr_bin = find_bin(mgr.bin)
         .ok_or_else(|| format!("{} is not installed on this system", mgr.label))?;
 
-    let pkg = spec
-        .packages
+    let pkg = packages
         .get(mgr.id)
         .and_then(|v| v.as_ref())
-        .ok_or_else(|| format!("{} is not mapped for {}", spec.name, mgr.label))?;
+        .ok_or_else(|| format!("{} is not mapped for {}", target_name, mgr.label))?;
 
     let args = build_install_args(mgr, pkg);
     let output = tokio::task::spawn_blocking(move || {

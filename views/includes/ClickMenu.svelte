@@ -4,6 +4,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { DEFAULT_KEYBINDS } from "#lib/utils/keybinds.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
 	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isExecutableFile, isRemotePath, apiFsAction, apiOpenWithApp, apiRunExecutable, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
@@ -69,6 +70,9 @@
 	const cleanDir = $derived(directory.replace(/\/+$/, ""));
 	const inTrashRoot = $derived(/(?:^|\/)Trash\/files$/.test(cleanDir));
 	const inTrash = $derived(inTrashRoot || /\/Trash\/files\//.test(cleanDir));
+	const isWindowsHost = typeof navigator !== "undefined" && /win/i.test(navigator.userAgent || "");
+	const canOpenTerminal = (targetPath) => !isWindowsHost || (!isRemotePath(targetPath) && !getArchiveVirtualPath(targetPath));
+	const terminalShortcut = $derived(appConfig.values.keybinds?.openTerminal ?? DEFAULT_KEYBINDS.openTerminal);
 
 	const menuGroups = $derived.by(() => {
 		if (!menu) return [];
@@ -164,8 +168,8 @@
 				{ id: "copy", label: "Copy", icon: "copy", shortcut: "Ctrl+C" },
 				{ id: "cut", label: "Cut", icon: "scissors", shortcut: "Ctrl+X" },
 				{ id: "copy-path", label: "Copy path", icon: "urlLink" },
-				{ id: "terminal", label: "Open in Terminal", icon: "terminal" },
 			];
+			if (canOpenTerminal(folderPath)) actions.push({ id: "terminal", label: "Open in Terminal", icon: "terminal", shortcut: terminalShortcut });
 			if (!inTrash && !isRemotePath(folderPath)) {
 				actions.push({ id: "toggle-place", label: pinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 			}
@@ -234,7 +238,7 @@
 			[
 				{ id: "paste", label: "Paste here", icon: "clipboard", shortcut: "Ctrl+V", disabled: !clipboard?.paths?.length },
 				{ id: "refresh", label: "Refresh", icon: "rotateLeft", shortcut: "F5" },
-				{ id: "terminal", label: "Open in Terminal", icon: "terminal" },
+				...(canOpenTerminal(directory) ? [{ id: "terminal", label: "Open in Terminal", icon: "terminal", shortcut: terminalShortcut }] : []),
 			],
 			emptyExtras,
 		];
@@ -372,6 +376,12 @@
 		menu = null;
 		showOpenWith = false;
 		hoveringDelete = false;
+	}
+
+	export function runPrompt(action, item = null) {
+		if (action === "new-folder") openPrompt("new-folder", "New folder", "Folder name", "New Folder");
+		else if (action === "new-file") openPrompt("new-file", "New file", "File name", "untitled.txt");
+		else if (action === "rename" && item) openPrompt("rename", "Rename", "New name", item.name, item);
 	}
 
 	async function openPrompt(action, title, placeholder, defaultValue = "", item = null) {

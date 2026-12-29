@@ -10,7 +10,11 @@ const PUBLIC_APP_HOST = isTauri ? "" : configuredHost || `http://${host}:${APP_P
 const FILE_PROTO = isBrowser && /Windows|Android/i.test(navigator.userAgent) ? "http://files.localhost" : "files://localhost";
 
 async function tauriInvoke(cmd, args = {}) {
-	return window.__TAURI__.core.invoke(cmd, args);
+	try {
+		return await window.__TAURI__.core.invoke(cmd, args);
+	} catch (err) {
+		throw typeof err === "string" ? new Error(err) : err;
+	}
 }
 
 async function tauriListen(event, handler) {

@@ -608,7 +608,11 @@
 				{/if}
 			{/each}
 			{#each androidDevices as dev (dev.id)}
-				{@const active = tabManager.currentMode === "files" && ((dev.adb?.path && tabManager.currentTabPath.startsWith(dev.adb.path)) || (dev.mtp?.path && tabManager.currentTabPath.startsWith(dev.mtp.path)))}
+				{@const curTab = tabManager.currentTabPath || ""}
+				{@const inAdb = tabManager.currentMode === "files" && Boolean(dev.adb?.path && (curTab === dev.adb.path || curTab.startsWith(`${dev.adb.path}/`)))}
+				{@const inMtp = tabManager.currentMode === "files" && Boolean(dev.mtp?.path && (curTab === dev.mtp.path || curTab.startsWith(`${dev.mtp.path}/`)))}
+				{@const active = inAdb || inMtp}
+				{@const displayMode = inMtp ? "mtp" : inAdb ? "adb" : dev.mode}
 				{@const mounted = dev.mounted}
 				{@const rowErr = driveError?.id === dev.id || (dev.mtp && driveError?.id === dev.mtp.id) ? driveError : null}
 				<div class="group/card rounded-sm first:rounded-t-xl last:rounded-b-xl overflow-hidden flex flex-col">
@@ -642,7 +646,7 @@
 								{@html icons.get("unmount", "size-4")}
 							</Button>
 						{:else if mounted}
-							<span class="mr-3 text-xs uppercase tracking-wide text-zinc-500 shrink-0">{dev.mode}</span>
+							<span class="mr-3 text-xs uppercase tracking-wide text-zinc-500 shrink-0">{displayMode}</span>
 						{:else}
 							<span title={dev.hint} class="mr-3.5 size-1.5 rounded-full border border-zinc-500/80 shrink-0 group-hover:border-zinc-300 transition-colors"></span>
 						{/if}

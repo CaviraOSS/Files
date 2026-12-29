@@ -1,8 +1,8 @@
 use crate::{
     adb::{
         AdbStat, delete_adb, fetch_adb_file, get_cached_adb_file, is_adb_path, list_adb_dir,
-        measure_adb, mkdir_adb, new_file_adb, pull_adb_any, rename_adb, send_adb_file, stat_adb,
-        trash_adb_device, unique_adb_name,
+        measure_adb, mkdir_adb, new_file_adb, pull_adb_any, rename_adb, resolve_adb, send_adb_file,
+        stat_adb, trash_adb_device, unique_adb_name,
     },
     archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path, safe_join, validate_archive_entries},
     mtp::{
@@ -10,7 +10,7 @@ use crate::{
         mkdir_mtp, new_file_mtp, rename_mtp, send_mtp_file, stat_mtp, trash_mtp_device,
         unique_mtp_name,
     },
-    state::{AppState, OpGate, home_dir, now_ms},
+    state::{AppState, OpGate, home_dir, now_ms, run_cmd_timeout},
     trash::{move_to_host_trash_with_meta, move_to_trash_with_mode, restore_from_trash},
 };
 
@@ -791,6 +791,8 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
             }
 
             if action == "extract" {
+                let mode = body.get("mode").and_then(|v| v.as_str()).unwrap_or("folder");
+                let override_dest = body.get("destPath").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(PathBuf::from);
                 let mut items = Vec::new();
                 for src in &targets {
                     if !is_archive_path(src) {
@@ -798,15 +800,46 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     }
                     let local = if is_remote(src) { fetch_remote(src, gate.as_deref(), |_, _| {})? } else { PathBuf::from(src) };
                     let (entries, _) = list_archive(&local.to_string_lossy())?;
-                    items.push((src.clone(), local, entries.len().max(1) as u64));
+                    items.push((src.clone(), local, entries));
                 }
-                set_totals(None, items.iter().map(|(_, _, n)| *n).sum());
+                set_totals(None, items.iter().map(|(_, _, e)| e.len().max(1) as u64).sum());
                 report(0, 0, true);
                 let mut done = 0_u64;
-                for (src, local, count) in items {
+                for (src, local, entries) in items {
+                    let count = entries.len().max(1) as u64;
                     let bn = Path::new(&src).file_stem().and_then(|n| n.to_str()).unwrap_or("Extracted");
-                    let par = Path::new(&src).parent().unwrap_or_else(|| Path::new("/"));
-                    let dst = unique_path(par, bn, true);
+                    let par = override_dest
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(&src).parent().unwrap_or_else(|| Path::new("/")));
+                    let dst = match mode {
+                        "here" => par.to_path_buf(),
+                        "smart" => {
+                            let mut tops = HashSet::new();
+                            let mut all_nested = !entries.is_empty();
+                            for e in &entries {
+                                let trimmed = e.trim_start_matches("./");
+                                let is_dir_entry = trimmed.ends_with('/');
+                                let p = trimmed.trim_matches('/');
+                                if p.is_empty() {
+                                    continue;
+                                }
+                                if let Some((first, _)) = p.split_once('/') {
+                                    tops.insert(first.to_string());
+                                } else {
+                                    tops.insert(p.to_string());
+                                    if !is_dir_entry {
+                                        all_nested = false;
+                                    }
+                                }
+                            }
+                            if all_nested && tops.len() == 1 {
+                                par.to_path_buf()
+                            } else {
+                                unique_path(par, bn, true)
+                            }
+                        }
+                        _ => unique_path(par, bn, true),
+                    };
                     fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
                     extract_archive_entries(&local.to_string_lossy(), None, &dst)?;
                     done += count;
@@ -1497,19 +1530,379 @@ pub fn run_executable(path: String) -> Result<Value, String> {
     }
     Ok(json!({ "ok": true }))
 }
+#[cfg(unix)]
+fn runtime_mount_root() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(xdg).join("files");
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    let uid = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1000".to_string());
+    let run_dir = PathBuf::from(format!("/run/user/{uid}/files"));
+    if fs::create_dir_all(&run_dir).is_ok() {
+        return run_dir;
+    }
+    let fallback = std::env::temp_dir().join(format!("files-runtime-{uid}"));
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+#[cfg(unix)]
+fn sanitize_mount_seg(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() { "device".to_string() } else { trimmed.to_string() }
+}
+
+#[cfg(unix)]
+fn is_mountpoint(p: &Path) -> bool {
+    Command::new("mountpoint")
+        .args(["-q", &p.to_string_lossy()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn materialize_for_terminal(raw: &str) -> Result<String, String> {
+    let root = runtime_mount_root();
+
+    if let Some(arch) = parse_archive_path(raw) {
+        let local_arc = if is_remote(&arch.archive_path) {
+            fetch_remote(&arch.archive_path, None, |_, _| {})?
+        } else {
+            PathBuf::from(&arch.archive_path)
+        };
+        let key = {
+            use sha1::{Digest, Sha1};
+            let mut h = Sha1::new();
+            h.update(arch.archive_path.as_bytes());
+            let hex: String = h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+            hex
+        };
+        let mdir = root.join("archive").join(key);
+        if !mdir.exists() || fs::read_dir(&mdir).map(|mut d| d.next().is_none()).unwrap_or(true) {
+            fs::create_dir_all(&mdir).map_err(|e| e.to_string())?;
+            extract_archive_entries(&local_arc.to_string_lossy(), None, &mdir)?;
+        }
+        let sub = arch.entry_path.trim_start_matches('/');
+        let target = if sub.is_empty() { mdir.clone() } else { safe_join(&mdir, sub)? };
+        let final_dir = if target.is_file() { target.parent().unwrap_or(&mdir).to_path_buf() } else { target };
+        let _ = fs::create_dir_all(&final_dir);
+        return Ok(final_dir.to_string_lossy().into_owned());
+    }
+
+    if is_adb_path(raw) {
+        let (dev_opt, stor_opt, rel) = resolve_adb(raw)?;
+        let Some(dev) = dev_opt else {
+            return Err("Select an ADB device storage to open in terminal".to_string());
+        };
+        let Some(stor) = stor_opt else {
+            return Err(format!("__ADB_SHELL__:{}:/sdcard", dev.serial));
+        };
+        let safe_serial = sanitize_mount_seg(&dev.serial);
+        let base = root.join("adb").join(&safe_serial);
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+
+        if has_bin("adbfs") {
+            if !is_mountpoint(&base) {
+                let mut cmd = Command::new("adbfs");
+                cmd.arg(&base).env("ANDROID_SERIAL", &dev.serial);
+                let _ = run_cmd_timeout(cmd, std::time::Duration::from_secs(6));
+            }
+            if is_mountpoint(&base) {
+                let full_rem = if rel.is_empty() {
+                    stor.remote.clone()
+                } else {
+                    format!("{}/{}", stor.remote.trim_end_matches('/'), rel)
+                };
+                let mut target = base.join(full_rem.trim_start_matches('/'));
+                if !target.exists() && stor.remote == "/storage/emulated/0" {
+                    let alt = if rel.is_empty() {
+                        base.join("sdcard")
+                    } else {
+                        base.join("sdcard").join(&rel)
+                    };
+                    if alt.exists() {
+                        target = alt;
+                    }
+                }
+                if target.is_dir() {
+                    return Ok(target.to_string_lossy().into_owned());
+                }
+                if let Some(par) = target.parent() {
+                    if par.is_dir() {
+                        return Ok(par.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+
+        if rel.is_empty() {
+            return Err(format!("__ADB_SHELL__:{}:{}", dev.serial, stor.remote));
+        }
+
+        let target_parent = {
+            let mut out = base.clone();
+            out.push(sanitize_mount_seg(&stor.name));
+            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect();
+            for part in parts.iter().take(parts.len().saturating_sub(1)) {
+                out.push(part);
+            }
+            out
+        };
+        fs::create_dir_all(&target_parent).map_err(|e| e.to_string())?;
+        let pulled = pull_adb_any(raw, &target_parent)?;
+        let final_dir = if pulled.is_file() {
+            pulled.parent().unwrap_or(&base).to_path_buf()
+        } else {
+            pulled
+        };
+        return Ok(final_dir.to_string_lossy().into_owned());
+    }
+
+    if is_mtp_path(raw) {
+        let rest = raw.trim_start_matches("/mtp/").trim_start_matches("/mtp");
+        let (id, rel) = match rest.split_once('/') {
+            Some((s, r)) => (s, r.trim_matches('/')),
+            None => (rest.trim_matches('/'), ""),
+        };
+        let safe_id = sanitize_mount_seg(id);
+        let base = root.join("mtp").join(&safe_id);
+        let _ = fs::create_dir_all(root.join("mtp"));
+
+        if has_bin("busctl") {
+            if let Ok(urls) = crate::mtp::mtp_kio_mount_urls(raw) {
+                for url in urls {
+                    let mut cmd = Command::new("busctl");
+                    cmd.args([
+                        "--user",
+                        "--timeout=10",
+                        "--json=short",
+                        "call",
+                        "org.kde.KIOFuse",
+                        "/org/kde/KIOFuse",
+                        "org.kde.KIOFuse.VFS",
+                        "mountUrl",
+                        "s",
+                        &url,
+                    ]);
+                    if let Ok(out) = run_cmd_timeout(cmd, std::time::Duration::from_secs(12)) {
+                        if out.status.success() {
+                            if let Ok(val) = serde_json::from_slice::<Value>(&out.stdout) {
+                                if let Some(mounted) = val.get("data").and_then(|d| d.get(0)).and_then(|v| v.as_str()) {
+                                    let local = PathBuf::from(mounted);
+                                    if local.exists() {
+                                        let final_dir = if local.is_file() {
+                                            local.parent().unwrap_or(&local).to_path_buf()
+                                        } else {
+                                            local
+                                        };
+                                        if rel.is_empty() && (!base.exists() || base.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false)) {
+                                            let _ = fs::remove_file(&base);
+                                            let _ = std::os::unix::fs::symlink(&final_dir, &base);
+                                        }
+                                        return Ok(final_dir.to_string_lossy().into_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut local_candidates = Vec::new();
+        if let Some(run_parent) = root.parent() {
+            local_candidates.push(run_parent.join("gvfs"));
+            if let Ok(entries) = fs::read_dir(run_parent) {
+                for entry in entries.flatten() {
+                    let nm = entry.file_name().to_string_lossy().into_owned();
+                    if nm.starts_with("kio-fuse-") {
+                        let mtp_dir = entry.path().join("mtp");
+                        if mtp_dir.is_dir() {
+                            local_candidates.push(mtp_dir);
+                        }
+                    }
+                }
+            }
+        }
+        for cand_root in local_candidates {
+            if let Ok(entries) = fs::read_dir(&cand_root) {
+                let mtp_entries: Vec<_> = entries
+                    .flatten()
+                    .filter(|e| {
+                        let fname = e.file_name();
+                        let nm = fname.to_string_lossy();
+                        nm.starts_with("mtp:") || cand_root.ends_with("mtp")
+                    })
+                    .collect();
+                let picked = mtp_entries
+                    .iter()
+                    .find(|e| {
+                        let nm = e.file_name().to_string_lossy().to_ascii_lowercase();
+                        !id.is_empty() && nm.contains(&id.to_ascii_lowercase())
+                    })
+                    .or_else(|| if mtp_entries.len() == 1 { mtp_entries.first() } else { None });
+                if let Some(entry) = picked {
+                    let _ = fs::remove_file(&base);
+                    if !base.exists() {
+                        let _ = std::os::unix::fs::symlink(entry.path(), &base);
+                    }
+                    let mut target = if base.exists() { base.clone() } else { entry.path() };
+                    if !rel.is_empty() {
+                        let clean_rel = rel.strip_prefix("Internal shared storage").unwrap_or(rel).trim_start_matches('/');
+                        let direct = target.join(rel);
+                        target = if direct.exists() {
+                            direct
+                        } else if !clean_rel.is_empty() {
+                            let alt = target.join(clean_rel);
+                            if alt.exists() { alt } else { target }
+                        } else {
+                            target
+                        };
+                    }
+                    if target.exists() {
+                        let final_dir = if target.is_file() { target.parent().unwrap_or(&base).to_path_buf() } else { target };
+                        return Ok(final_dir.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+
+        if !base.exists() {
+            fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        }
+        let mut last_err = String::new();
+        if !is_mountpoint(&base) {
+            for bin in ["jmtpfs", "simple-mtpfs", "go-mtpfs"] {
+                if has_bin(bin) {
+                    let mut cmd = Command::new(bin);
+                    cmd.arg(&base);
+                    match run_cmd_timeout(cmd, std::time::Duration::from_secs(6)) {
+                        Ok(out) => {
+                            if is_mountpoint(&base) {
+                                break;
+                            }
+                            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                            if !msg.is_empty() {
+                                last_err = msg;
+                            }
+                        }
+                        Err(e) => {
+                            last_err = e;
+                        }
+                    }
+                }
+            }
+        }
+        if is_mountpoint(&base) {
+            let target = if rel.is_empty() { base.clone() } else { base.join(rel) };
+            let final_dir = if target.is_file() {
+                target.parent().unwrap_or(&base).to_path_buf()
+            } else if target.is_dir() {
+                target
+            } else {
+                base.clone()
+            };
+            return Ok(final_dir.to_string_lossy().into_owned());
+        }
+        if !last_err.is_empty() {
+            return Err(format!("MTP terminal mount failed ({last_err}). Switch to ADB or install gvfs-mtp / kio-fuse."));
+        }
+        return Err("MTP device is not mounted at /run/user for terminal access. Install jmtpfs, simple-mtpfs, gvfs-mtp, or kio-fuse (or switch to ADB).".to_string());
+    }
+
+    if raw.starts_with("/docker/") || raw == "/docker" {
+        let rest = raw.trim_start_matches("/docker/").trim_start_matches("/docker");
+        let (cid, rel) = match rest.split_once('/') {
+            Some((c, r)) => (c, r.trim_matches('/')),
+            None => (rest.trim_matches('/'), ""),
+        };
+        if cid.is_empty() {
+            return Err("Select a container folder to open in terminal".to_string());
+        }
+        let base = root.join("docker").join(sanitize_mount_seg(cid));
+        let target = if rel.is_empty() { base.clone() } else { base.join(rel) };
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        let src = format!("{cid}:/{}", if rel.is_empty() { "." } else { rel });
+        let _ = Command::new("docker")
+            .args(["cp", &src, &target.to_string_lossy()])
+            .status();
+        return Ok(target.to_string_lossy().into_owned());
+    }
+
+    let p = Path::new(raw);
+    if p.is_file() {
+        return Ok(p.parent().unwrap_or_else(|| Path::new("/")).to_string_lossy().into_owned());
+    }
+    Ok(raw.to_string())
+}
+
+#[cfg(not(unix))]
+fn materialize_for_terminal(raw: &str) -> Result<String, String> {
+    if is_remote(raw) || parse_archive_path(raw).is_some() || raw.starts_with("/docker") {
+        return Err("Open in terminal is not available for this location on Windows".to_string());
+    }
+    let p = Path::new(raw);
+    if p.is_file() {
+        return Ok(p.parent().unwrap_or_else(|| Path::new(".")).to_string_lossy().into_owned());
+    }
+    Ok(raw.to_string())
+}
+
 pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option<String>) -> Result<Value, String> {
     let chosen = resolve_terminal(&state, preferred.as_deref())
         .ok_or_else(|| "No supported terminal emulator is installed".to_string())?;
-    let args = terminal_exec_args(&chosen, &path, &[]);
+    let local_dir = match materialize_for_terminal(&path) {
+        Ok(d) => d,
+        Err(sentinel) if sentinel.starts_with("__ADB_SHELL__:") => {
+            let rest = sentinel.trim_start_matches("__ADB_SHELL__:");
+            let (serial, rem_dir) = rest.split_once(':').unwrap_or((rest, "/sdcard"));
+            let home = home_dir().to_string_lossy().into_owned();
+            let escaped_dir = rem_dir.replace('\'', "'\\''");
+            let shell_cmd = format!("cd '{escaped_dir}' 2>/dev/null; exec sh");
+            let cmd = vec![
+                "adb".to_string(),
+                "-s".to_string(),
+                serial.to_string(),
+                "shell".to_string(),
+                "-t".to_string(),
+                shell_cmd,
+            ];
+            let args = terminal_exec_args(&chosen, &home, &cmd);
+            Command::new(&chosen)
+                .args(&args)
+                .current_dir(&home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
+            return Ok(json!({ "ok": true, "terminal": chosen, "mode": "adb-shell" }));
+        }
+        Err(e) => return Err(e),
+    };
+    let args = terminal_exec_args(&chosen, &local_dir, &[]);
     Command::new(&chosen)
         .args(&args)
-        .current_dir(&path)
+        .current_dir(&local_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
-    Ok(json!({ "ok": true, "terminal": chosen }))
+    Ok(json!({ "ok": true, "terminal": chosen, "mountedPath": local_dir }))
 }
 pub fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {
     if paths.is_empty() {

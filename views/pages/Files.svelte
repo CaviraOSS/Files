@@ -1,3 +1,7 @@
+<script module>
+	const tabFilesCache = new Map();
+</script>
+
 <script>
 	import { tick, untrack } from "svelte";
 	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
@@ -148,6 +152,43 @@
 	let isHistoryNav = false;
 
 	let lastUiTabId = null;
+	let pendingScrollRestore = null;
+	let lastLoadedDir = null;
+	let showCommandBar = $state(true);
+	let contextMenuRef = $state(null);
+
+	function restoreTabScroll(top, left) {
+		if (!Number.isFinite(top) && !Number.isFinite(left)) return;
+		const apply = () => {
+			if (!explorerEl) return;
+			if (Number.isFinite(top)) explorerEl.scrollTop = top;
+			if (Number.isFinite(left)) explorerEl.scrollLeft = left;
+		};
+		tick().then(() => {
+			apply();
+			requestAnimationFrame(apply);
+		});
+	}
+
+	$effect(() => {
+		const el = explorerEl;
+		if (!el) return;
+		let raf = 0;
+		const onScroll = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(() => {
+				raf = 0;
+				const id = tabManager.currentTabId;
+				if (tabManager.currentMode !== "files" || id !== lastUiTabId) return;
+				tabManager.patchUi({ scrollTop: el.scrollTop, scrollLeft: el.scrollLeft }, id);
+			});
+		};
+		el.addEventListener("scroll", onScroll, { passive: true });
+		return () => {
+			el.removeEventListener("scroll", onScroll);
+			if (raf) cancelAnimationFrame(raf);
+		};
+	});
 
 	$effect(() => {
 		const id = tabManager.currentTabId;
@@ -159,8 +200,28 @@
 			if (Array.isArray(ui.selectedKeys)) selectedKeys = new Set(ui.selectedKeys);
 			else selectedKeys = new Set();
 			focusedKey = ui.focusedKey ?? null;
+			anchorKey = ui.anchorKey ?? focusedKey ?? null;
 			if (typeof ui.searchQuery === "string") searchQuery = ui.searchQuery;
 			if (typeof ui.showSearch === "boolean") showSearch = ui.showSearch;
+			if (Array.isArray(ui.history) && ui.history.length) {
+				history = ui.history;
+				historyIndex = Math.min(ui.history.length - 1, Math.max(0, Number(ui.historyIndex) || 0));
+			} else {
+				const d = normalizeDirPath(directory);
+				history = [d];
+				historyIndex = 0;
+			}
+			const cached = tabFilesCache.get(id);
+			const curDir = normalizeDirPath(directory);
+			if (cached && cached.dir === curDir && Array.isArray(cached.files)) {
+				files = cached.files;
+				isLoading = false;
+				lastLoadedDir = curDir;
+			} else {
+				lastLoadedDir = null;
+			}
+			pendingScrollRestore = { top: ui.scrollTop ?? 0, left: ui.scrollLeft ?? 0 };
+			restoreTabScroll(pendingScrollRestore.top, pendingScrollRestore.left);
 		});
 	});
 
@@ -169,9 +230,12 @@
 		const patch = {
 			showDetails,
 			focusedKey,
+			anchorKey,
 			selectedKeys: [...selectedKeys].slice(0, 200),
 			searchQuery,
 			showSearch,
+			history: history.slice(-50),
+			historyIndex,
 		};
 		if (tabManager.currentMode !== "files" || id !== lastUiTabId) return;
 		untrack(() => tabManager.patchUi(patch, id));
@@ -281,6 +345,7 @@
 	let archiveExportStatus = $state("");
 	let archiveExportError = $state("");
 	let archiveExporting = $state(false);
+	let extractToPaths = $state(null);
 	let selectedSummary = $state(null);
 	let pendingWatchRefresh = $state(false);
 	let unmountSuspended = $state(false);
@@ -428,6 +493,7 @@
 		if (typeof saved.openMediaInApp === "boolean") openMediaInApp = saved.openMediaInApp;
 		if (VALID_GROUPS.includes(saved.groupBy)) groupBy = saved.groupBy;
 		if (typeof saved.showSearch === "boolean") showSearch = saved.showSearch;
+		if (typeof saved.showCommandBar === "boolean") showCommandBar = saved.showCommandBar;
 		if (["here", "all"].includes(saved.searchScope)) findWhere = saved.searchScope;
 		if (Number.isFinite(saved.gridDisplaySize)) gridDisplaySize = Math.min(500, Math.max(120, saved.gridDisplaySize));
 	}
@@ -474,6 +540,7 @@
 			openMediaInApp,
 			groupBy,
 			showSearch,
+			showCommandBar,
 			searchScope: findWhere,
 			gridDisplaySize,
 		};
@@ -630,14 +697,26 @@
 
 	$effect(() => {
 		const dir = normalizeDirPath(directory);
+		const tabId = tabManager.currentTabId;
 		if (!isHistoryNav && history[historyIndex] !== dir) {
 			history = [...history.slice(0, historyIndex + 1), dir];
 			historyIndex = history.length - 1;
 		}
 		isHistoryNav = false;
+		const cached = tabFilesCache.get(tabId);
+		if (lastLoadedDir === dir && cached && cached.dir === dir) {
+			if (pendingScrollRestore) {
+				restoreTabScroll(pendingScrollRestore.top, pendingScrollRestore.left);
+				pendingScrollRestore = null;
+			}
+			return;
+		}
 		const controller = new AbortController();
-		searchQuery = "";
-		loadDirectory(dir, controller.signal);
+		if (lastLoadedDir !== null && lastLoadedDir !== dir) {
+			searchQuery = "";
+		}
+		lastLoadedDir = dir;
+		loadDirectory(dir, controller.signal, tabId);
 		return () => controller.abort();
 	});
 
@@ -901,14 +980,30 @@
 		return () => clearTimeout(timeout);
 	});
 
-	async function loadDirectory(dir, signal) {
-		isLoading = true;
+	async function loadDirectory(dir, signal, tabId = tabManager.currentTabId) {
+		const norm = normalizeDirPath(dir);
+		const cached = tabFilesCache.get(tabId);
+		const hasCache = cached && cached.dir === norm && Array.isArray(cached.files);
+		if (hasCache) {
+			files = cached.files;
+			isLoading = false;
+		} else {
+			isLoading = true;
+		}
 		try {
-			files = await apiFetchFiles(dir, signal);
+			const next = await apiFetchFiles(dir, signal);
+			if (!signal?.aborted) {
+				files = next;
+				tabFilesCache.set(tabId, { dir: norm, files: next });
+				if (pendingScrollRestore) {
+					restoreTabScroll(pendingScrollRestore.top, pendingScrollRestore.left);
+					pendingScrollRestore = null;
+				}
+			}
 		} catch (err) {
 			if (err.name !== "AbortError") {
 				reportError(err.message);
-				files = [];
+				if (!hasCache) files = [];
 			}
 		} finally {
 			if (!signal?.aborted) isLoading = false;
@@ -1296,6 +1391,8 @@
 			}
 			if (hit("openTerminal")) {
 				e.preventDefault();
+				const isWin = typeof navigator !== "undefined" && /win/i.test(navigator.userAgent || "");
+				if (isWin && (isRemotePath(directory) || archiveDirectory)) return;
 				apiOpenWithTerminal(directory).catch((err) => reportError(err.message));
 				return;
 			}
@@ -1472,10 +1569,68 @@
 		}
 	}
 
+	function handleCommandBar(cmd) {
+		const paths = selectedItems.map((i) => getItemFullPath(i, directory));
+		switch (cmd) {
+			case "new-folder":
+				contextMenuRef?.runPrompt("new-folder");
+				break;
+			case "new-file":
+				contextMenuRef?.runPrompt("new-file");
+				break;
+			case "rename":
+				if (selectedItems.length === 1) contextMenuRef?.runPrompt("rename", selectedItems[0]);
+				break;
+			case "copy":
+				if (paths.length) copySelected("copy");
+				break;
+			case "cut":
+				if (paths.length) copySelected("cut");
+				break;
+			case "paste":
+				if (clipboard?.paths?.length) {
+					handleDropItems({ action: clipboard.mode === "cut" ? "move" : "copy", paths: clipboard.paths, destPath: directory }).then((res) => {
+						if (res && clipboard?.mode === "cut") {
+							clipboard = res.skipped?.length ? { ...clipboard, paths: clipboard.paths.filter((p) => res.skipped.includes(p)) } : null;
+						}
+					});
+				}
+				break;
+			case "share":
+				if (paths.length) handleShare(paths);
+				break;
+			case "delete":
+				if (!paths.length) return;
+				if (inTrash) requestPermanentDelete(paths);
+				else apiFsAction({ action: "trash", paths }).then(() => patchRemovePaths(paths)).catch((err) => reportError(err.message));
+				break;
+			case "delete-permanent":
+				if (paths.length) requestPermanentDelete(paths);
+				break;
+			case "compress":
+				if (paths.length) apiFsAction({ action: "compress", paths }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
+				break;
+			case "extract":
+			case "extract-smart":
+				if (paths.length) apiFsAction({ action: "extract", paths, mode: "smart" }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
+				break;
+			case "extract-here":
+				if (paths.length) apiFsAction({ action: "extract", paths, mode: "here" }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
+				break;
+			case "extract-to":
+				if (paths.length) extractToPaths = paths;
+				break;
+			case "select-all":
+				selectedKeys = new Set(allItems.map((i) => i.path || i.name));
+				break;
+		}
+	}
+
 	let gridDisplaySize = $state(150);
 </script>
 
 <ContextMenu
+	bind:this={contextMenuRef}
 	bind:menu={contextMenu}
 	bind:directory
 	bind:clipboard
@@ -1549,7 +1704,20 @@
 		bind:searchInputEl
 		bind:pathInputEl
 		bind:showSearch
+		bind:showCommandBar
 		bind:gridDisplaySize
+		selectedCount={selectedItems.length}
+		canCopy={selectedItems.length > 0 && !archiveDirectory}
+		canCut={selectedItems.length > 0 && !archiveDirectory && !inTrash}
+		canPaste={Boolean(clipboard?.paths?.length) && !archiveDirectory && !inTrash}
+		canRename={selectedItems.length === 1 && !archiveDirectory && !inTrash}
+		canShare={selectedItems.length > 0 && !archiveDirectory && !inTrash}
+		canDelete={selectedItems.length > 0 && !archiveDirectory}
+		canCompress={selectedItems.length > 0 && !archiveDirectory && !inTrash && selectedItems.every((i) => !isArchiveFile(i))}
+		canExtract={selectedItems.length > 0 && !archiveDirectory && selectedItems.every(isArchiveFile)}
+		{inTrash}
+		inArchive={Boolean(archiveDirectory)}
+		onCommand={handleCommandBar}
 		{mtpDevices}
 		{adbDevices}
 		{files}
@@ -1912,6 +2080,27 @@
 				</div>
 			</form>
 		</Modal>
+	{/if}
+
+	{#if extractToPaths}
+		<DirPicker
+			value={directory}
+			title="Extract archive to..."
+			subtitle="Choose a folder to extract the selected archive(s) into."
+			confirmLabel="Extract here"
+			onSelect={(chosen) => {
+				const targets = extractToPaths;
+				extractToPaths = null;
+				if (chosen && targets?.length) {
+					apiFsAction({ action: "extract", paths: targets, destPath: chosen, mode: "smart" })
+						.then(() => {
+							showAlert("Extracted archive(s)", 2500);
+							if (normalizeDirPath(chosen) === normalizeDirPath(directory)) loadDirectory(directory);
+						})
+						.catch((err) => reportError(err.message));
+				}
+			}}
+			onClose={() => (extractToPaths = null)} />
 	{/if}
 
 	{#if archiveExport && showExportPicker}

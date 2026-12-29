@@ -8,6 +8,7 @@
 	import Slider from "#lib/components/Slider.svelte";
 	import Tabs from "#lib/components/Tabs.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import SplitButton from "#lib/components/SplitButton.svelte";
 	import { VIEW_OPTIONS, SORT_OPTIONS, GROUP_OPTIONS } from "#lib/utils/options.js";
 
 	let {
@@ -45,7 +46,20 @@
 		searchInputEl = $bindable(null),
 		pathInputEl = $bindable(null),
 		showSearch = $bindable(true),
+		showCommandBar = $bindable(true),
 		gridDisplaySize = $bindable(150),
+		selectedCount = 0,
+		canCopy = false,
+		canCut = false,
+		canPaste = false,
+		canRename = false,
+		canShare = false,
+		canDelete = false,
+		canCompress = false,
+		canExtract = false,
+		inTrash = false,
+		inArchive = false,
+		onCommand = () => {},
 	} = $props();
 
 	let pathDraft = $state("/");
@@ -426,6 +440,10 @@
 							<span class="text-sm text-zinc-400">Hidden badges</span>
 							<Switch bind:checked={showHiddenBadges} />
 						</div>
+						<div class="flex items-center justify-between">
+							<span class="text-sm text-zinc-400">Command bar</span>
+							<Switch bind:checked={showCommandBar} />
+						</div>
 					</div>
 				{:else if currentTab === "Sort"}
 					<span class="text-sm font-medium text-zinc-400">Sort by</span>
@@ -492,5 +510,129 @@
 				</div>
 			</div>
 		{/if}
+	</div>
+{/if}
+
+{#if showCommandBar}
+	<div class="w-full flex items-center justify-between gap-2 relative p-1.5 bg-zinc-950/50 rounded-sm text-xs">
+		<div class="flex items-center gap-1 min-w-0 flex-wrap">
+			<SplitButton
+				label="New"
+				icon="plus"
+				title="New folder (Ctrl+Shift+N)"
+				menuTitle="Create new item"
+				disabled={inArchive || inTrash}
+				onclick={() => onCommand("new-folder")}
+				items={[
+					{ label: "New folder", icon: "folder", onclick: () => onCommand("new-folder") },
+					{ label: "New file", icon: "textFile", onclick: () => onCommand("new-file") },
+				]} />
+
+			<div class="w-px h-5 bg-white/10 mx-1 shrink-0"></div>
+
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canCut}
+				title="Cut (Ctrl+X)"
+				onclick={() => onCommand("cut")}
+				class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("scissors", "size-4")}
+			</Button>
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canCopy}
+				title="Copy (Ctrl+C)"
+				onclick={() => onCommand("copy")}
+				class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("copy", "size-4")}
+			</Button>
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canPaste}
+				title="Paste (Ctrl+V)"
+				onclick={() => onCommand("paste")}
+				class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("clipboard", "size-4")}
+			</Button>
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canRename}
+				title="Rename (F2)"
+				onclick={() => onCommand("rename")}
+				class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("edit", "size-4")}
+			</Button>
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canShare}
+				title="Share"
+				onclick={() => onCommand("share")}
+				class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("send", "size-4")}
+			</Button>
+			<Button
+				variant="icon-ghost"
+				size="none"
+				disabled={!canDelete}
+				title={inTrash ? "Delete permanently (Shift+Del)" : "Move to Trash (Del · Shift-click to delete permanently)"}
+				onclick={(e) => onCommand(e.shiftKey ? "delete-permanent" : "delete")}
+				class="h-8 w-8 inline-flex items-center justify-center hover:text-red-300 hover:bg-red-500/15 disabled:opacity-30 disabled:pointer-events-none">
+				{@html icons.get("trash", "size-4")}
+			</Button>
+
+			<div class="w-px h-5 bg-white/10 mx-1 shrink-0"></div>
+
+			{#if canExtract}
+				<SplitButton
+					label="Extract"
+					icon="archive"
+					title="Smart extract"
+					menuTitle="Extract options"
+					menuWidth="w-48"
+					onclick={() => onCommand("extract-smart")}
+					items={[
+						{ label: "Smart extract", icon: "archive", onclick: () => onCommand("extract-smart") },
+						{ label: "Extract here", icon: "download", onclick: () => onCommand("extract-here") },
+						{ label: "Extract to...", icon: "folder", onclick: () => onCommand("extract-to") },
+					]} />
+			{:else}
+				<Button
+					variant="icon-ghost"
+					size="none"
+					disabled={!canCompress}
+					title="Compress to ZIP"
+					onclick={() => onCommand("compress")}
+					class="h-8 w-8 inline-flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none">
+					{@html icons.get("archive", "size-4")}
+				</Button>
+			{/if}
+
+			<Button
+				variant="icon-ghost"
+				size="none"
+				title="Select all (Ctrl+A)"
+				onclick={() => onCommand("select-all")}
+				class="h-8 w-8 inline-flex items-center justify-center">
+				{@html icons.get("check", "size-4")}
+			</Button>
+
+			{#if selectedCount > 0}
+				<span class="ml-1 px-2 py-0.5 rounded-full bg-white/5 text-zinc-400 tabular-nums shrink-0">{selectedCount} selected</span>
+			{/if}
+		</div>
+
+		<Button
+			variant="icon-ghost"
+			size="none"
+			title="Hide command bar"
+			onclick={() => (showCommandBar = false)}
+			class="h-7 w-7 inline-flex items-center justify-center shrink-0 text-zinc-500 hover:text-zinc-200">
+			{@html icons.get("x", "size-3.5")}
+		</Button>
 	</div>
 {/if}

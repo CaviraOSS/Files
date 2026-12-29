@@ -55,6 +55,7 @@ export const CONFIG_DEFAULTS = {
 		searchScope: "here",
 		doubleClickOpen: true,
 		perDirConfig: false,
+		showCommandBar: true,
 	},
 	general: {
 		defaultHome: "",

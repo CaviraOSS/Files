@@ -1,4 +1,4 @@
-use crate::state::{OpGate, fmt_short, sha256_hex};
+use crate::state::{OpGate, fmt_short, run_cmd_timeout, sha256_hex};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -46,7 +46,7 @@ try:
     bus.call_with_unix_fd_list(
         "org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage",
         "getFileToFileDescriptor", GLib.Variant("(hs)", (0, rel_path)),
-        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done
+        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, 2147483647, fd_list, None, on_done
     )
     loop.run()
 finally:
@@ -94,7 +94,7 @@ try:
     bus.call_with_unix_fd_list(
         "org.kde.kmtpd5", storage_path, "org.kde.kmtp.Storage",
         "sendFileFromFileDescriptor", GLib.Variant("(hs)", (0, rel_path)),
-        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, -1, fd_list, None, on_done
+        GLib.VariantType("(i)"), Gio.DBusCallFlags.NONE, 2147483647, fd_list, None, on_done
     )
     loop.run()
 finally:
@@ -120,9 +120,15 @@ fn cache_file_for(path: &str) -> PathBuf {
     mtp_cache_dir().join(sha256_hex(path))
 }
 
-fn bus_call(obj: &str, iface: &str, method: &str, args: &[&str]) -> Result<Value, String> {
+fn is_timeout_err(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("timed out") || low.contains("timeout")
+}
+
+fn bus_call_timeout(obj: &str, iface: &str, method: &str, args: &[&str], timeout_secs: u64) -> Result<Value, String> {
+    let t_arg = format!("--timeout={timeout_secs}");
     let mut cmd = Command::new("busctl");
-    cmd.args(["--user", "--timeout=2", "--json=short", "call", KMTP_DEST, obj, iface, method]);
+    cmd.args(["--user", &t_arg, "--json=short", "call", KMTP_DEST, obj, iface, method]);
     cmd.args(args);
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -134,9 +140,13 @@ fn bus_call(obj: &str, iface: &str, method: &str, args: &[&str]) -> Result<Value
     Ok(val.get("data").cloned().unwrap_or(Value::Null))
 }
 
+fn bus_call(obj: &str, iface: &str, method: &str, args: &[&str]) -> Result<Value, String> {
+    bus_call_timeout(obj, iface, method, args, 15)
+}
+
 fn bus_prop(obj: &str, iface: &str, prop: &str) -> Result<Value, String> {
     let out = Command::new("busctl")
-        .args(["--user", "--timeout=2", "--json=short", "get-property", KMTP_DEST, obj, iface, prop])
+        .args(["--user", "--timeout=4", "--json=short", "get-property", KMTP_DEST, obj, iface, prop])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -163,6 +173,7 @@ struct KmtpDevice {
     friendly: String,
     model: String,
     manufacturer: String,
+    udi: String,
     usb_path: String,
     storages: Vec<KmtpStorage>,
 }
@@ -182,7 +193,7 @@ fn list_kmtp_fresh() -> Vec<KmtpDevice> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let Ok(data) = bus_call(KMTP_ROOT, KMTP_DAEMON_IFACE, "listDevices", &[]) else {
+    let Ok(data) = bus_call_timeout(KMTP_ROOT, KMTP_DAEMON_IFACE, "listDevices", &[], 8) else {
         return Vec::new();
     };
     let Some(arr) = data.get(0).and_then(|v| v.as_array()) else {
@@ -192,47 +203,66 @@ fn list_kmtp_fresh() -> Vec<KmtpDevice> {
     for item in arr {
         let Some(obj) = item.as_str() else { continue };
         let id = obj.rsplit('/').next().unwrap_or(obj).to_string();
-        let friendly = bus_prop(obj, KMTP_DEVICE_IFACE, "friendlyName")
+        let friendly_res = bus_prop(obj, KMTP_DEVICE_IFACE, "friendlyName");
+        let timed_out = matches!(&friendly_res, Err(e) if is_timeout_err(e));
+        let friendly = friendly_res
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_else(|| id.clone());
-        let model = bus_prop(obj, KMTP_DEVICE_IFACE, "model")
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
-        let manufacturer = bus_prop(obj, KMTP_DEVICE_IFACE, "manufacturer")
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
-        let udi = bus_prop(obj, KMTP_DEVICE_IFACE, "udi")
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
+        let (model, manufacturer, udi) = if timed_out {
+            (String::new(), String::new(), String::new())
+        } else {
+            let model = bus_prop(obj, KMTP_DEVICE_IFACE, "model")
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default();
+            let manufacturer = bus_prop(obj, KMTP_DEVICE_IFACE, "manufacturer")
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default();
+            let udi = bus_prop(obj, KMTP_DEVICE_IFACE, "udi")
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default();
+            (model, manufacturer, udi)
+        };
         let usb_path = udi.rsplit('/').next().unwrap_or("").to_string();
         let mut storages = Vec::new();
-        if let Ok(sdata) = bus_call(obj, KMTP_DEVICE_IFACE, "listStorages", &[]) {
-            if let Some(sarr) = sdata.get(0).and_then(|v| v.as_array()) {
-                for sitem in sarr {
-                    let Some(sp) = sitem.as_str() else { continue };
-                    let sname = bus_prop(sp, KMTP_STORAGE_IFACE, "description")
-                        .ok()
-                        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| sp.rsplit('/').next().unwrap_or("Storage").to_string());
-                    let max = bus_prop(sp, KMTP_STORAGE_IFACE, "maxCapacity")
-                        .ok()
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    let free = bus_prop(sp, KMTP_STORAGE_IFACE, "freeSpaceInBytes")
-                        .ok()
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    storages.push(KmtpStorage {
-                        path: sp.to_string(),
-                        name: sname,
-                        max,
-                        free,
-                    });
+        if !timed_out {
+            if let Ok(sdata) = bus_call_timeout(obj, KMTP_DEVICE_IFACE, "listStorages", &[], 8) {
+                if let Some(sarr) = sdata.get(0).and_then(|v| v.as_array()) {
+                    for sitem in sarr {
+                        let Some(sp) = sitem.as_str() else { continue };
+                        let sname_res = bus_prop(sp, KMTP_STORAGE_IFACE, "description");
+                        let s_timed_out = matches!(&sname_res, Err(e) if is_timeout_err(e));
+                        let sname = sname_res
+                            .ok()
+                            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| sp.rsplit('/').next().unwrap_or("Storage").to_string());
+                        let (max, free) = if s_timed_out {
+                            (0, 0)
+                        } else {
+                            let max = bus_prop(sp, KMTP_STORAGE_IFACE, "maxCapacity")
+                                .ok()
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let free = bus_prop(sp, KMTP_STORAGE_IFACE, "freeSpaceInBytes")
+                                .ok()
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            (max, free)
+                        };
+                        storages.push(KmtpStorage {
+                            path: sp.to_string(),
+                            name: sname,
+                            max,
+                            free,
+                        });
+                        if s_timed_out {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -242,6 +272,7 @@ fn list_kmtp_fresh() -> Vec<KmtpDevice> {
             friendly,
             model,
             manufacturer,
+            udi,
             usb_path,
             storages,
         });
@@ -331,10 +362,10 @@ pub fn mount_mtp(uri: &str) -> Result<Value, String> {
     if uri.starts_with("kmtp://") {
         return Ok(json!({ "mtp": list_mtp_devices() }));
     }
-    let out = Command::new("gio")
-        .args(["mount", uri])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("gio");
+    cmd.args(["mount", uri]);
+    let out = run_cmd_timeout(cmd, Duration::from_secs(12))
+        .map_err(|_| "MTP mount timed out — unlock the device and ensure File Transfer (MTP) is enabled".to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -346,10 +377,10 @@ pub fn unmount_mtp(target: &str) -> Result<Value, String> {
     if target.starts_with("kmtp://") || is_mtp_path(target) {
         return Ok(json!({ "mtp": list_mtp_devices() }));
     }
-    let out = Command::new("gio")
-        .args(["mount", "-u", target])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("gio");
+    cmd.args(["mount", "-u", target]);
+    let out = run_cmd_timeout(cmd, Duration::from_secs(12))
+        .map_err(|_| "MTP unmount timed out".to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -365,6 +396,67 @@ fn norm_rel(raw: &str) -> String {
     }
 }
 
+fn encode_uri_seg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_uri_path(rel: &str) -> String {
+    rel.split('/')
+        .filter(|s| !s.is_empty())
+        .map(encode_uri_seg)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub(crate) fn mtp_kio_mount_urls(raw: &str) -> Result<Vec<String>, String> {
+    let (dev, stor_opt, rel) = resolve_mtp(raw)?;
+    let mut roots = Vec::new();
+    for label in [dev.friendly.trim(), dev.model.trim()] {
+        if !label.is_empty() && !roots.iter().any(|r: &String| r == label) {
+            roots.push(label.to_string());
+        }
+    }
+    let rel_clean = rel.trim_matches('/');
+    let mut urls = Vec::new();
+    let mut push_uniq = |u: String| {
+        if !urls.iter().any(|x: &String| x == &u) {
+            urls.push(u);
+        }
+    };
+    for label in &roots {
+        let enc_label = encode_uri_seg(label);
+        if let Some(ref stor) = stor_opt {
+            let enc_stor = encode_uri_seg(&stor.name);
+            if !rel_clean.is_empty() {
+                push_uniq(format!("mtp:/{enc_label}/{enc_stor}/{}", encode_uri_path(rel_clean)));
+            }
+            push_uniq(format!("mtp:/{enc_label}/{enc_stor}"));
+        }
+        push_uniq(format!("mtp:/{enc_label}"));
+    }
+    if !dev.udi.trim().is_empty() {
+        let enc_udi = encode_uri_seg(dev.udi.trim());
+        if let Some(ref stor) = stor_opt {
+            let enc_stor = encode_uri_seg(&stor.name);
+            if !rel_clean.is_empty() {
+                push_uniq(format!("mtp:/udi={enc_udi}/{enc_stor}/{}", encode_uri_path(rel_clean)));
+            }
+            push_uniq(format!("mtp:/udi={enc_udi}/{enc_stor}"));
+        }
+        push_uniq(format!("mtp:/udi={enc_udi}"));
+    }
+    Ok(urls)
+}
+
 fn resolve_mtp(raw: &str) -> Result<(KmtpDevice, Option<KmtpStorage>, String), String> {
     let trimmed = raw.trim_start_matches("/mtp").trim_matches('/');
     let mut parts = trimmed.splitn(3, '/');
@@ -372,10 +464,16 @@ fn resolve_mtp(raw: &str) -> Result<(KmtpDevice, Option<KmtpStorage>, String), S
     let stor_name = parts.next().unwrap_or("");
     let rel = norm_rel(parts.next().unwrap_or(""));
     let devs = list_kmtp();
-    let dev = devs
-        .into_iter()
-        .find(|d| d.id == dev_id)
-        .ok_or_else(|| format!("ENOENT: MTP device not found: {dev_id}"))?;
+    let dev = match devs.into_iter().find(|d| d.id == dev_id) {
+        Some(d) => d,
+        None => {
+            invalidate_kmtp_cache();
+            list_kmtp()
+                .into_iter()
+                .find(|d| d.id == dev_id)
+                .ok_or_else(|| format!("ENOENT: MTP device not found: {dev_id}"))?
+        }
+    };
     if stor_name.is_empty() {
         return Ok((dev, None, "/".to_string()));
     }
@@ -390,7 +488,14 @@ fn resolve_mtp(raw: &str) -> Result<(KmtpDevice, Option<KmtpStorage>, String), S
 
 fn list_kmtp_files(storage: &str, rel: &str) -> Result<Vec<(String, bool, u64, u64, String)>, String> {
     let arg = norm_rel(rel);
-    let data = bus_call(storage, KMTP_STORAGE_IFACE, "getFilesAndFolders", &["s", &arg])?;
+    let data = bus_call_timeout(storage, KMTP_STORAGE_IFACE, "getFilesAndFolders", &["s", &arg], 15)
+        .map_err(|e| {
+            if is_timeout_err(&e) {
+                "MTP connection timed out while reading folder — unlock the device or switch to ADB".to_string()
+            } else {
+                e
+            }
+        })?;
     let Some(arr) = data.get(0).and_then(|v| v.as_array()) else {
         return Ok(Vec::new());
     };
@@ -525,7 +630,7 @@ pub fn stat_mtp(raw: &str) -> Result<Option<MtpStat>, String> {
     if rel == "/" {
         return Ok(Some(MtpStat { is_dir: true, is_file: false, size: 0 }));
     }
-    if let Ok(data) = bus_call(&stor.path, KMTP_STORAGE_IFACE, "getFileMetadata", &["s", &rel]) {
+    if let Ok(data) = bus_call_timeout(&stor.path, KMTP_STORAGE_IFACE, "getFileMetadata", &["s", &rel], 8) {
         if let Some(row) = data.get(0).and_then(|v| v.as_array()) {
             let name = row.get(3).and_then(|v| v.as_str()).unwrap_or("");
             if !name.is_empty() {

@@ -327,6 +327,7 @@
 				p.description,
 				...(p.bins || []),
 				...Object.values(p.packages || {}),
+				...(p.providers || []).flatMap((pr) => [pr.name, pr.id, pr.description, ...(pr.bins || []), ...Object.values(pr.packages || {})]),
 				"plugin package install dependencies"
 			)
 		)
@@ -1630,6 +1631,8 @@
 						{:else if filteredPlugins.length > 0}
 							<div class="flex flex-col gap-1">
 								{#each filteredPlugins as plugin (plugin.id)}
+									{@const hasProviders = Array.isArray(plugin.providers) && plugin.providers.length > 0 && !plugin.nativeBuiltin}
+									{@const installedProvCount = hasProviders ? plugin.providers.filter((pr) => pr.installed).length : 0}
 									{@const pkgName = plugin.packages?.[activePkgManager]}
 									{@const cmd = plugin.commands?.[activePkgManager]}
 									{@const note = pkgStatus[plugin.id]}
@@ -1639,6 +1642,11 @@
 												<div class="flex flex-wrap items-center gap-2">
 													<span class="text-sm font-medium text-zinc-100">{plugin.name}</span>
 													<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-400">{plugin.feature}</span>
+													{#if hasProviders}
+														<span class="px-2 py-0.5 rounded-full bg-white/5 text-xs text-zinc-300 tabular-nums">
+															{installedProvCount}/{plugin.providers.length} installed
+														</span>
+													{/if}
 													{#if plugin.nativeBuiltin}
 														<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-xs">Built into OS</span>
 													{:else if plugin.installed}
@@ -1648,11 +1656,11 @@
 													{/if}
 												</div>
 												<p class="text-xs text-zinc-400 mt-1 leading-relaxed">{plugin.description}</p>
-												{#if plugin.foundPath}
+												{#if !hasProviders && plugin.foundPath}
 													<div class="text-xs text-zinc-500 mt-1 truncate" title={plugin.foundPath}>Detected at {plugin.foundPath}</div>
 												{/if}
 											</div>
-											{#if !plugin.installed && pkgName && isHostManagerSelected}
+											{#if !hasProviders && !plugin.installed && pkgName && isHostManagerSelected}
 												<Button
 													variant="pill-primary"
 													size="sm"
@@ -1670,7 +1678,69 @@
 											{/if}
 										</div>
 
-										{#if cmd}
+										{#if hasProviders}
+											<div class="flex flex-col gap-1 mt-0.5">
+												{#each plugin.providers as prov (prov.id)}
+													{@const pPkg = prov.packages?.[activePkgManager]}
+													{@const pCmd = prov.commands?.[activePkgManager]}
+													{@const pNote = pkgStatus[prov.id]}
+													<div class="rounded-sm first:rounded-t-xl last:rounded-b-xl bg-black/20 px-3 py-2.5 flex flex-col gap-2">
+														<div class="flex items-start justify-between gap-3">
+															<div class="min-w-0">
+																<div class="flex flex-wrap items-center gap-2">
+																	<span class="text-xs font-medium text-zinc-100">{prov.name}</span>
+																	{#if prov.installed}
+																		<span class="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[11px]">Installed</span>
+																	{:else}
+																		<span class="px-1.5 py-0.5 rounded-full bg-white/5 text-zinc-400 text-[11px]">Not installed</span>
+																	{/if}
+																</div>
+																{#if prov.description}
+																	<p class="text-xs text-zinc-400 mt-0.5 leading-relaxed">{prov.description}</p>
+																{/if}
+																{#if prov.foundPath}
+																	<div class="text-[11px] text-zinc-500 mt-0.5 truncate" title={prov.foundPath}>Detected at {prov.foundPath}</div>
+																{/if}
+															</div>
+															{#if !prov.installed && pPkg && isHostManagerSelected}
+																<Button
+																	variant="pill-primary"
+																	size="xs"
+																	disabled={Boolean(installingPkg)}
+																	onclick={() => installPlugin(prov)}
+																	class="shrink-0 bg-white/10 hover:bg-white/15">
+																	{@html icons.get("download", "size-3")}
+																	<span>{installingPkg === prov.id ? "Installing…" : "Install"}</span>
+																</Button>
+															{:else if prov.installed}
+																<span class="text-xs text-emerald-400 flex items-center gap-1 shrink-0 pt-0.5">
+																	{@html icons.get("check", "size-3.5")}
+																	<span>Ready</span>
+																</span>
+															{/if}
+														</div>
+														{#if pCmd}
+															<div class="rounded-lg bg-black/25 px-2.5 py-1.5 flex items-center justify-between gap-3">
+																<div class="text-xs text-zinc-200 select-all break-all min-w-0">{pCmd}</div>
+																<Button
+																	variant="default"
+																	size="xs"
+																	onclick={() => copyText(`plugin:${prov.id}`, pCmd)}
+																	class="shrink-0 inline-flex items-center gap-1">
+																	{@html icons.get(copiedKey === `plugin:${prov.id}` ? "check" : "copy", "size-3")}
+																	<span>{copiedKey === `plugin:${prov.id}` ? "Copied" : "Copy"}</span>
+																</Button>
+															</div>
+														{:else}
+															<div class="text-xs text-zinc-500">No package mapped for {activePkgManager}.</div>
+														{/if}
+														{#if pNote}
+															<div class="rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-300 select-all break-words">{pNote}</div>
+														{/if}
+													</div>
+												{/each}
+											</div>
+										{:else if cmd}
 											<div class="rounded-xl bg-black/25 px-3 py-2 flex items-center justify-between gap-3">
 												<div class="text-xs text-zinc-200 select-all break-all min-w-0">{cmd}</div>
 												<Button

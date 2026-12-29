@@ -81,24 +81,24 @@ fn adb_shell(serial: &str, cmd: &str) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug)]
-struct AdbStorage {
-    name: String,
-    remote: String,
+pub(crate) struct AdbStorage {
+    pub(crate) name: String,
+    pub(crate) remote: String,
     total: u64,
     used: u64,
     free: u64,
 }
 
 #[derive(Clone, Debug)]
-struct AdbDev {
-    serial: String,
-    state: String,
+pub(crate) struct AdbDev {
+    pub(crate) serial: String,
+    pub(crate) state: String,
     model: String,
     product: String,
     manufacturer: String,
     usb_path: String,
     transport: String,
-    storages: Vec<AdbStorage>,
+    pub(crate) storages: Vec<AdbStorage>,
 }
 
 fn dev_cache() -> &'static Mutex<Option<(Instant, Vec<AdbDev>)>> {
@@ -336,7 +336,7 @@ pub fn list_adb_devices() -> Vec<Value> {
         .collect()
 }
 
-fn resolve_adb(raw: &str) -> Result<(Option<AdbDev>, Option<AdbStorage>, String), String> {
+pub(crate) fn resolve_adb(raw: &str) -> Result<(Option<AdbDev>, Option<AdbStorage>, String), String> {
     if !is_adb_path(raw) {
         return Err("Invalid ADB path".to_string());
     }

@@ -92,23 +92,127 @@
 		"id": "mtp",
 		"name": "MTP Device Support",
 		"feature": "Android & Media MTP",
-		"description": "Discover and transfer files with phones, tablets, and media players connected in File Transfer (MTP) mode.",
-		"bins": ["mtp-detect", "gio", "kioclient5", "kioclient"],
-		"paths": ["/usr/lib/gvfs/gvfsd-mtp", "/usr/libexec/gvfsd-mtp"],
+		"description": "Browse, transfer, and open terminal sessions on phones and media players in File Transfer (MTP) mode. Install one or more backends below.",
+		"bins": ["mtp-detect", "kio-fuse", "jmtpfs", "simple-mtpfs", "go-mtpfs"],
+		"paths": ["/usr/lib/kio-fuse", "/usr/libexec/kio-fuse", "/usr/lib/gvfs/gvfsd-mtp", "/usr/libexec/gvfsd-mtp"],
 		"packages": {
-			"pacman": "gvfs-mtp",
-			"apt": "gvfs-backends",
-			"dnf": "gvfs-mtp",
-			"zypper": "gvfs-backends",
-			"apk": "gvfs-mtp",
-			"xbps": "gvfs-mtp",
-			"emerge": "gnome-base/gvfs",
-			"nix": "libmtp",
+			"pacman": "kio-fuse",
+			"apt": "kio-fuse",
+			"dnf": "kio-fuse",
+			"zypper": "kio-fuse",
+			"apk": "kio-fuse",
+			"xbps": "kio-fuse",
+			"emerge": "kde-misc/kio-fuse",
+			"nix": "kio-fuse",
 			"brew": "libmtp",
 			"winget": null,
 			"choco": null,
 			"scoop": null
-		}
+		},
+		"providers": [
+			{
+				"id": "kio-fuse",
+				"name": "KIO FUSE",
+				"description": "Recommended for KDE/kmtpd5 sessions. Mounts MTP devices for terminal access without USB conflicts.",
+				"bins": ["kio-fuse"],
+				"paths": ["/usr/lib/kio-fuse", "/usr/libexec/kio-fuse", "/usr/lib/x86_64-linux-gnu/libexec/kio-fuse"],
+				"packages": {
+					"pacman": "kio-fuse",
+					"apt": "kio-fuse",
+					"dnf": "kio-fuse",
+					"zypper": "kio-fuse",
+					"apk": "kio-fuse",
+					"xbps": "kio-fuse",
+					"emerge": "kde-misc/kio-fuse",
+					"nix": "kio-fuse",
+					"brew": null,
+					"winget": null,
+					"choco": null,
+					"scoop": null
+				}
+			},
+			{
+				"id": "gvfs-mtp",
+				"name": "GVfs MTP",
+				"description": "GNOME/GTK virtual filesystem backend that mounts MTP devices under /run/user/gvfs.",
+				"bins": ["gvfsd-mtp"],
+				"paths": ["/usr/lib/gvfs/gvfsd-mtp", "/usr/libexec/gvfsd-mtp", "/usr/lib/gvfsd-mtp"],
+				"packages": {
+					"pacman": "gvfs-mtp",
+					"apt": "gvfs-backends",
+					"dnf": "gvfs-mtp",
+					"zypper": "gvfs-backends",
+					"apk": "gvfs-mtp",
+					"xbps": "gvfs-mtp",
+					"emerge": "gnome-base/gvfs",
+					"nix": "gvfs",
+					"brew": null,
+					"winget": null,
+					"choco": null,
+					"scoop": null
+				}
+			},
+			{
+				"id": "jmtpfs",
+				"name": "jmtpfs",
+				"description": "Standalone FUSE filesystem for mounting MTP devices.",
+				"bins": ["jmtpfs"],
+				"packages": {
+					"pacman": "jmtpfs",
+					"apt": "jmtpfs",
+					"dnf": "jmtpfs",
+					"zypper": "jmtpfs",
+					"apk": null,
+					"xbps": "jmtpfs",
+					"emerge": "sys-fs/jmtpfs",
+					"nix": "jmtpfs",
+					"brew": null,
+					"winget": null,
+					"choco": null,
+					"scoop": null
+				}
+			},
+			{
+				"id": "simple-mtpfs",
+				"name": "simple-mtpfs",
+				"description": "Lightweight FUSE tool for mounting MTP devices into /run/user.",
+				"bins": ["simple-mtpfs"],
+				"packages": {
+					"pacman": "simple-mtpfs",
+					"apt": null,
+					"dnf": "simple-mtpfs",
+					"zypper": "simple-mtpfs",
+					"apk": null,
+					"xbps": "simple-mtpfs",
+					"emerge": "sys-fs/simple-mtpfs",
+					"nix": "simple-mtpfs",
+					"brew": "simple-mtpfs",
+					"winget": null,
+					"choco": null,
+					"scoop": null
+				}
+			},
+			{
+				"id": "go-mtpfs",
+				"name": "go-mtpfs",
+				"description": "Go-based FUSE driver for Android MTP storage.",
+				"bins": ["go-mtpfs"],
+				"packages": {
+					"pacman": null,
+					"apt": "go-mtpfs",
+					"dnf": null,
+					"zypper": null,
+					"apk": null,
+					"xbps": null,
+					"emerge": null,
+					"nix": "go-mtpfs",
+					"brew": null,
+					"winget": null,
+					"choco": null,
+					"scoop": null
+				}
+			}
+		]
 	},
 	{
 		"id": "smartmontools",

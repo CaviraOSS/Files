@@ -55,15 +55,19 @@ async function findBin(name) {
     return null;
 }
 
-async function findPluginPresence(spec) {
-    for (const b of spec.bins || []) {
+async function findPathsPresence(bins = [], paths = []) {
+    for (const b of bins) {
         const found = await findBin(b);
         if (found) return found;
     }
-    for (const p of spec.paths || []) {
+    for (const p of paths) {
         if (await existsFile(p)) return p;
     }
     return null;
+}
+
+async function findPluginPresence(spec) {
+    return findPathsPresence(spec.bins || [], spec.paths || []);
 }
 
 function formatCmd(mgr, pkg) {
@@ -112,7 +116,30 @@ app.get('/api/v1/packages', async (_req, res) => {
 
         const plugins = await Promise.all(
             specs.map(async (spec) => {
-                const found = await findPluginPresence(spec);
+                const providers = await Promise.all(
+                    (spec.providers || []).map(async (prov) => {
+                        const pfound = await findPathsPresence(prov.bins || [], prov.paths || []);
+                        const pcommands = {};
+                        for (const m of MANAGERS) {
+                            const pkg = prov.packages?.[m.id];
+                            if (pkg) pcommands[m.id] = formatCmd(m, pkg);
+                        }
+                        return {
+                            id: prov.id,
+                            name: prov.name,
+                            description: prov.description || '',
+                            bins: prov.bins || [],
+                            installed: Boolean(pfound),
+                            foundPath: pfound,
+                            packages: prov.packages || {},
+                            commands: pcommands,
+                            defaultPackage: prov.packages?.[detectedMgr] || null,
+                            defaultCommand: pcommands[detectedMgr] || null,
+                        };
+                    })
+                );
+                const anyProvFound = providers.find((p) => p.installed)?.foundPath || null;
+                const found = anyProvFound || (await findPluginPresence(spec));
                 const commands = {};
                 for (const m of MANAGERS) {
                     const pkg = spec.packages?.[m.id];
@@ -130,6 +157,7 @@ app.get('/api/v1/packages', async (_req, res) => {
                     nativeBuiltin,
                     packages: spec.packages || {},
                     commands,
+                    providers,
                     defaultManager: detectedMgr,
                     defaultPackage: spec.packages?.[detectedMgr] || null,
                     defaultCommand: commands[detectedMgr] || null,
@@ -148,7 +176,12 @@ app.post('/api/v1/packages/install', async (req, res) => {
         const id = String(req.body?.id || '').trim();
         const reqMgr = String(req.body?.manager || '').trim();
         const specs = await readCatalog();
-        const spec = specs.find((s) => s.id === id);
+        let spec = null;
+        for (const s of specs) {
+            if (s.id === id) { spec = s; break; }
+            const prov = (s.providers || []).find((p) => p.id === id);
+            if (prov) { spec = prov; break; }
+        }
         if (!spec) return res.status(404).json({ error: `Unknown plugin: ${id}` });
 
         let mgr = reqMgr ? MANAGERS.find((m) => m.id === reqMgr) : null;
