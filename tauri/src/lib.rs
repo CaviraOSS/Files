@@ -393,6 +393,10 @@ fn app_commit() -> String {
     updater::app_commit()
 }
 #[tauri::command]
+fn app_install_status() -> Value {
+    updater::app_install_status()
+}
+#[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     updater::open_url(url)
 }
@@ -558,6 +562,7 @@ pub fn run() {
             packages_install,
             app_version,
             app_commit,
+            app_install_status,
             open_url,
             restart_app,
             updater_fetch,

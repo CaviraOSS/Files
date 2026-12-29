@@ -106,6 +106,9 @@ class UpdaterStore {
 	currentVersion = $state(FALLBACK_VERSION);
 	currentCommit = $state("");
 	shortCommit = $derived(this.currentCommit ? this.currentCommit.slice(0, 7) : "");
+	systemInstalled = $state(true);
+	installPath = $state("/usr/bin/files");
+	installOs = $state("linux");
 	checking = $state(false);
 	installing = $state(false);
 	needsRestart = $state(false);
@@ -155,13 +158,19 @@ class UpdaterStore {
 			return this.currentVersion;
 		}
 		try {
-			const [v, c] = await Promise.all([
+			const [v, c, inst] = await Promise.all([
 				tauriInvoke("app_version").catch(() => ""),
 				tauriInvoke("app_commit").catch(() => ""),
+				tauriInvoke("app_install_status").catch(() => null),
 			]);
 			if (typeof v === "string" && v.trim()) this.currentVersion = v.trim();
 			const built = typeof c === "string" ? c.trim() : "";
 			this.currentCommit = built || readStoredCommit();
+			if (inst && typeof inst === "object") {
+				this.systemInstalled = Boolean(inst.installed);
+				if (typeof inst.path === "string" && inst.path) this.installPath = inst.path;
+				if (typeof inst.os === "string" && inst.os) this.installOs = inst.os;
+			}
 		} catch {}
 		return this.currentVersion;
 	}
@@ -391,6 +400,7 @@ class UpdaterStore {
 			if (res?.reused) this.log(`Existing ${chosen.name} matched; skipped download`);
 			else this.log(`Downloaded ${chosen.name} to ${res?.path || chosen.name}`);
 			if (res?.installed) {
+				this.systemInstalled = true;
 				this.needsRestart = true;
 				this.available = false;
 				this.log("Extracted and updated files in /usr");

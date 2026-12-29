@@ -53,6 +53,35 @@ pub fn app_version() -> String {
 pub fn app_commit() -> String {
     option_env!("BUILD_COMMIT").unwrap_or("").to_string()
 }
+pub fn app_install_status() -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    {
+        let installed = std::path::Path::new("/usr/bin/files").is_file();
+        return serde_json::json!({
+            "installed": installed,
+            "path": "/usr/bin/files",
+            "os": "linux"
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().ok();
+        let path = exe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        return serde_json::json!({
+            "installed": true,
+            "path": path,
+            "os": "windows"
+        });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        serde_json::json!({
+            "installed": true,
+            "path": "/usr/bin/files",
+            "os": std::env::consts::OS
+        })
+    }
+}
 pub fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http/https URLs are allowed".to_string());

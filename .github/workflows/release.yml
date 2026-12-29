@@ -18,6 +18,9 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "3"
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   check-release:
@@ -52,20 +55,32 @@ jobs:
           fi
 
   build-linux:
-    runs-on: ubuntu-latest
-    container: archlinux:latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Cache pacman packages
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Cache apt system packages
+        id: apt-cache
         uses: actions/cache@v4
         with:
-          path: /var/cache/pacman/pkg
-          key: linux-pacman-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: linux-pacman-${{ runner.os }}-
-      - name: Install Arch build dependencies
+          path: |
+            /var/cache/apt/archives
+            /var/lib/apt/lists
+          key: ubuntu22-apt-tauri-v1
+          restore-keys: ubuntu22-apt-tauri-
+      - name: Install Linux build dependencies
         run: |
-          sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
-          pacman -Syu --noconfirm --needed base-devel git nodejs npm rust webkit2gtk-4.1 gtk3 libsoup3 librsvg openssl patchelf udisks2 zstd
+          if [ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get update
+          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
+            libssl-dev libayatana-appindicator3-dev patchelf zstd libarchive-tools \
+            build-essential pkg-config curl file
       - name: Initialize environment and sync version
         run: |
           cp .env.example .env
@@ -93,76 +108,66 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/tauri
-          key: linux-tauri-tools-v1
+          key: linux-tauri-tools-v2
           restore-keys: linux-tauri-tools-
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            tauri/target
-          key: linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-${{ github.sha }}
-          restore-keys: |
-            linux-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-
-            linux-cargo-
+          workspaces: tauri -> target
+          shared-key: ubuntu22-tauri-release
+          cache-on-failure: true
       - name: Install JavaScript dependencies
         if: steps.npm-cache.outputs.cache-hit != 'true'
         run: |
           if [ -f package-lock.json ]; then npm ci --prefer-offline --no-audit --no-fund; else npm install --prefer-offline --no-audit --no-fund; fi
-      - name: Build AppImage
+      - name: Build AppImage (GLIBC 2.35 compatible)
         run: npm run tauri:build -- --target x86_64-unknown-linux-gnu --bundles appimage
-      - name: Build Arch pacman package and collect Linux artifacts
+      - name: Collect AppImage and build Arch .tar.zst package
         shell: bash
         run: |
           set -euo pipefail
           PKGVER=$(node -p "require('./package.json').version")
-          mkdir -p "$GITHUB_WORKSPACE/dist" /tmp/cavira-pkgbuild
+          mkdir -p "$GITHUB_WORKSPACE/dist"
           appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*' -print -quit)
           test -n "$appimage"
           cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.appimage"
 
-          cp tauri/target/x86_64-unknown-linux-gnu/release/files /tmp/cavira-pkgbuild/files
-          cp -a app/config /tmp/cavira-pkgbuild/config
-          cp -a app/themes /tmp/cavira-pkgbuild/themes
-          cp packages/aur/cavira-files/cavira-files.desktop /tmp/cavira-pkgbuild/app.cavira.files.desktop
-          cp tauri/icons/32x32.png /tmp/cavira-pkgbuild/icon-32.png
-          cp tauri/icons/128x128.png /tmp/cavira-pkgbuild/icon-128.png
-          cp tauri/icons/128x128@2x.png /tmp/cavira-pkgbuild/icon-256.png
+          pkgdir=/tmp/cavira-pkg
+          rm -rf "$pkgdir"
+          install -Dm755 tauri/target/x86_64-unknown-linux-gnu/release/files "$pkgdir/usr/bin/files"
+          install -dm755 "$pkgdir/usr/lib/files/backend/app/config" "$pkgdir/usr/lib/files/backend/app/themes"
+          cp -a app/config/. "$pkgdir/usr/lib/files/backend/app/config/"
+          cp -a app/themes/. "$pkgdir/usr/lib/files/backend/app/themes/"
+          install -Dm644 packages/aur/cavira-files/cavira-files.desktop "$pkgdir/usr/share/applications/app.cavira.files.desktop"
+          install -Dm644 tauri/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/cavira-files.png"
+          install -Dm644 tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/cavira-files.png"
+          install -Dm644 tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/cavira-files.png"
 
-          cat > /tmp/cavira-pkgbuild/PKGBUILD <<EOF
-          pkgname=cavira-files-bin
-          pkgver=${PKGVER}
-          pkgrel=1
-          pkgdesc='Desktop file explorer with archive browsing, ADB/MTP support, and drive management'
-          arch=('x86_64')
-          url='https://github.com/CaviraOSS/Files'
-          license=('MIT')
-          depends=('glib2' 'glibc' 'gtk3' 'hicolor-icon-theme' 'libgcc' 'libsoup3' 'libstdc++' 'webkit2gtk-4.1')
-          provides=('cavira-files')
-          conflicts=('cavira-files')
-          options=('!strip' '!debug')
-          package() {
-            install -Dm755 "\$startdir/files" "\$pkgdir/usr/bin/files"
-            install -dm755 "\$pkgdir/usr/lib/files/backend/app/config" "\$pkgdir/usr/lib/files/backend/app/themes"
-            cp -a "\$startdir/config/." "\$pkgdir/usr/lib/files/backend/app/config/"
-            cp -a "\$startdir/themes/." "\$pkgdir/usr/lib/files/backend/app/themes/"
-            install -Dm644 "\$startdir/app.cavira.files.desktop" "\$pkgdir/usr/share/applications/app.cavira.files.desktop"
-            install -Dm644 "\$startdir/icon-32.png" "\$pkgdir/usr/share/icons/hicolor/32x32/apps/cavira-files.png"
-            install -Dm644 "\$startdir/icon-128.png" "\$pkgdir/usr/share/icons/hicolor/128x128/apps/cavira-files.png"
-            install -Dm644 "\$startdir/icon-256.png" "\$pkgdir/usr/share/icons/hicolor/256x256/apps/cavira-files.png"
-          }
+          size=$(du -sb "$pkgdir/usr" | cut -f1)
+          builddate=$(date +%s)
+          cat > "$pkgdir/.PKGINFO" <<EOF
+          pkgname = cavira-files-bin
+          pkgbase = cavira-files-bin
+          pkgver = ${PKGVER}-1
+          pkgdesc = Desktop file explorer with archive browsing, ADB/MTP support, and drive management
+          url = https://github.com/CaviraOSS/Files
+          builddate = ${builddate}
+          packager = CaviraOSS CI
+          size = ${size}
+          arch = x86_64
+          license = MIT
+          conflict = cavira-files
+          provides = cavira-files
+          depend = glib2
+          depend = glibc
+          depend = gtk3
+          depend = hicolor-icon-theme
+          depend = libgcc
+          depend = libsoup3
+          depend = libstdc++
+          depend = webkit2gtk-4.1
           EOF
 
-          useradd -m builder
-          chown -R builder:builder /tmp/cavira-pkgbuild
-          cd /tmp/cavira-pkgbuild
-          echo 'COMPRESSZST=(zstd -c -T0 -3 -)' >> /etc/makepkg.conf
-          runuser -u builder -- makepkg --noconfirm -d
-          pkg=$(find . -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
-          test -n "$pkg"
-          cp "$pkg" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.tar.zst"
+          (cd "$pkgdir" && bsdtar -cf - .PKGINFO usr | zstd -T0 -3 -o "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.tar.zst")
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-linux-x86_64
@@ -178,6 +183,7 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Initialize environment and sync version
         shell: pwsh
         run: |
@@ -206,20 +212,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/AppData/Local/tauri
-          key: windows-tauri-tools-v1
+          key: windows-tauri-tools-v2
           restore-keys: windows-tauri-tools-
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            tauri/target
-          key: windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-${{ github.sha }}
-          restore-keys: |
-            windows-cargo-${{ hashFiles('tauri/Cargo.lock', 'tauri/Cargo.toml', 'core/Cargo.toml') }}-
-            windows-cargo-
+          workspaces: tauri -> target
+          shared-key: windows-tauri-release
+          cache-on-failure: true
       - name: Install JavaScript dependencies
         if: steps.npm-cache.outputs.cache-hit != 'true'
         shell: pwsh

@@ -1817,6 +1817,104 @@
 				{#if activeSection === "updates" || (isSearching && showUpdatesSection)}
 					<div class="flex flex-col gap-3">
 						{#if isSearching}<span class="text-xs text-zinc-400">Updates</span>{/if}
+						{#if isTauri && !updater.systemInstalled && updater.installOs === "linux"}
+							<div class="flex flex-col gap-1">
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Release channel</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Choose whether to install the latest versioned release or the nightly commit build.</div>
+									</div>
+									<Tabs
+										items={updateChannelItems}
+										value={appConfig.values.general.updateChannel || "releases"}
+										onchange={(v) => {
+											setGeneral({ updateChannel: v }, { debounce: 0 });
+											updater.check(v);
+										}} />
+								</div>
+							</div>
+
+							<div class="rounded-2xl bg-white/3 px-4 py-4 flex flex-col gap-3">
+								<div class="flex flex-wrap items-center justify-between gap-3">
+									<div class="min-w-0">
+										<div class="flex items-center gap-2">
+											<span class="text-sm font-medium text-zinc-100">Install Cavira Files</span>
+											<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-xs">Not installed in /usr/bin</span>
+										</div>
+										<div class="text-xs text-zinc-500 mt-1">
+											Running portable v{updater.currentVersion}{#if updater.shortCommit} · {updater.shortCommit}{/if}. Install to <span class="text-zinc-300">/usr/bin/files</span> to enable in-app updates and desktop integration.
+										</div>
+									</div>
+									<div class="flex items-center gap-2 shrink-0">
+										<Button variant="default" size="sm" disabled={updater.checking} onclick={() => updater.check()} class="inline-flex items-center gap-1.5">
+											{@html icons.get("rotate", updater.checking ? "size-3.5 animate-spin" : "size-3.5")}
+											<span>Refresh</span>
+										</Button>
+										{#if updater.latest?.url}
+											<Button
+												variant="default"
+												size="sm"
+												onclick={() => updater.openUrl(updater.latest.run?.url || updater.latest.url).catch((e) => notifyError(e, "Failed to open browser"))}
+												class="inline-flex items-center gap-1.5">
+												{@html icons.get("urlLink", "size-3.5")}
+												<span>Open release</span>
+											</Button>
+										{/if}
+										{#if updater.needsRestart}
+											<Button variant="pill-primary" size="sm" onclick={() => updater.restart().catch((e) => notifyError(e, "Failed to restart"))} class="bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200">
+												{@html icons.get("rotate", "size-3.5")}
+												<span>Restart</span>
+											</Button>
+										{:else}
+											<Button
+												variant="pill-primary"
+												size="sm"
+												disabled={updater.installing || updater.checking || !updater.latest}
+												onclick={() => updater.install().catch((e) => notifyError(e, "Failed to install"))}
+												class="bg-white/10 hover:bg-white/15">
+												{@html icons.get("download", "size-3.5")}
+												<span>{updater.installing ? "Installing…" : "Install to /usr"}</span>
+											</Button>
+										{/if}
+									</div>
+								</div>
+
+								{#if updater.latest}
+									{@const pkgName = updater.latest.channel === "commits" ? "files-x86_64-nightly.zst" : (updater.latest.asset?.name || `files-x86_64-${updater.latest.version}.zst`)}
+									{@const appImageName = pkgName.replace(/\.zst$/i, ".appimage")}
+									{@const appImageUrl = updater.latest.channel === "commits" ? `https://github.com/CaviraOSS/Files/releases/download/nightly/${appImageName}` : `https://github.com/CaviraOSS/Files/releases/download/${updater.latest.version}/${appImageName}`}
+									<div class="border-t border-white/5 pt-3 flex flex-col gap-2 text-xs">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<span class="text-zinc-400">System package: <span class="text-zinc-200">{pkgName}</span></span>
+											<Button
+												variant="default"
+												size="xs"
+												onclick={() => updater.openUrl(appImageUrl).catch((e) => notifyError(e, "Failed to open download"))}
+												class="inline-flex items-center gap-1.5">
+												{@html icons.get("download", "size-3")}
+												<span>Download AppImage</span>
+											</Button>
+										</div>
+										<div class="text-zinc-500">Installing extracts the package into <span class="text-zinc-300">/usr</span> after asking for administrator authorization.</div>
+									</div>
+								{/if}
+
+								{#if updater.error}
+									<div class="px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/15 text-xs text-red-300 break-words select-text">{updater.error}</div>
+								{/if}
+
+								{#if updater.logs.length > 0}
+									<div bind:this={logsBoxEl} class="rounded-xl bg-black/25 px-3 py-2 max-h-36 overflow-y-auto flex flex-col gap-1 text-xs select-text">
+										{#each updater.logs as entry (entry.id)}
+											<div class="flex items-start gap-2 min-w-0">
+												<span class="text-zinc-500 shrink-0 tabular-nums">{entry.time}</span>
+												<span class="min-w-0 break-words {entry.level === 'error' ? 'text-red-300' : 'text-zinc-300'}">{entry.msg}</span>
+											</div>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{:else}
 						<div class="flex flex-col gap-1">
 							<div class={rowCls}>
 								<div>
@@ -1957,6 +2055,7 @@
 								</div>
 							{/if}
 						</div>
+						{/if}
 					</div>
 				{/if}
 
