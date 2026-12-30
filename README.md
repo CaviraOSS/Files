@@ -1,5 +1,7 @@
 # Files
 
+<img width="1278" height="627" alt="screenshot-2026-12-30_14 34 27" src="https://github.com/user-attachments/assets/94d617b2-a3cb-4d1d-aeb7-67feac7f57d0" />
+
 > **Alpha / experimental:** There are no stable releases yet — use at your own risk.
 
 Files ships in two variants: a browser-based **web app** and a **desktop app** (Tauri v2). Both share the `build` output directory.
