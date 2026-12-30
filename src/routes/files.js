@@ -50,6 +50,70 @@ async function writeDirSizeCache(target, stats, mtimeMs = 0, ctimeMs = 0) {
 	return iso;
 }
 
+app.get('/api/v1/files/metadata', async (req, res) => {
+	const raw = String(req.query?.path || '').trim();
+	if (!raw) return fail(res, 400, 'Missing path');
+	try {
+		const local = isRemote(raw) ? await fetchRemote(raw) : path.resolve(raw);
+		const st = await fs.stat(local).catch(() => null);
+		if (!st?.isFile()) return res.json({ source: null, groups: [] });
+		const { execFile } = await import('node:child_process');
+		const { promisify } = await import('node:util');
+		const run = promisify(execFile);
+		const skip = new Set(['SourceFile', 'ExifToolVersion', 'Directory', 'FileName', 'FilePermissions', 'FileModifyDate', 'FileAccessDate', 'FileInodeChangeDate', 'FileSize']);
+		const groups = new Map();
+		const rank = (name) => {
+			if (/^(EXIF|ExifIFD|IFD0|IFD1)$/.test(name)) return 0;
+			if (name === 'GPS') return 1;
+			if (name === 'Composite') return 2;
+			if (/^XMP/.test(name)) return 3;
+			if (name === 'IPTC') return 4;
+			if (name === 'ICC_Profile') return 5;
+			if (/^(PNG|JFIF|GIF|WebP|BMP)$/.test(name)) return 6;
+			if (name === 'PDF') return 7;
+			if (/^(QuickTime|Track\d|Matroska|MPEG|ID3|FLAC|Vorbis|RIFF|Format|Audio|Video)/.test(name)) return 8;
+			if (name === 'File') return 20;
+			return 12;
+		};
+		let source = null;
+		const push = (g, k, v) => {
+			if (v == null) return;
+			const s = Array.isArray(v) ? v.map(String).join(', ').trim() : String(v).trim();
+			if (!s || s.startsWith('(Binary data')) return;
+			if (!groups.has(g)) groups.set(g, []);
+			groups.get(g).push({ key: k, value: s });
+		};
+		try {
+			const { stdout } = await run('exiftool', ['-json', '-G1', '-a', '-u', '-s', local], { maxBuffer: 8 * 1024 * 1024 });
+			const arr = JSON.parse(stdout);
+			const obj = arr?.[0];
+			if (obj && typeof obj === 'object') {
+				for (const [fk, val] of Object.entries(obj)) {
+					const idx = fk.indexOf(':');
+					const g = idx > 0 ? fk.slice(0, idx).trim() : 'File';
+					const k = idx > 0 ? fk.slice(idx + 1).trim() : fk.trim();
+					if (skip.has(k) || g === 'ExifTool' || g === 'System') continue;
+					push(g, k, val);
+				}
+				if (groups.size) source = 'exiftool';
+			}
+		} catch {}
+		if (!groups.size) {
+			try {
+				const { stdout } = await run('file', ['-b', '--', local]);
+				push('File', 'Description', stdout.trim());
+				if (groups.size) source = 'file';
+			} catch {}
+		}
+		const outGroups = [...groups.entries()]
+			.sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
+			.map(([name, items]) => ({ name, items }));
+		return res.json({ source, groups: outGroups });
+	} catch (err) {
+		return res.json({ source: null, groups: [], error: err.message });
+	}
+});
+
 app.post('/api/v1/files/dirsize', (req, res) => {
 	const { id, action } = req.body || {};
 	const job = dirSizeJobs.get(id);

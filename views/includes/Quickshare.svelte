@@ -198,21 +198,6 @@
 	onMount(() => {
 		loadMeta();
 		scanPeers();
-		if (isTauri) {
-			let unlisten;
-			let active = true;
-			tauriListen("quickshare-event", (ev) => {
-				onUpdate({ data: JSON.stringify(ev.payload) });
-			}).then((fn) => {
-				if (active) unlisten = fn;
-				else fn();
-			});
-			return () => {
-				active = false;
-				unlisten?.();
-			};
-		}
-		const es = new EventSource(`${PUBLIC_APP_HOST}/api/v1/quickshare/events`);
 		const onUpdate = (ev) => {
 			try {
 				const payload = JSON.parse(ev.data);
@@ -257,6 +242,21 @@
 			} catch {}
 		};
 
+		if (isTauri) {
+			let unlisten;
+			let active = true;
+			tauriListen("quickshare-event", (ev) => {
+				onUpdate({ data: JSON.stringify(ev.payload) });
+			}).then((fn) => {
+				if (active) unlisten = fn;
+				else fn();
+			});
+			return () => {
+				active = false;
+				unlisten?.();
+			};
+		}
+		const es = new EventSource(`${PUBLIC_APP_HOST}/api/v1/quickshare/events`);
 		es.addEventListener("update", onUpdate);
 		return () => {
 			es.removeEventListener("update", onUpdate);
@@ -481,8 +481,9 @@
 									</div>
 
 									{#if isActivePeer && currentJob?.pin}
-										
-										<span class="text-sm">PIN: {currentJob.pin}</span>
+										<span class="px-2.5 py-1 rounded-full bg-white/10 border border-white/10 text-xs font-medium text-white tabular-nums shrink-0">PIN: {currentJob.pin}</span>
+									{:else if isActivePeer && currentJob?.status === "completed"}
+										<span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 text-xs font-medium shrink-0">Sent</span>
 									{/if}
 								</div>
 

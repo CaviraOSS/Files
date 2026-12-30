@@ -2175,3 +2175,170 @@ pub async fn download_urls(
     .await
     .map_err(|e| e.to_string())?
 }
+
+fn strip_jpeg_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&data[0..2]);
+    let mut i = 2;
+    while i < data.len() {
+        if data[i] != 0xFF {
+            return None;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xD9 {
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            break;
+        }
+        if marker == 0xDA {
+            out.extend_from_slice(&[0xFF, 0xDA]);
+            out.extend_from_slice(&data[i..]);
+            break;
+        }
+        if matches!(marker, 0xD0..=0xD7 | 0x01) {
+            out.extend_from_slice(&[0xFF, marker]);
+            continue;
+        }
+        if i + 2 > data.len() {
+            return None;
+        }
+        let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > data.len() {
+            return None;
+        }
+        let drop = matches!(marker, 0xE1..=0xEF | 0xFE);
+        if !drop {
+            out.extend_from_slice(&[0xFF, marker]);
+            out.extend_from_slice(&data[i..i + seg_len]);
+        }
+        i += seg_len;
+    }
+    Some(out)
+}
+
+fn strip_png_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if data.len() < 8 || &data[0..8] != SIG {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(SIG);
+    let mut i = 8;
+    while i + 12 <= data.len() {
+        let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+        let ctype = &data[i + 4..i + 8];
+        let total = 12usize.checked_add(len)?;
+        if i + total > data.len() {
+            return None;
+        }
+        let keep = matches!(ctype, b"IHDR" | b"PLTE" | b"IDAT" | b"IEND" | b"tRNS" | b"gAMA" | b"cHRM" | b"sRGB" | b"pHYs" | b"acTL" | b"fcTL" | b"fdAT");
+        if keep {
+            out.extend_from_slice(&data[i..i + total]);
+        }
+        i += total;
+        if ctype == b"IEND" {
+            break;
+        }
+    }
+    Some(out)
+}
+
+fn cleaned_output_path(src: &Path) -> PathBuf {
+    let parent = src.parent().unwrap_or_else(|| Path::new("/"));
+    let file_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (file_name.to_string(), String::new()),
+    };
+    let primary = parent.join(format!("{stem}.cleaned{ext}"));
+    if !primary.exists() {
+        return primary;
+    }
+    for i in 1..10000 {
+        let cand = parent.join(format!("{stem}.cleaned ({i}){ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    primary
+}
+
+pub async fn clean_metadata(path: String) -> Result<Value, String> {
+    if is_remote(&path) || parse_archive_path(&path).is_some() {
+        return Err("Metadata cleaning is only supported for local files".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        let src = PathBuf::from(&path);
+        if !src.is_file() {
+            return Err("File not found".to_string());
+        }
+        let dst = cleaned_output_path(&src);
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let method = if has_bin("exiftool") {
+            let out = Command::new("exiftool")
+                .args(["-all=", "-o"])
+                .arg(&dst)
+                .arg(&src)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&dst);
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() { "exiftool failed to clean metadata".to_string() } else { err });
+            }
+            "exiftool"
+        } else if matches!(ext.as_str(), "jpg" | "jpeg" | "jfif") {
+            let raw = fs::read(&src).map_err(|e| e.to_string())?;
+            let cleaned = strip_jpeg_metadata(&raw)
+                .ok_or_else(|| "Unsupported or invalid JPEG file".to_string())?;
+            fs::write(&dst, cleaned).map_err(|e| e.to_string())?;
+            "builtin-jpeg"
+        } else if ext == "png" {
+            let raw = fs::read(&src).map_err(|e| e.to_string())?;
+            let cleaned = strip_png_metadata(&raw)
+                .ok_or_else(|| "Unsupported or invalid PNG file".to_string())?;
+            fs::write(&dst, cleaned).map_err(|e| e.to_string())?;
+            "builtin-png"
+        } else if has_bin("ffmpeg") && matches!(ext.as_str(), "mp4" | "m4v" | "mkv" | "mov" | "avi" | "webm" | "ogv" | "3gp" | "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "webp" | "tiff" | "tif" | "bmp" | "gif") {
+            let out = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-i"])
+                .arg(&src)
+                .args(["-map_metadata", "-1", "-c", "copy"])
+                .arg(&dst)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&dst);
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() { "ffmpeg failed to clean metadata".to_string() } else { err });
+            }
+            "ffmpeg"
+        } else {
+            return Err(format!("No metadata cleaner available for .{ext} — install exiftool or ffmpeg"));
+        };
+
+        let out_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        Ok(json!({
+            "ok": true,
+            "path": dst.to_string_lossy().into_owned(),
+            "name": out_name,
+            "method": method,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

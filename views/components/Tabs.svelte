@@ -5,7 +5,8 @@
 	let { items = [], value = $bindable(""), class: cls = "", onchange = () => {} } = $props();
 
 	let trackEl = $state(null);
-	let itemEls = $state([]);
+	let trackInnerW = $state(0);
+	let lastItemsKey = "";
 
 	let pill = $state({ left: 0, width: 0, scaleX: 1, scaleY: 1, ready: false });
 	let pressed = $state(false);
@@ -39,9 +40,11 @@
 		return trackEl.getBoundingClientRect().width / trackEl.clientWidth;
 	}
 
+	const itemsKey = $derived(items.map((item) => `${getItemValue(item)}:${getItemLabel(item)}`).join("\0"));
+
 	const clipInset = $derived.by(() => {
 		if (!trackEl || !pill.ready) return "inset(0 100% 0 0 round 9999px)";
-		const innerW = Math.max(0, trackEl.clientWidth - 8);
+		const innerW = Math.max(0, trackInnerW || trackEl.clientWidth - 8);
 		const innerLeft = Math.max(0, pill.left - 4);
 		const innerRight = Math.max(0, innerW - (innerLeft + pill.width));
 		return `inset(0 ${innerRight}px 0 ${innerLeft}px round 9999px)`;
@@ -51,15 +54,14 @@
 		if (!trackEl) return [];
 		const tRect = trackEl.getBoundingClientRect();
 		const scale = getScaleX() || 1;
-		return itemEls
-			.map((el, idx) => {
-				if (!el) return null;
-				const r = el.getBoundingClientRect();
-				const left = (r.left - tRect.left) / scale;
-				const width = r.width / scale;
-				return { idx, left, width, center: left + width / 2 };
-			})
-			.filter(Boolean);
+		trackInnerW = Math.max(0, trackEl.clientWidth - 8);
+		const nodes = Array.from(trackEl.querySelectorAll('[role="tab"]'));
+		return nodes.map((el, idx) => {
+			const r = el.getBoundingClientRect();
+			const left = (r.left - tRect.left) / scale;
+			const width = r.width / scale;
+			return { idx, left, width, center: left + width / 2 };
+		});
 	}
 
 	function startAnim() {
@@ -95,6 +97,10 @@
 		}
 
 		if (instant || !pill.ready) {
+			if (rafId !== null) {
+				cancelAnimationFrame(rafId);
+				rafId = null;
+			}
 			pill = { left: targetLeft, width: targetWidth, scaleX: 1, scaleY: 1, ready: true };
 			return;
 		}
@@ -102,9 +108,21 @@
 	}
 
 	$effect(() => {
-		activeIndex;
-		items.length;
-		if (!dragging) glideToIndex(activeIndex);
+		const idx = activeIndex;
+		const key = itemsKey;
+		const listChanged = lastItemsKey !== "" && lastItemsKey !== key;
+		lastItemsKey = key;
+		if (!dragging) glideToIndex(idx, { instant: listChanged });
+	});
+
+	$effect(() => {
+		const el = trackEl;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const obs = new ResizeObserver(() => {
+			if (!dragging) glideToIndex(activeIndex, { instant: true });
+		});
+		obs.observe(el);
+		return () => obs.disconnect();
 	});
 
 	function interpolateWidthForCenter(centerX, rects) {
@@ -231,7 +249,7 @@
 	<div class="relative z-10 flex items-center">
 		{#each items as item, idx (getItemValue(item))}
 			{@const active = idx === activeIndex}
-			<Button variant="raw" size="none" bind:ref={itemEls[idx]} role="tab" aria-selected={active} onclick={() => selectItem(item)} class="px-5 py-2 rounded-full text-sm font-medium whitespace-nowrap text-zinc-400 hover:text-zinc-200 transition-colors duration-200 cursor-pointer">
+			<Button variant="raw" size="none" role="tab" aria-selected={active} onclick={() => selectItem(item)} class="px-5 py-2 rounded-full text-sm font-medium whitespace-nowrap text-zinc-400 hover:text-zinc-200 transition-colors duration-200 cursor-pointer">
 				{getItemLabel(item)}
 			</Button>
 		{/each}

@@ -612,6 +612,101 @@ app.post("/api/v1/upload", async (req, res) => {
 	}
 });
 
+function stripJpegMetadata(buf) {
+	if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+	const chunks = [buf.subarray(0, 2)];
+	let i = 2;
+	while (i < buf.length) {
+		if (buf[i] !== 0xff) return null;
+		while (i < buf.length && buf[i] === 0xff) i++;
+		if (i >= buf.length) break;
+		const marker = buf[i++];
+		if (marker === 0xd9) { chunks.push(Buffer.from([0xff, 0xd9])); break; }
+		if (marker === 0xda) { chunks.push(Buffer.from([0xff, 0xda]), buf.subarray(i)); break; }
+		if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) { chunks.push(Buffer.from([0xff, marker])); continue; }
+		if (i + 2 > buf.length) return null;
+		const len = buf.readUInt16BE(i);
+		if (len < 2 || i + len > buf.length) return null;
+		if (!((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe)) {
+			chunks.push(Buffer.from([0xff, marker]), buf.subarray(i, i + len));
+		}
+		i += len;
+	}
+	return Buffer.concat(chunks);
+}
+
+function stripPngMetadata(buf) {
+	const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	if (buf.length < 8 || !buf.subarray(0, 8).equals(sig)) return null;
+	const keep = new Set(["IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "pHYs", "acTL", "fcTL", "fdAT"]);
+	const chunks = [sig];
+	let i = 8;
+	while (i + 12 <= buf.length) {
+		const len = buf.readUInt32BE(i);
+		const type = buf.subarray(i + 4, i + 8).toString("ascii");
+		const total = 12 + len;
+		if (i + total > buf.length) return null;
+		if (keep.has(type)) chunks.push(buf.subarray(i, i + total));
+		i += total;
+		if (type === "IEND") break;
+	}
+	return Buffer.concat(chunks);
+}
+
+app.post("/api/v1/metadata/clean", async (req, res) => {
+	const raw = String(req.body?.path || "").trim();
+	if (!raw || isRemote(raw) || raw.includes("!/")) return res.status(400).json({ error: "Metadata cleaning is only supported for local files" });
+	try {
+		const src = path.resolve(raw);
+		const st = await fs.stat(src);
+		if (!st.isFile()) return res.status(404).json({ error: "File not found" });
+		const dir = path.dirname(src);
+		const ext = path.extname(src);
+		const stem = path.basename(src, ext);
+		let dst = path.join(dir, `${stem}.cleaned${ext}`);
+		for (let i = 1; i < 10000; i++) {
+			try { await fs.access(dst); dst = path.join(dir, `${stem}.cleaned (${i})${ext}`); }
+			catch { break; }
+		}
+		const lowExt = ext.slice(1).toLowerCase();
+		const { execFile } = await import("node:child_process");
+		const { promisify } = await import("node:util");
+		const run = promisify(execFile);
+		let method = "";
+		try {
+			await run("exiftool", ["-all=", "-o", dst, src]);
+			method = "exiftool";
+		} catch (e) {
+			if (e?.code !== "ENOENT") {
+				await fs.rm(dst, { force: true }).catch(() => {});
+				throw new Error(e?.stderr?.trim() || "exiftool failed to clean metadata");
+			}
+			if (lowExt === "jpg" || lowExt === "jpeg" || lowExt === "jfif") {
+				const out = stripJpegMetadata(await fs.readFile(src));
+				if (!out) throw new Error("Unsupported or invalid JPEG file");
+				await fs.writeFile(dst, out);
+				method = "builtin-jpeg";
+			} else if (lowExt === "png") {
+				const out = stripPngMetadata(await fs.readFile(src));
+				if (!out) throw new Error("Unsupported or invalid PNG file");
+				await fs.writeFile(dst, out);
+				method = "builtin-png";
+			} else {
+				try {
+					await run("ffmpeg", ["-v", "error", "-y", "-i", src, "-map_metadata", "-1", "-c", "copy", dst]);
+					method = "ffmpeg";
+				} catch {
+					await fs.rm(dst, { force: true }).catch(() => {});
+					throw new Error(`No metadata cleaner available for ${ext || "this file"} — install exiftool or ffmpeg`);
+				}
+			}
+		}
+		res.json({ ok: true, path: dst, name: path.basename(dst), method });
+	} catch (err) {
+		res.status(500).json({ error: err.message || "Failed to clean metadata" });
+	}
+});
+
 app.post("/api/v1/clipboard/copy", async (req, res) => {
 	const paths = req.body?.paths;
 	if (!Array.isArray(paths) || !paths.length) return res.status(400).json({ error: "No paths" });

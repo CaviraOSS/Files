@@ -454,11 +454,12 @@
 				text = `${text.slice(0, -2)}…`;
 			}
 			const textW = Math.ceil(mctx.measureText(text).width);
-			const h = 34;
-			const padX = 10;
-			const iconSize = 18;
-			const gap = 8;
-			const w = Math.min(248, padX + iconSize + gap + textW + padX);
+			const h = 44;
+			const padX = 8;
+			const previewSize = 30;
+			const gap = 9;
+			const badgeExtra = count > 1 ? 26 : 0;
+			const w = Math.min(276, padX + previewSize + gap + textW + badgeExtra + 12);
 
 			const dpr = 2;
 			const canvas = document.createElement("canvas");
@@ -467,33 +468,104 @@
 			const ctx = canvas.getContext("2d");
 			ctx.scale(dpr, dpr);
 
-			const r = 10;
 			ctx.beginPath();
-			ctx.roundRect(0.5, 0.5, w - 1, h - 1, r);
-			ctx.fillStyle = "rgba(24, 24, 27, 0.94)";
+			ctx.roundRect(0.5, 0.5, w - 1, h - 1, 12);
+			ctx.fillStyle = "rgba(24, 24, 27, 0.96)";
 			ctx.fill();
 			ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
 			ctx.lineWidth = 1;
 			ctx.stroke();
 
-			const match = svgMarkup?.match(/<svg[\s\S]*?<\/svg>/i);
-			if (match) {
-				const rawSvg = match[0].replace(/currentColor/g, "#d4d4d8");
-				const img = new Image();
-				await new Promise((resolve) => {
-					img.onload = () => resolve();
-					img.onerror = () => resolve();
-					img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
-				});
-				if (img.complete && img.naturalWidth > 0) {
-					ctx.drawImage(img, padX, (h - iconSize) / 2, iconSize, iconSize);
+			let drewPreview = false;
+			const canThumb =
+				!item?.isDirectory &&
+				(isSupportedImage(item) || isVideoFile(item) || isAudioFile(item) || String(item?.name || "").toLowerCase().endsWith(".apk"));
+			if (canThumb) {
+				const thumbSrc = isAudioFile(item) ? getAudioCoverUrl(item, directory) : getThumbnailUrl(item, directory);
+				if (thumbSrc) {
+					const thumbImg = new Image();
+					thumbImg.crossOrigin = "anonymous";
+					const loaded = await new Promise((resolve) => {
+						const timer = setTimeout(() => resolve(false), 300);
+						thumbImg.onload = () => {
+							clearTimeout(timer);
+							resolve(thumbImg.naturalWidth > 0);
+						};
+						thumbImg.onerror = () => {
+							clearTimeout(timer);
+							resolve(false);
+						};
+						thumbImg.src = thumbSrc;
+					});
+					if (loaded) {
+						try {
+							const px = padX;
+							const py = (h - previewSize) / 2;
+							ctx.save();
+							ctx.beginPath();
+							ctx.roundRect(px, py, previewSize, previewSize, 7);
+							ctx.clip();
+							const sw = thumbImg.naturalWidth;
+							const sh = thumbImg.naturalHeight;
+							const scale = Math.max(previewSize / sw, previewSize / sh);
+							const dw = sw * scale;
+							const dh = sh * scale;
+							ctx.drawImage(thumbImg, px + (previewSize - dw) / 2, py + (previewSize - dh) / 2, dw, dh);
+							ctx.restore();
+							drewPreview = true;
+						} catch {}
+					}
+				}
+			}
+
+			if (!drewPreview) {
+				const match = svgMarkup?.match(/<svg[\s\S]*?<\/svg>/i);
+				if (match) {
+					let rawSvg = match[0].replace(/currentColor/g, "#d4d4d8");
+					rawSvg = rawSvg.replace(/\s(?:width|height)="[^"]*"/gi, "");
+					if (!/xmlns=/.test(rawSvg)) {
+						rawSvg = rawSvg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+					}
+					rawSvg = rawSvg.replace("<svg", '<svg width="48" height="48"');
+					const img = new Image();
+					await new Promise((resolve) => {
+						const timer = setTimeout(() => resolve(), 150);
+						img.onload = () => {
+							clearTimeout(timer);
+							resolve();
+						};
+						img.onerror = () => {
+							clearTimeout(timer);
+							resolve();
+						};
+						img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+					});
+					if (img.complete && img.naturalWidth > 0) {
+						const iconSize = 24;
+						ctx.drawImage(img, padX + (previewSize - iconSize) / 2, (h - iconSize) / 2, iconSize, iconSize);
+					}
 				}
 			}
 
 			ctx.font = font;
 			ctx.fillStyle = "#f4f4f5";
 			ctx.textBaseline = "middle";
-			ctx.fillText(text, padX + iconSize + gap, h / 2 + 0.5);
+			ctx.fillText(text, padX + previewSize + gap, h / 2 + 0.5);
+
+			if (count > 1) {
+				const badgeText = `${count}`;
+				ctx.font = "600 11px Inter, system-ui, sans-serif";
+				const bw = Math.max(20, Math.ceil(ctx.measureText(badgeText).width) + 10);
+				const bx = w - bw - 8;
+				const by = (h - 18) / 2;
+				ctx.beginPath();
+				ctx.roundRect(bx, by, bw, 18, 9);
+				ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+				ctx.fill();
+				ctx.fillStyle = "#ffffff";
+				ctx.textAlign = "center";
+				ctx.fillText(badgeText, bx + bw / 2, h / 2 + 0.5);
+			}
 
 			const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 			if (!blob) return null;

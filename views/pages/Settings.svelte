@@ -1950,7 +1950,7 @@
 								</div>
 
 								{#if updater.latest}
-									{@const pkgName = updater.latest.channel === "commits" ? "files-x86_64-nightly.zst" : (updater.latest.asset?.name || `files-x86_64-${updater.latest.version}.zst`)}
+									{@const pkgName = updater.latest.asset?.name || "files-x86_64.zst"}
 									{@const appImageName = pkgName.replace(/\.zst$/i, ".appimage")}
 									{@const appImageUrl = updater.latest.channel === "commits" ? `https://github.com/CaviraOSS/Files/releases/download/nightly/${appImageName}` : `https://github.com/CaviraOSS/Files/releases/download/${updater.latest.version}/${appImageName}`}
 									<div class="border-t border-white/5 pt-3 flex flex-col gap-2 text-xs">

@@ -309,6 +309,10 @@ async fn audio_meta(path: String) -> Result<Value, String> {
     files::audio_meta(path).await
 }
 #[tauri::command]
+async fn file_metadata(path: String) -> Result<Value, String> {
+    files::file_metadata(path).await
+}
+#[tauri::command]
 async fn video_preview_frames(state: tauri::State<'_, AppState>, path: String, positions: Vec<f64>) -> Result<Vec<String>, String> {
     files::video_preview_frames(compat::State::new(state.inner()), path, positions).await
 }
@@ -375,6 +379,10 @@ fn upload_file(dir: String, name: String, data: Vec<u8>) -> Result<Value, String
 #[tauri::command]
 async fn download_urls(app: tauri::AppHandle, state: tauri::State<'_, AppState>, urls: Vec<String>, dest_path: String, operation_id: Option<String>) -> Result<Value, String> {
     ops::download_urls(make_core_handle(&app), compat::State::new(state.inner()), urls, dest_path, operation_id).await
+}
+#[tauri::command]
+async fn clean_metadata(path: String) -> Result<Value, String> {
+    ops::clean_metadata(path).await
 }
 #[tauri::command]
 async fn packages_list() -> Result<Value, String> {
@@ -541,6 +549,7 @@ pub fn run() {
             files_watch_start,
             files_watch_stop,
             audio_meta,
+            file_metadata,
             video_preview_frames,
             fs_operations_get,
             fs_operations_post,
@@ -558,6 +567,7 @@ pub fn run() {
             clipboard_copy,
             upload_file,
             download_urls,
+            clean_metadata,
             packages_list,
             packages_install,
             app_version,

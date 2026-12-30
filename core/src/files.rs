@@ -1272,6 +1272,215 @@ pub async fn audio_meta(path: String) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
+
+fn meta_val_to_string(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Bool(b) => Some(if *b { "Yes".to_string() } else { "No".to_string() }),
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || t.starts_with("(Binary data") {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Value::Array(arr) => {
+            let joined: Vec<String> = arr.iter().filter_map(meta_val_to_string).collect();
+            if joined.is_empty() { None } else { Some(joined.join(", ")) }
+        }
+        Value::Object(_) => serde_json::to_string(v).ok(),
+    }
+}
+
+fn meta_group_rank(name: &str) -> usize {
+    match name {
+        "EXIF" | "ExifIFD" | "IFD0" | "IFD1" => 0,
+        "GPS" => 1,
+        "Composite" => 2,
+        "XMP" | "XMP-dc" | "XMP-exif" | "XMP-tiff" | "XMP-xmp" => 3,
+        "IPTC" => 4,
+        "ICC_Profile" => 5,
+        "PNG" | "JFIF" | "GIF" | "WebP" | "BMP" => 6,
+        "PDF" => 7,
+        "QuickTime" | "Track1" | "Track2" | "Matroska" | "MPEG" | "ID3" | "ID3v2" | "FLAC" | "Vorbis" | "RIFF" | "Format" | "Audio" | "Video" => 8,
+        "ZIP" | "EXE" | "APK" => 9,
+        "File" => 20,
+        _ => 12,
+    }
+}
+
+pub async fn file_metadata(path: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        let local = if is_mtp_path(&path) {
+            fetch_mtp_file(&path, None, |_, _| {})?
+        } else if is_adb_path(&path) {
+            fetch_adb_file(&path, None, |_, _| {})?
+        } else {
+            PathBuf::from(&path)
+        };
+        if !local.is_file() {
+            return Ok(json!({ "source": null, "groups": [] }));
+        }
+
+        let skip_keys = [
+            "SourceFile",
+            "ExifToolVersion",
+            "Directory",
+            "FileName",
+            "FilePermissions",
+            "FileModifyDate",
+            "FileAccessDate",
+            "FileInodeChangeDate",
+            "FileSize",
+        ];
+
+        let mut source: Option<&'static str> = None;
+        let mut grouped: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+
+        if let Ok(out) = Command::new("exiftool")
+            .args(["-json", "-G1", "-a", "-u", "-s"])
+            .arg(&local)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(Value::Array(arr)) = serde_json::from_slice::<Value>(&out.stdout) {
+                    if let Some(Value::Object(obj)) = arr.first() {
+                        for (full_key, val) in obj {
+                            let (group, key) = match full_key.split_once(':') {
+                                Some((g, k)) => (g.trim(), k.trim()),
+                                None => ("File", full_key.trim()),
+                            };
+                            if skip_keys.contains(&key) || group == "ExifTool" || group == "System" {
+                                continue;
+                            }
+                            if let Some(s) = meta_val_to_string(val) {
+                                grouped
+                                    .entry(group.to_string())
+                                    .or_default()
+                                    .push((key.to_string(), s));
+                            }
+                        }
+                        if !grouped.is_empty() {
+                            source = Some("exiftool");
+                        }
+                    }
+                }
+            }
+        }
+
+        if grouped.is_empty() {
+            if let Ok(out) = Command::new("ffprobe")
+                .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+                .arg(&local)
+                .output()
+            {
+                if out.status.success() {
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout) {
+                        if let Some(fmt) = parsed.get("format").and_then(|v| v.as_object()) {
+                            let bucket = grouped.entry("Format".to_string()).or_default();
+                            for (k, v) in fmt {
+                                if matches!(k.as_str(), "filename" | "tags") {
+                                    continue;
+                                }
+                                if let Some(s) = meta_val_to_string(v) {
+                                    bucket.push((k.clone(), s));
+                                }
+                            }
+                            if let Some(tags) = fmt.get("tags").and_then(|v| v.as_object()) {
+                                let tbucket = grouped.entry("Tags".to_string()).or_default();
+                                for (k, v) in tags {
+                                    if let Some(s) = meta_val_to_string(v) {
+                                        tbucket.push((k.clone(), s));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(streams) = parsed.get("streams").and_then(|v| v.as_array()) {
+                            for (idx, st) in streams.iter().enumerate() {
+                                let st_type = st.get("codec_type").and_then(|v| v.as_str()).unwrap_or("stream");
+                                let gname = format!("Stream {} ({st_type})", idx + 1);
+                                let bucket = grouped.entry(gname).or_default();
+                                if let Some(obj) = st.as_object() {
+                                    for (k, v) in obj {
+                                        if matches!(k.as_str(), "disposition" | "tags" | "side_data_list") {
+                                            continue;
+                                        }
+                                        if let Some(s) = meta_val_to_string(v) {
+                                            bucket.push((k.clone(), s));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        grouped.retain(|_, items| !items.is_empty());
+                        if !grouped.is_empty() {
+                            source = Some("ffprobe");
+                        }
+                    }
+                }
+            }
+        }
+
+        let ext = local.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if grouped.is_empty() && ext == "pdf" {
+            if let Ok(out) = Command::new("pdfinfo").arg(&local).output() {
+                if out.status.success() {
+                    let bucket = grouped.entry("PDF".to_string()).or_default();
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let val = v.trim();
+                            if !val.is_empty() {
+                                bucket.push((k.trim().to_string(), val.to_string()));
+                            }
+                        }
+                    }
+                    if !bucket.is_empty() {
+                        source = Some("pdfinfo");
+                    } else {
+                        grouped.remove("PDF");
+                    }
+                }
+            }
+        }
+
+        if grouped.is_empty() {
+            if let Ok(out) = Command::new("file").args(["-b", "--"]).arg(&local).output() {
+                if out.status.success() {
+                    let desc = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !desc.is_empty() {
+                        grouped.entry("File".to_string()).or_default().push(("Description".to_string(), desc));
+                        source = Some("file");
+                    }
+                }
+            }
+        }
+
+        let mut groups_vec: Vec<(String, Vec<(String, String)>)> = grouped.into_iter().collect();
+        groups_vec.sort_by(|a, b| meta_group_rank(&a.0).cmp(&meta_group_rank(&b.0)).then_with(|| a.0.cmp(&b.0)));
+
+        let groups_json: Vec<Value> = groups_vec
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(name, items)| {
+                let rows: Vec<Value> = items
+                    .into_iter()
+                    .map(|(k, v)| json!({ "key": k, "value": v }))
+                    .collect();
+                json!({ "name": name, "items": rows })
+            })
+            .collect();
+
+        Ok(json!({
+            "source": source,
+            "groups": groups_json,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
     if let Ok(mut map) = state.watchers.lock() {
         if let Some((_, stop)) = map.remove(&id) {

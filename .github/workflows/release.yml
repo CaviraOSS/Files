@@ -5,11 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'closed' && 'cleanup' || 'build' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event.action != 'closed' }}
 
 permissions:
   contents: read
@@ -24,6 +25,7 @@ env:
 
 jobs:
   check-release:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -39,6 +41,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
         run: |
+          set -euo pipefail
           version=$(node -p "require('./package.json').version")
           tag="v${version}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -55,6 +58,7 @@ jobs:
           fi
 
   build-linux:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -74,15 +78,22 @@ jobs:
           restore-keys: ubuntu22-apt-tauri-
       - name: Install Linux build dependencies
         run: |
+          set -euo pipefail
+          PKGS=(
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev
+            libssl-dev libayatana-appindicator3-dev patchelf zstd libarchive-tools
+            build-essential pkg-config curl file
+          )
           if [ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ]; then
             sudo apt-get update
           fi
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
-            libssl-dev libayatana-appindicator3-dev patchelf zstd libarchive-tools \
-            build-essential pkg-config curl file
+          if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}"; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}"
+          fi
       - name: Initialize environment and sync version
         run: |
+          set -euo pipefail
           cp .env.example .env
           node -e '
             const fs = require("fs");
@@ -129,7 +140,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist"
           appimage=$(find tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' ! -name 'linuxdeploy*' -print -quit)
           test -n "$appimage"
-          cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.appimage"
+          cp "$appimage" "$GITHUB_WORKSPACE/dist/files-x86_64-linux.appimage"
 
           pkgdir=/tmp/cavira-pkg
           rm -rf "$pkgdir"
@@ -167,7 +178,7 @@ jobs:
           depend = webkit2gtk-4.1
           EOF
 
-          (cd "$pkgdir" && bsdtar -cf - .PKGINFO usr | zstd -T0 -3 -o "$GITHUB_WORKSPACE/dist/files-x86_64-linux-v${PKGVER}.tar.zst")
+          (cd "$pkgdir" && bsdtar -cf - .PKGINFO usr | zstd -T0 -3 -o "$GITHUB_WORKSPACE/dist/files-x86_64-linux.tar.zst")
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-linux-x86_64
@@ -176,6 +187,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    if: github.event.action != 'closed'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -229,11 +241,10 @@ jobs:
       - name: Collect Windows artifacts
         shell: pwsh
         run: |
-          $PKGVER = (node -p "require('./package.json').version").Trim()
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exe = Get-ChildItem -Path "tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
           if (-not $exe) { throw "No NSIS .exe installer found" }
-          Copy-Item $exe.FullName -Destination "dist/files-x86_64-windows-v$PKGVER.exe"
+          Copy-Item $exe.FullName -Destination "dist/files-x86_64-windows.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: cavira-files-windows-x86_64
@@ -258,16 +269,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.check-release.outputs.tag }}
+          SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists. Exiting."
             exit 0
           fi
-          gh release create "$TAG" dist/* --title "${TAG}" --generate-notes
+          mkdir -p out
+          for ext in appimage exe zst; do
+            src=$(find dist -type f -iname "*.${ext}" -print -quit)
+            if [ -n "$src" ]; then
+              cp "$src" "out/files-x86_64.${ext}"
+            fi
+          done
+          compgen -G "out/files-x86_64.*" >/dev/null || { echo "No release artifacts found in dist/"; exit 1; }
+          gh release create "$TAG" out/* --title "${TAG}" --target "$SHA" --generate-notes --latest
           notes=$(gh release view "$TAG" --json body -q .body)
           {
-            printf '%s\n\n**SHA-256 Checksums**\n```text\n' "$notes"
-            (cd dist && sha256sum files-x86_64-*)
+            printf '%s\n\n### SHA-256 Checksums\n```text\n' "$notes"
+            (cd out && sha256sum files-x86_64.*)
             printf '```\n'
           } > /tmp/release-notes.md
           gh release edit "$TAG" --notes-file /tmp/release-notes.md
@@ -288,28 +309,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VER: ${{ needs.check-release.outputs.version }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           short="${SHA:0:7}"
-          echo "Downloaded artifacts:"
-          find dist -maxdepth 3 -ls
           mkdir -p nightly
           for ext in appimage exe zst; do
             src=$(find dist -type f -iname "*.${ext}" -print -quit)
             if [ -n "$src" ]; then
-              cp "$src" "nightly/files-x86_64-nightly.${ext}"
+              cp "$src" "nightly/files-x86_64.${ext}"
             fi
           done
-          ls -la nightly/
-          compgen -G "nightly/files-x86_64-nightly.*" >/dev/null || { echo "No nightly artifacts found in dist/"; exit 1; }
+          compgen -G "nightly/files-x86_64.*" >/dev/null || { echo "No nightly artifacts found in dist/"; exit 1; }
           {
             echo "Rolling build for commit \`${short}\` (\`${SHA}\`)."
             echo ""
             echo "### SHA-256 Checksums"
             echo '```text'
-            (cd nightly && sha256sum files-x86_64-nightly.*)
+            (cd nightly && sha256sum files-x86_64.*)
             echo '```'
           } > /tmp/nightly-notes.md
           if gh release view nightly >/dev/null 2>&1; then
@@ -317,4 +334,75 @@ jobs:
             gh release edit nightly --title "Nightly (${short})" --target "$SHA" --notes-file /tmp/nightly-notes.md --prerelease
           else
             gh release create nightly nightly/* --title "Nightly (${short})" --target "$SHA" --notes-file /tmp/nightly-notes.md --prerelease
+          fi
+
+  pr-release:
+    needs: [build-linux, build-windows]
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cavira-files-*
+          path: dist
+          merge-multiple: true
+      - name: Publish PR preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          tag="PR-${PR_NUM}"
+          short="${SHA:0:7}"
+          mkdir -p out
+          for ext in appimage exe zst; do
+            src=$(find dist -type f -iname "*.${ext}" -print -quit)
+            if [ -n "$src" ]; then
+              cp "$src" "out/files-x86_64.${ext}"
+            fi
+          done
+          compgen -G "out/files-x86_64.*" >/dev/null || { echo "No PR artifacts found in dist/"; exit 1; }
+          {
+            echo "Preview build for PR #${PR_NUM}: ${PR_TITLE}"
+            echo ""
+            echo "Commit: \`${short}\` (\`${SHA}\`)"
+            echo "PR: ${PR_URL}"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            (cd out && sha256sum files-x86_64.*)
+            echo '```'
+          } > /tmp/pr-notes.md
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/* --clobber
+            gh release edit "$tag" --title "PR #${PR_NUM} (${short})" --target "$SHA" --notes-file /tmp/pr-notes.md --prerelease
+          else
+            gh release create "$tag" out/* --title "PR #${PR_NUM} (${short})" --target "$SHA" --notes-file /tmp/pr-notes.md --prerelease
+          fi
+
+  cleanup-pr-release:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete PR preview release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          tag="PR-${PR_NUM}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Deleting preview release ${tag}..."
+            gh release delete "$tag" --cleanup-tag --yes
+          else
+            echo "No preview release found for ${tag}."
           fi

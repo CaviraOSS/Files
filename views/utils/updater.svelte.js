@@ -38,10 +38,10 @@ function parseAtomEntry(xml) {
 function buildExpectedAsset(tag, platform) {
 	if (!tag) return null;
 	if (platform === "windows") {
-		const name = `files-x86_64-${tag}.exe`;
+		const name = "files-x86_64.exe";
 		return { name, url: `${WEB}/releases/download/${tag}/${name}`, size: 0 };
 	}
-	const name = `files-x86_64-${tag}.zst`;
+	const name = "files-x86_64.zst";
 	return { name, url: `${WEB}/releases/download/${tag}/${name}`, size: 0 };
 }
 
@@ -376,8 +376,8 @@ class UpdaterStore {
 				this.latest.asset ||
 				(this.latest.channel === "commits"
 					? {
-							name: platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.zst",
-							url: `${WEB}/releases/download/nightly/${platform === "windows" ? "files-x86_64-nightly.exe" : "files-x86_64-nightly.zst"}`,
+							name: platform === "windows" ? "files-x86_64.exe" : "files-x86_64.zst",
+							url: `${WEB}/releases/download/nightly/${platform === "windows" ? "files-x86_64.exe" : "files-x86_64.zst"}`,
 							size: 0,
 						}
 					: null);

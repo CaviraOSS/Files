@@ -10,7 +10,7 @@
 	import Button from "#lib/components/Button.svelte";
 	import Tabs from "#lib/components/Tabs.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiGetFileMetadata, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
 	let { item = null, directory = "/", showApkIcons = true, defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
@@ -114,15 +114,39 @@
 	let availableApps = $state([]);
 	let info = $state(null);
 	let audioMeta = $state(null);
+	let fileMeta = $state(null);
+	let loadingFileMeta = $state(false);
+	let fileMetaLoadedKey = "";
+	let metaFilter = $state("");
 	let detailTab = $state("general");
 	const hasMediaTab = $derived(Boolean(item && !item.isDirectory && (isAudioFile(item) || isSupportedImage(item) || isVideoFile(item))));
 	const detailTabs = $derived.by(() => {
 		const list = [{ value: "general", label: "General" }];
 		if (hasMediaTab) list.push({ value: "media", label: "Media" });
+		if (item && !item.isDirectory) list.push({ value: "metadata", label: "Metadata" });
 		list.push({ value: "permissions", label: "Permissions" });
 		if (item && !item.isDirectory) list.push({ value: "checksums", label: "Checksums" });
 		return list;
 	});
+	const filteredMetaGroups = $derived.by(() => {
+		const groups = Array.isArray(fileMeta?.groups) ? fileMeta.groups : [];
+		const q = metaFilter.trim().toLowerCase();
+		if (!q) return groups;
+		return groups
+			.map((g) => ({
+				name: g.name,
+				items: (g.items || []).filter(
+					(row) =>
+						g.name.toLowerCase().includes(q) ||
+						row.key.toLowerCase().includes(q) ||
+						String(row.value).toLowerCase().includes(q),
+				),
+			}))
+			.filter((g) => g.items.length > 0);
+	});
+	const totalMetaCount = $derived(
+		(Array.isArray(fileMeta?.groups) ? fileMeta.groups : []).reduce((n, g) => n + (g.items?.length || 0), 0),
+	);
 	$effect(() => {
 		if (!detailTabs.some((t) => t.value === detailTab)) detailTab = "general";
 	});
@@ -214,8 +238,38 @@
 		calcStatus = "idle";
 		prevValidStats = null;
 		info = null;
+		fileMeta = null;
+		loadingFileMeta = false;
+		fileMetaLoadedKey = "";
+		metaFilter = "";
 		dirStats = null;
 		copiedField = null;
+	});
+
+	$effect(() => {
+		const key = itemKey;
+		const tab = detailTab;
+		if (!item || item.isDirectory || !key || tab !== "metadata") return;
+		if (fileMetaLoadedKey === key) return;
+		const controller = new AbortController();
+		loadingFileMeta = true;
+		apiGetFileMetadata(key, controller.signal)
+			.then((res) => {
+				if (!controller.signal.aborted && itemKey === key) {
+					fileMeta = res && typeof res === "object" ? res : { source: null, groups: [] };
+					fileMetaLoadedKey = key;
+				}
+			})
+			.catch(() => {
+				if (!controller.signal.aborted && itemKey === key) {
+					fileMeta = { source: null, groups: [] };
+					fileMetaLoadedKey = key;
+				}
+			})
+			.finally(() => {
+				if (!controller.signal.aborted) loadingFileMeta = false;
+			});
+		return () => controller.abort();
 	});
 
 	$effect(() => {
@@ -664,22 +718,7 @@
 										Cancel
 									</Button>
 								</div>
-							{:else if !item.isDirectory && isApkFile(item)}
-				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
-					{#if !apkIconLoaded}
-						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
-					{/if}
-					{#if showApkIcons && !apkIconError}
-						<img
-							src={getThumbnailUrl(item, directory)}
-							alt={item.name}
-							onload={() => (apkIconLoaded = true)}
-							onerror={() => (apkIconError = true)}
-							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
-					{/if}
-					<span class="text-xs">{getFileType(item)}</span>
-				</div>
-			{:else}
+							{:else}
 								<Button variant="default" size="none" onclick={calculateDirSize} class="px-2 py-0.5 rounded text-xs">
 									{dirStats && !dirStats.error ? "Recalculate" : "Calculate"}
 								</Button>
@@ -707,22 +746,7 @@
 									<span class="text-zinc-400 text-right">{formatDate(dirStats.calculatedAt)}</span>
 								{/if}
 							</div>
-						{:else if !item.isDirectory && isApkFile(item)}
-				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
-					{#if !apkIconLoaded}
-						{@html icons.material(item.name, "size-12", false) || icons.get(item.icon || "textFile", "size-12")}
-					{/if}
-					{#if showApkIcons && !apkIconError}
-						<img
-							src={getThumbnailUrl(item, directory)}
-							alt={item.name}
-							onload={() => (apkIconLoaded = true)}
-							onerror={() => (apkIconError = true)}
-							class="size-16 object-contain rounded-xl {apkIconLoaded ? '' : 'hidden'}" />
-					{/if}
-					<span class="text-xs">{getFileType(item)}</span>
-				</div>
-			{:else}
+						{:else}
 							<span class="text-zinc-500 text-xs">Click Calculate to scan total size and item count.</span>
 						{/if}
 					</div>
@@ -797,6 +821,69 @@
 						onFooterClick={onOpenAppModal} />
 				</div>
 			{/if}
+			{/if}
+
+			{#if detailTab === "metadata" && !item.isDirectory}
+				<div class="flex flex-col gap-3 text-xs">
+					<div class="flex items-center justify-between gap-2">
+						<div class="flex items-center gap-2 min-w-0">
+							<span class="font-medium uppercase tracking-wider text-zinc-400">Metadata</span>
+							{#if fileMeta?.source}
+								<span class="px-1.5 py-0.5 rounded bg-white/5 text-[10px] text-zinc-500 uppercase">{fileMeta.source}</span>
+							{/if}
+						</div>
+						{#if totalMetaCount > 0}
+							<Button
+								variant="raw"
+								size="none"
+								onclick={() => copyVal("meta-json", JSON.stringify(fileMeta.groups, null, 2))}
+								class="text-xs text-zinc-400 hover:text-white cursor-pointer shrink-0">
+								{copiedField === "meta-json" ? "Copied" : "Copy JSON"}
+							</Button>
+						{/if}
+					</div>
+
+					{#if totalMetaCount > 6}
+						<input
+							type="text"
+							placeholder="Filter tags (EXIF, GPS, ISO, codec…)"
+							bind:value={metaFilter}
+							class="w-full px-3 py-1.5 rounded-xl bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 text-xs transition-colors" />
+					{/if}
+
+					{#if loadingFileMeta}
+						<span class="text-zinc-500 text-xs">Reading metadata...</span>
+					{:else if totalMetaCount === 0}
+						<span class="text-zinc-500 text-xs">No embedded metadata found.</span>
+					{:else if filteredMetaGroups.length === 0}
+						<span class="text-zinc-500 text-xs">No tags match "{metaFilter}".</span>
+					{:else}
+						<div class="flex flex-col gap-3">
+							{#each filteredMetaGroups as group (group.name)}
+								<div class="flex flex-col gap-1">
+									<div class="flex items-center justify-between px-1">
+										<span class="text-[11px] font-medium text-zinc-400">{group.name}</span>
+										<span class="text-[10px] text-zinc-600 tabular-nums">{group.items.length}</span>
+									</div>
+									<div class="flex flex-col gap-0.5">
+										{#each group.items as row (`${group.name}:${row.key}:${row.value}`)}
+											<button
+												type="button"
+												title="Click to copy value"
+												onclick={() => copyVal(`${group.name}:${row.key}`, row.value)}
+												class="w-full text-left bg-white/5 hover:bg-white/8 transition-colors px-2.5 py-1.5 rounded-sm first:rounded-t-xl last:rounded-b-xl grid grid-cols-[minmax(0,42%)_1fr] gap-x-3 items-start cursor-pointer">
+												<span class="text-zinc-500 break-words">{row.key}</span>
+												<span class="text-zinc-200 text-right break-all select-text">
+													{copiedField === `${group.name}:${row.key}` ? "Copied" : row.value}
+												</span>
+											</button>
+										{/each}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
 			{/if}
 
 			{#if detailTab === "permissions"}

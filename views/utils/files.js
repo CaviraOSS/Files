@@ -866,6 +866,26 @@ export async function apiListTerminals() {
 	return data;
 }
 
+export async function apiGetFileMetadata(filePath, signal) {
+	if (isTauri) return tauriInvoke("file_metadata", { path: filePath });
+	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/files/metadata?path=${encodeURIComponent(filePath)}`, { signal });
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || "Failed to read metadata");
+	return data;
+}
+
+export async function apiCleanMetadata(filePath) {
+	if (isTauri) return tauriInvoke("clean_metadata", { path: filePath });
+	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/metadata/clean`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ path: filePath }),
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || "Failed to clean metadata");
+	return data;
+}
+
 export async function apiOpenWithTerminal(filePath, preferred = "") {
 	if (isTauri) return tauriInvoke("open_terminal", { path: filePath, preferred: preferred || null });
 	const res = await fetch(`${PUBLIC_APP_HOST}/api/v1/open/terminal`, {

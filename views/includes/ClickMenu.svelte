@@ -7,7 +7,7 @@
 	import { DEFAULT_KEYBINDS } from "#lib/utils/keybinds.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
-	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isExecutableFile, isRemotePath, apiFsAction, apiOpenWithApp, apiRunExecutable, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
+	import { getItemFullPath, getFileExtension, getArchiveVirtualPath, isArchiveFile, isExecutableFile, isRemotePath, apiFsAction, apiOpenWithApp, apiRunExecutable, apiCleanMetadata, apiOpenMtpFile, apiOpenWithTerminal, apiUploadFiles, apiCopyToOsClipboard, apiSetDefaultApp, normalizeDirPath } from "#lib/utils/files.js";
 
 	let {
 		menu = $bindable(null),
@@ -217,7 +217,7 @@
 					{ id: "duplicate", label: "Duplicate", icon: "squareStack3" },
 					{ id: "copy-path", label: "Copy path", icon: "urlLink" },
 				],
-				[{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut }, archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" }, { id: "checksum", label: "Calculate checksums", icon: "shieldKey" }],
+				[{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut }, archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" }, ...(!inTrash && !archiveDirectory && !isRemotePath(getItemFullPath(menu.item, directory)) ? [{ id: "clean-metadata", label: "Clean metadata", icon: "shieldKey" }] : []), { id: "checksum", label: "Calculate checksums", icon: "shieldKey" }],
 				footer,
 			];
 		}
@@ -386,11 +386,34 @@
 		else if (action === "rename" && item) openPrompt("rename", "Rename", "New name", item.name, item);
 	}
 
+	function splitExt(name, isDir = false) {
+		if (!name || isDir) return { stem: name || "", ext: "", dot: -1 };
+		const dot = name.lastIndexOf(".");
+		if (dot <= 0) return { stem: name, ext: "", dot: -1 };
+		return { stem: name.slice(0, dot), ext: name.slice(dot), dot };
+	}
+
+	const renameExtWarning = $derived.by(() => {
+		if (!promptState || promptState.action !== "rename" || promptState.isDir || !promptState.origExt) return "";
+		const nextName = String(promptState.value || "").trim();
+		if (!nextName) return "";
+		const { ext: nextExt } = splitExt(nextName, false);
+		if (nextExt.toLowerCase() === promptState.origExt.toLowerCase()) return "";
+		if (!nextExt) return `Removing the "${promptState.origExt}" extension may prevent this file from opening properly.`;
+		return `Changing the extension from "${promptState.origExt}" to "${nextExt}" may make this file unusable.`;
+	});
+
 	async function openPrompt(action, title, placeholder, defaultValue = "", item = null) {
-		promptState = { action, title, placeholder, value: defaultValue, item };
+		const isDir = Boolean(item?.isDirectory);
+		const { ext: origExt, dot } = action === "rename" ? splitExt(defaultValue, isDir) : { ext: "", dot: -1 };
+		promptState = { action, title, placeholder, value: defaultValue, item, isDir, origExt };
 		await tick();
 		promptInputEl?.focus();
-		promptInputEl?.select();
+		if (action === "rename" && !isDir && dot > 0) {
+			promptInputEl?.setSelectionRange(0, dot);
+		} else {
+			promptInputEl?.select();
+		}
 	}
 
 	async function submitPrompt() {
@@ -605,6 +628,16 @@
 					onClosePanel();
 					break;
 
+				case "clean-metadata":
+					if (item) {
+						const res = await apiCleanMetadata(getItemFullPath(item, directory));
+						const outName = res?.name || (res?.path ? res.path.split(/[\\/]/).at(-1) : "");
+						showAlert(outName ? `Cleaned metadata → ${outName}` : "Metadata cleaned", 3000);
+						if (outName) onItemCreated(outName, false);
+						else onRefresh();
+					}
+					break;
+
 				case "checksum":
 					if (item) onTriggerChecksum(item);
 					break;
@@ -812,6 +845,12 @@
 				placeholder={promptState.placeholder}
 				bind:value={promptState.value}
 				class="w-full px-3 py-2 rounded-xl bg-white/5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:bg-white/10 text-xs transition-colors" />
+			{#if renameExtWarning}
+				<div class="rounded-xl bg-amber-500/10 border border-amber-500/20 px-3 py-2 text-xs text-amber-200 flex items-start gap-2 leading-relaxed">
+					<span class="shrink-0 mt-0.5 text-amber-300">{@html icons.get("caution", "size-3.5")}</span>
+					<span>{renameExtWarning}</span>
+				</div>
+			{/if}
 			<div class="flex justify-end gap-2 text-xs">
 				<Button variant="default" size="sm" onclick={() => (promptState = null)}>Cancel</Button>
 				<Button variant="primary" size="sm" type="submit">Confirm</Button>
