@@ -56,6 +56,20 @@ fn color_re() -> &'static Regex {
 }
 
 pub fn defaults() -> Value {
+    let keybinds = json!({
+        "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
+        "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
+        "newTab": "Ctrl+T", "closeTab": "Ctrl+W", "selectAll": "Ctrl+A", "copy": "Ctrl+C",
+        "cut": "Ctrl+X", "trash": "Delete", "deletePermanent": "Shift+Delete",
+        "openTerminal": "F4", "newFolder": "Ctrl+Shift+N", "rename": "F2", "undo": "Ctrl+Z", "redo": "Ctrl+Y", "toggleHidden": "Ctrl+H", "toggleSearch": "Ctrl+F",
+        "toggleDetails": "Alt+Enter", "viewList": "Ctrl+1", "viewGrid": "Ctrl+2",
+        "viewColumns": "Ctrl+3", "zoomIn": "Ctrl+=", "zoomOut": "Ctrl+-",
+        "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R",
+        "splitRight": "Ctrl+Shift+D", "splitDown": "Ctrl+Shift+E", "closePanel": "Ctrl+Shift+W",
+        "focusPanelLeft": "Ctrl+Alt+ArrowLeft", "focusPanelRight": "Ctrl+Alt+ArrowRight",
+        "focusPanelUp": "Ctrl+Alt+ArrowUp", "focusPanelDown": "Ctrl+Alt+ArrowDown",
+        "swapPanelNext": "Ctrl+Shift+S", "balancePanels": "Ctrl+Shift+B"
+    });
     json!({
         "appearance": { "zoom": 1.0, "sidebarWidth": 256, "detailsWidth": 320, "windowOpacity": 1, "modalOpacity": 0.5, "brightness": 100, "sidebarStyle": "classic" },
         "files": {
@@ -66,20 +80,7 @@ pub fn defaults() -> Value {
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true, "perDirConfig": false, "showCommandBar": true
         },
         "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
-        "keybinds": {
-            "navBack": "Alt+ArrowLeft", "navForward": "Alt+ArrowRight", "navUp": "Backspace",
-            "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
-            "newTab": "Ctrl+T", "closeTab": "Ctrl+W", "selectAll": "Ctrl+A", "copy": "Ctrl+C",
-            "cut": "Ctrl+X", "trash": "Delete", "deletePermanent": "Shift+Delete",
-            "openTerminal": "F4", "newFolder": "Ctrl+Shift+N", "toggleHidden": "Ctrl+H", "toggleSearch": "Ctrl+F",
-            "toggleDetails": "Alt+Enter", "viewList": "Ctrl+1", "viewGrid": "Ctrl+2",
-            "viewColumns": "Ctrl+3", "zoomIn": "Ctrl+=", "zoomOut": "Ctrl+-",
-            "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R",
-            "splitRight": "Ctrl+Shift+D", "splitDown": "Ctrl+Shift+E", "closePanel": "Ctrl+Shift+W",
-            "focusPanelLeft": "Ctrl+Alt+ArrowLeft", "focusPanelRight": "Ctrl+Alt+ArrowRight",
-            "focusPanelUp": "Ctrl+Alt+ArrowUp", "focusPanelDown": "Ctrl+Alt+ArrowDown",
-            "swapPanelNext": "Ctrl+Shift+S", "balancePanels": "Ctrl+Shift+B"
-        },
+        "keybinds": keybinds,
         "theme": {
             "bgWindow": "#000000", "bgModal": "#000000", "bgCanvas": "#09090b", "bgSurface": "#18181b",
             "bgRaised": "#27272a", "bgBorder": "#3f3f46", "bgOverlay": "#ffffff",

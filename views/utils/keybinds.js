@@ -18,6 +18,9 @@ export const KEYBIND_DEFS = [
 	{ id: "deletePermanent", group: "Selection & actions", label: "Delete permanently", desc: "Bypass Trash and delete immediately", fallback: "Shift+Delete" },
 	{ id: "openTerminal", group: "Selection & actions", label: "Open terminal", desc: "Launch a terminal in the current folder", fallback: "F4" },
 	{ id: "newFolder", group: "Selection & actions", label: "New folder", desc: "Create a new folder in the current directory", fallback: "Ctrl+Shift+N" },
+	{ id: "rename", group: "Selection & actions", label: "Rename", desc: "Rename the selected file or folder", fallback: "F2" },
+	{ id: "undo", group: "Selection & actions", label: "Undo", desc: "Undo the last file action", fallback: "Ctrl+Z" },
+	{ id: "redo", group: "Selection & actions", label: "Redo", desc: "Redo the last undone file action", fallback: "Ctrl+Y" },
 
 	// View & interface
 	{ id: "toggleHidden", group: "View & interface", label: "Hidden files", desc: "Show or hide hidden files", fallback: "Ctrl+H" },

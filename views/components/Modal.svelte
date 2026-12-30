@@ -288,7 +288,7 @@
 			<div
 				aria-hidden="true"
 				onclick={() => closeOnBackdrop && close()}
-				class="absolute inset-0 bg-black/50 {backdropClass}"></div>
+				class="absolute inset-0 bg-black/50 backdrop-blur-xl {backdropClass}"></div>
 			{@render panel()}
 		</div>
 	{/if}

@@ -1279,6 +1279,41 @@ pub fn files_watch_stop(state: State<'_, AppState>, id: String) {
         }
     }
 }
+fn file_content_hash(path: &Path, len: u64) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const FULL_LIMIT: u64 = 2 * 1024 * 1024;
+    const CHUNK: usize = 256 * 1024;
+    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    hasher.update(len.to_le_bytes());
+    if len <= FULL_LIMIT {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+    } else {
+        let mut buf = vec![0u8; CHUNK];
+        let n1 = f.read(&mut buf).map_err(|e| e.to_string())?;
+        hasher.update(&buf[..n1]);
+        let mid = (len / 2).saturating_sub((CHUNK / 2) as u64);
+        if f.seek(SeekFrom::Start(mid)).is_ok() {
+            let n2 = f.read(&mut buf).map_err(|e| e.to_string())?;
+            hasher.update(&buf[..n2]);
+        }
+        let end = len.saturating_sub(CHUNK as u64);
+        if f.seek(SeekFrom::Start(end)).is_ok() {
+            let n3 = f.read(&mut buf).map_err(|e| e.to_string())?;
+            hasher.update(&buf[..n3]);
+        }
+    }
+    Ok(crate::state::hex_encode(&hasher.finalize()))
+}
+
 pub async fn video_preview_frames(
     state: State<'_, AppState>,
     path: String,
@@ -1314,17 +1349,13 @@ pub async fn video_preview_frames(
             return Ok(Vec::new());
         }
         let _ = fs::create_dir_all(&thumbs_dir);
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let content_hash = file_content_hash(&src, meta.len())
+            .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", path, meta.len())));
         use base64::Engine;
         let mut frames = Vec::with_capacity(positions.len());
         for (idx, pos) in positions.iter().enumerate() {
             let clamped = pos.clamp(0.0, 0.98);
-            let key = sha256_hex(&format!("preview:{}:{}:{}:{idx}", path, mtime, meta.len()));
+            let key = sha256_hex(&format!("preview:v3:{content_hash}:{idx}"));
             let out = thumbs_dir.join(format!("{key}.tmp"));
             let bytes = match fs::read(&out) {
                 Ok(b) if !b.is_empty() => b,
@@ -2028,20 +2059,35 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
         if !is_apk && !is_image && !is_video && !is_audio {
             return empty_resp(StatusCode::NOT_FOUND);
         }
+        let content_hash = file_content_hash(&local, meta.len())
+            .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", local.to_string_lossy(), meta.len())));
         let key_src = if is_apk {
-            format!("apk:v2:{}", local.to_string_lossy())
+            format!("apk:v3:{content_hash}")
         } else {
-            local.to_string_lossy().into_owned()
+            format!("thumb:v3:{content_hash}")
         };
         let key = sha256_hex(&key_src);
+        let etag = format!("\"{key}\"");
+        if req
+            .headers()
+            .get("if-none-match")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim() == etag || v.trim() == key)
+            .unwrap_or(false)
+        {
+            return Response::builder()
+                .status(StatusCode(304))
+                .header("Access-Control-Allow-Origin", "*")
+                .header("ETag", &etag)
+                .header("Cache-Control", "public, max-age=0, must-revalidate")
+                .body(Vec::new())
+                .unwrap();
+        }
         let thumbs_dir = state.cache_subdir("thumbnails");
         let _ = fs::create_dir_all(&thumbs_dir);
         let out = thumbs_dir.join(format!("{key}.tmp"));
         let stale = match fs::metadata(&out) {
-            Ok(om) => {
-                om.len() == 0
-                    || om.modified().ok() < meta.modified().ok()
-            }
+            Ok(om) => om.len() == 0,
             Err(_) => true,
         };
         if stale {
@@ -2070,7 +2116,8 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
             .header("Access-Control-Allow-Origin", "*")
             .header("X-Content-Type-Options", "nosniff")
             .header("Content-Type", thumb_mime)
-            .header("Cache-Control", "public, max-age=86400")
+            .header("ETag", &etag)
+            .header("Cache-Control", "public, max-age=0, must-revalidate")
             .header("Content-Length", bytes.len())
             .body(bytes)
             .unwrap();

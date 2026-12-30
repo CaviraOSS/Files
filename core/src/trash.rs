@@ -190,11 +190,75 @@ pub fn move_to_trash(target: &str) -> Result<(), String> {
     move_to_host_trash_with_meta(Path::new(target), &abs.to_string_lossy())
 }
 
+fn find_trashed_by_origin(target: &str) -> Option<PathBuf> {
+    let want = Path::new(target);
+    let want_str = target.trim_end_matches('/');
+    let mut best: Option<(String, PathBuf)> = None;
+    let mut roots = vec![home_dir().join(".local/share/Trash")];
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        let uid = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        for line in mounts.lines() {
+            if let Some(mp) = line.split_whitespace().nth(1) {
+                let mp_path = PathBuf::from(mp);
+                let cand = mp_path.join(format!(".Trash-{uid}"));
+                if cand.is_dir() && !roots.contains(&cand) {
+                    roots.push(cand);
+                }
+            }
+        }
+    }
+    for root in roots {
+        let info_dir = root.join("info");
+        let files_dir = root.join("files");
+        let Ok(entries) = fs::read_dir(&info_dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let Some(stem) = fname.strip_suffix(".trashinfo") else { continue };
+            let Ok(raw) = fs::read_to_string(&path) else { continue };
+            let Some(enc) = raw.lines().find_map(|l| l.strip_prefix("Path=")).map(str::trim) else { continue };
+            let Ok(dec) = percent_decode_str(enc).decode_utf8() else { continue };
+            let full = if Path::new(dec.as_ref()).is_absolute() {
+                dec.into_owned()
+            } else {
+                root.parent().unwrap_or_else(|| Path::new("/")).join(dec.as_ref()).to_string_lossy().into_owned()
+            };
+            if full.trim_end_matches('/') == want_str || Path::new(&full) == want {
+                let del_date = raw
+                    .lines()
+                    .find_map(|l| l.strip_prefix("DeletionDate="))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let cand_file = files_dir.join(stem);
+                if fs::symlink_metadata(&cand_file).is_ok() {
+                    if best.as_ref().map(|(d, _)| del_date >= *d).unwrap_or(true) {
+                        best = Some((del_date, cand_file));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 pub fn restore_from_trash(target: &str) -> Result<String, String> {
     if !cfg!(target_os = "linux") {
         return Err("Restore from Trash is currently supported on Linux only".to_string());
     }
-    let Some((root, info_dir, top_buf, nested, _)) = find_trash_root(Path::new(target)) else {
+    let resolved_buf = if find_trash_root(Path::new(target)).is_some() {
+        PathBuf::from(target)
+    } else if let Some(found) = find_trashed_by_origin(target) {
+        found
+    } else {
+        return Err("Item is not inside Trash".to_string());
+    };
+    let Some((root, info_dir, top_buf, nested, _)) = find_trash_root(&resolved_buf) else {
         return Err("Item is not inside Trash".to_string());
     };
     if !nested.is_empty() {

@@ -248,6 +248,146 @@
 	let detailsOverrideItem = $state(null);
 	let viewerItem = $state(null);
 	let openMediaInApp = $state(true);
+	let undoStack = [];
+	let redoStack = [];
+	let historyBusy = false;
+
+	function pushUndo(entry) {
+		if (!entry || historyBusy) return;
+		undoStack.push(entry);
+		if (undoStack.length > 50) undoStack.shift();
+		redoStack = [];
+	}
+
+	function joinDirPath(dir, name) {
+		const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+		return dir === "/" ? `/${name}` : `${dir.replace(/[\\/]+$/, "")}${sep}${name}`;
+	}
+
+	function parentDirOf(p) {
+		const norm = normalizeDirPath(p);
+		if (norm === "/" || /^[A-Za-z]:\/$/.test(norm)) return norm;
+		const idx = norm.lastIndexOf("/");
+		if (idx <= 0) return "/";
+		if (idx === 2 && /^[A-Za-z]:\//.test(norm)) return norm.slice(0, 3);
+		return norm.slice(0, idx);
+	}
+
+	function baseNameOf(p) {
+		return String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || "";
+	}
+
+	async function performUndo() {
+		if (historyBusy) return;
+		const entry = undoStack.pop();
+		if (!entry) {
+			showAlert("Nothing to undo", 1800);
+			return;
+		}
+		historyBusy = true;
+		try {
+			if (entry.type === "rename") {
+				await apiFsAction({ action: "rename", path: entry.newPath, name: entry.oldName });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys([entry.oldPath]);
+				}
+				showAlert(`Undid rename to "${entry.oldName}"`, 2000);
+			} else if (entry.type === "create") {
+				await apiFsAction({ action: "trash", paths: [entry.path] });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) patchRemovePaths([entry.path]);
+				showAlert(`Undid create "${entry.name}"`, 2000);
+			} else if (entry.type === "trash") {
+				await apiFsAction({ action: "restore", paths: entry.paths });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys(entry.paths);
+				}
+				showAlert(entry.paths.length === 1 ? `Restored "${baseNameOf(entry.paths[0])}"` : `Restored ${entry.paths.length} items`, 2200);
+			} else if (entry.type === "move") {
+				const groups = new Map();
+				for (const m of entry.moves) {
+					if (!groups.has(m.fromDir)) groups.set(m.fromDir, []);
+					groups.get(m.fromDir).push(m.to);
+				}
+				for (const [dest, srcPaths] of groups) {
+					await apiFsAction({ action: "move", paths: srcPaths, destPath: dest });
+				}
+				await loadDirectory(directory);
+				showAlert(entry.moves.length === 1 ? `Undid move "${baseNameOf(entry.moves[0].from)}"` : `Undid move of ${entry.moves.length} items`, 2200);
+			} else if (entry.type === "copy") {
+				const dsts = entry.copies.map((c) => c.dst);
+				await apiFsAction({ action: "trash", paths: dsts });
+				if (dsts.some((p) => normalizeDirPath(parentDirOf(p)) === normalizeDirPath(directory))) patchRemovePaths(dsts);
+				showAlert(dsts.length === 1 ? `Undid copy "${baseNameOf(dsts[0])}"` : `Undid copy of ${dsts.length} items`, 2200);
+			}
+			redoStack.push(entry);
+		} catch (err) {
+			undoStack.push(entry);
+			reportError(err.message || "Undo failed");
+		} finally {
+			historyBusy = false;
+		}
+	}
+
+	async function performRedo() {
+		if (historyBusy) return;
+		const entry = redoStack.pop();
+		if (!entry) {
+			showAlert("Nothing to redo", 1800);
+			return;
+		}
+		historyBusy = true;
+		try {
+			if (entry.type === "rename") {
+				await apiFsAction({ action: "rename", path: entry.oldPath, name: entry.newName });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys([entry.newPath]);
+				}
+				showAlert(`Redid rename to "${entry.newName}"`, 2000);
+			} else if (entry.type === "create") {
+				await apiFsAction({ action: entry.isDir ? "new-folder" : "new-file", path: entry.dir, name: entry.name });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys([entry.path]);
+				}
+				showAlert(`Redid create "${entry.name}"`, 2000);
+			} else if (entry.type === "trash") {
+				await apiFsAction({ action: "trash", paths: entry.paths });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) patchRemovePaths(entry.paths);
+				showAlert(entry.paths.length === 1 ? `Moved "${baseNameOf(entry.paths[0])}" to Trash` : `Moved ${entry.paths.length} items to Trash`, 2200);
+			} else if (entry.type === "move") {
+				const groups = new Map();
+				for (const m of entry.moves) {
+					if (!groups.has(m.toDir)) groups.set(m.toDir, []);
+					groups.get(m.toDir).push(m.from);
+				}
+				for (const [dest, srcPaths] of groups) {
+					await apiFsAction({ action: "move", paths: srcPaths, destPath: dest });
+				}
+				await loadDirectory(directory);
+				showAlert(entry.moves.length === 1 ? `Redid move "${baseNameOf(entry.moves[0].to)}"` : `Redid move of ${entry.moves.length} items`, 2200);
+			} else if (entry.type === "copy") {
+				const groups = new Map();
+				for (const c of entry.copies) {
+					if (!groups.has(c.toDir)) groups.set(c.toDir, []);
+					groups.get(c.toDir).push(c.src);
+				}
+				for (const [dest, srcPaths] of groups) {
+					await apiFsAction({ action: "copy", paths: srcPaths, destPath: dest });
+				}
+				await loadDirectory(directory);
+				showAlert(entry.copies.length === 1 ? `Redid copy "${baseNameOf(entry.copies[0].dst)}"` : `Redid copy of ${entry.copies.length} items`, 2200);
+			}
+			undoStack.push(entry);
+		} catch (err) {
+			redoStack.push(entry);
+			reportError(err.message || "Redo failed");
+		} finally {
+			historyBusy = false;
+		}
+	}
 
 	function revealKeys(keys) {
 		const list = (keys || []).filter(Boolean);
@@ -1102,6 +1242,28 @@
 			} else if (action === "move") {
 				patchRemovePaths((paths || []).filter((p) => !skippedSet.has(p)));
 			}
+			const applied = (paths || []).filter((p) => !skippedSet.has(p));
+			if (applied.length && (action === "move" || action === "copy")) {
+				if (action === "move") {
+					const moves = applied
+						.map((from) => {
+							const name = conflictChoices?.[from]?.name || baseNameOf(from);
+							const to = joinDirPath(cleanDest, name);
+							return { from, to, fromDir: parentDirOf(from), toDir: cleanDest };
+						})
+						.filter((m) => normalizeDirPath(m.from) !== normalizeDirPath(m.to));
+					if (moves.length) pushUndo({ type: "move", moves });
+				} else {
+					const copies = applied
+						.map((src) => {
+							const name = conflictChoices?.[src]?.name || baseNameOf(src);
+							const dst = joinDirPath(cleanDest, name);
+							return { src, dst, toDir: cleanDest };
+						})
+						.filter((c) => normalizeDirPath(c.src) !== normalizeDirPath(c.dst));
+					if (copies.length) pushUndo({ type: "copy", copies });
+				}
+			}
 			return { skipped: result.skipped ?? [] };
 		} catch (err) {
 			if (err.status === 409 && Array.isArray(err.data?.conflicts)) {
@@ -1462,6 +1624,21 @@
 			contextMenuRef?.runPrompt("new-folder");
 			return;
 		}
+		if (hit("rename") && selectedItems.length === 1 && !archiveDirectory && !inTrash) {
+			e.preventDefault();
+			contextMenuRef?.runPrompt("rename", selectedItems[0]);
+			return;
+		}
+		if (hit("undo")) {
+			e.preventDefault();
+			performUndo();
+			return;
+		}
+		if (hit("redo") || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "z")) {
+			e.preventDefault();
+			performRedo();
+			return;
+		}
 		if (hit("copy")) {
 			e.preventDefault();
 			copySelected("copy");
@@ -1515,7 +1692,10 @@
 			if (inTrash) requestPermanentDelete(paths);
 			else {
 				apiFsAction({ action: "trash", paths })
-					.then(() => patchRemovePaths(paths))
+					.then(() => {
+						patchRemovePaths(paths);
+						pushUndo({ type: "trash", paths, dir: directory });
+					})
 					.catch((err) => reportError(err.message));
 			}
 			return;
@@ -1607,7 +1787,10 @@
 			case "delete":
 				if (!paths.length) return;
 				if (inTrash) requestPermanentDelete(paths);
-				else apiFsAction({ action: "trash", paths }).then(() => patchRemovePaths(paths)).catch((err) => reportError(err.message));
+				else apiFsAction({ action: "trash", paths }).then(() => {
+					patchRemovePaths(paths);
+					pushUndo({ type: "trash", paths, dir: directory });
+				}).catch((err) => reportError(err.message));
 				break;
 			case "delete-permanent":
 				if (paths.length) requestPermanentDelete(paths);
@@ -1653,9 +1836,21 @@
 		showDetails = true;
 	}}
 	onOpenDirDetails={() => openDirProperties(directory)}
-	onItemCreated={(name, isDir) => patchCreatedItem(name, isDir)}
-	onItemRenamed={(item, newName) => patchRenameItem(item, newName)}
-	onItemsRemoved={(paths) => patchRemovePaths(paths)}
+	onItemCreated={(name, isDir) => {
+		patchCreatedItem(name, isDir);
+		pushUndo({ type: "create", dir: directory, path: joinDirPath(directory, name), name, isDir: Boolean(isDir) });
+	}}
+	onItemRenamed={(item, newName) => {
+		const oldPath = getItemFullPath(item, directory);
+		const oldName = item.name;
+		const newPath = joinDirPath(directory, newName);
+		patchRenameItem(item, newName);
+		if (oldName !== newName) pushUndo({ type: "rename", dir: directory, oldPath, newPath, oldName, newName });
+	}}
+	onItemsRemoved={(paths) => {
+		patchRemovePaths(paths);
+		if (!inTrash && paths?.length) pushUndo({ type: "trash", paths, dir: directory });
+	}}
 	onTriggerChecksum={(item) => {
 		selectSingle(item.path || item.name);
 		showDetails = true;

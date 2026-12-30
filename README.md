@@ -34,10 +34,11 @@ npm start
 ## Notes
 
 * PWA features do not work properly in dev mode.
+* Deleted files in ADB/MTP doesn't show up in device's file manager.
 
 ## Disclaimer
 
-This software is provided **as is**, without warranty of any kind. Use it at your own risk, we are not responsible for any damage, data loss, or unintended system changes resulting from its use (including self-updates overwriting existing binaries such as `/usr/bin/files`).
+This software is provided **as is**, without warranty of any kind. Use it at your own risk, we are not responsible for any damage, data loss, or unintended system changes resulting from its use (including but not limited to self-updates overwriting existing binaries such as `/usr/bin/files`).
 
 ## Acknowledgements
 

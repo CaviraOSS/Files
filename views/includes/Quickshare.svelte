@@ -282,7 +282,7 @@
 	}
 </script>
 
-<Modal size="xl" z="z-50" positioned="absolute" ariaLabel="Quick Share" {onClose} headerClass="px-6 pt-5 pb-4">
+<Modal size="xl" z="z-50" class="backdrop-blur-xl" positioned="absolute" ariaLabel="Quick Share" {onClose} headerClass="px-6 pt-5 pb-4">
 	{#snippet header()}
 		<div class="min-w-0 flex-1 flex flex-col">
 			<label for="qs-share-device-name" class="text-xs text-zinc-400">Device name</label>

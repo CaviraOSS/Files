@@ -74,6 +74,7 @@
 	const canOpenTerminal = (targetPath) => !isWindowsHost || (!isRemotePath(targetPath) && !getArchiveVirtualPath(targetPath));
 	const terminalShortcut = $derived(appConfig.values.keybinds?.openTerminal ?? DEFAULT_KEYBINDS.openTerminal);
 	const newFolderShortcut = $derived(appConfig.values.keybinds?.newFolder ?? DEFAULT_KEYBINDS.newFolder);
+	const renameShortcut = $derived(appConfig.values.keybinds?.rename ?? DEFAULT_KEYBINDS.rename);
 
 	const menuGroups = $derived.by(() => {
 		if (!menu) return [];
@@ -181,7 +182,7 @@
 				],
 				actions,
 				[
-					{ id: "rename", label: "Rename", icon: "edit", shortcut: "F2" },
+					{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut },
 					{ id: "compress", label: "Compress to ZIP", icon: "archive" },
 				],
 				footer,
@@ -216,7 +217,7 @@
 					{ id: "duplicate", label: "Duplicate", icon: "squareStack3" },
 					{ id: "copy-path", label: "Copy path", icon: "urlLink" },
 				],
-				[{ id: "rename", label: "Rename", icon: "edit", shortcut: "F2" }, archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" }, { id: "checksum", label: "Calculate checksums", icon: "shieldKey" }],
+				[{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut }, archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" }, { id: "checksum", label: "Calculate checksums", icon: "shieldKey" }],
 				footer,
 			];
 		}

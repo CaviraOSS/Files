@@ -508,6 +508,41 @@ function invalid(res, stat, headers) {
 	return res.end();
 }
 
+async function fileContentHash(src, size) {
+	const FULL_LIMIT = 2 * 1024 * 1024;
+	const CHUNK = 256 * 1024;
+	const hash = crypto.createHash('sha256');
+	const sizeBuf = Buffer.alloc(8);
+	sizeBuf.writeBigUInt64LE(BigInt(size));
+	hash.update(sizeBuf);
+	const fh = await fs.open(src, 'r');
+	try {
+		if (size <= FULL_LIMIT) {
+			const buf = Buffer.alloc(64 * 1024);
+			let pos = 0;
+			while (pos < size) {
+				const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
+				if (!bytesRead) break;
+				hash.update(buf.subarray(0, bytesRead));
+				pos += bytesRead;
+			}
+		} else {
+			const buf = Buffer.alloc(CHUNK);
+			const r1 = await fh.read(buf, 0, CHUNK, 0);
+			if (r1.bytesRead) hash.update(buf.subarray(0, r1.bytesRead));
+			const mid = Math.max(0, Math.floor(size / 2) - Math.floor(CHUNK / 2));
+			const r2 = await fh.read(buf, 0, CHUNK, mid);
+			if (r2.bytesRead) hash.update(buf.subarray(0, r2.bytesRead));
+			const end = Math.max(0, size - CHUNK);
+			const r3 = await fh.read(buf, 0, CHUNK, end);
+			if (r3.bytesRead) hash.update(buf.subarray(0, r3.bytesRead));
+		}
+	} finally {
+		await fh.close().catch(() => {});
+	}
+	return hash.digest('hex');
+}
+
 async function thumbnail(res, file) {
 	try {
 		if (isRemote(file)) file = await fetchRemote(file);
@@ -528,12 +563,19 @@ async function thumbnail(res, file) {
 		const isImage = !isApk && !isVideo && !isAudio && Boolean(app.mime.image[ext]);
 		if (!isApk && !isImage && !isVideo && !isAudio) return res.status(404).end();
 
-		const key = sha256(isApk ? `apk:v2:${src}` : src);
+		const contentHash = await fileContentHash(src, stat.size).catch(() => sha256(`${src}:${stat.size}`));
+		const key = sha256(isApk ? `apk:v3:${contentHash}` : `thumb:v3:${contentHash}`);
+		const etag = `"${key}"`;
+		const reqEtag = String(res.req?.headers?.['if-none-match'] || '').trim();
+		if (reqEtag && (reqEtag === etag || reqEtag === key)) {
+			res.writeHead(304, { ...CORS, ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
+			return res.end();
+		}
 		const out = path.join(THUMBS, `${key}.tmp`);
 		await fs.mkdir(THUMBS, { recursive: true });
 
 		const cached = await fs.stat(out).catch(() => null);
-		if (!cached || cached.size === 0 || cached.mtimeMs < stat.mtimeMs) {
+		if (!cached || cached.size === 0) {
 			if (!inflight.has(key)) {
 				const job = (isApk ? buildApkThumb(src, out) : buildThumb(src, out, { isVideo, isAudio })).finally(() => inflight.delete(key));
 				inflight.set(key, job);
@@ -552,7 +594,7 @@ async function thumbnail(res, file) {
 			if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) contentType = 'image/png';
 			else if (head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP') contentType = 'image/webp';
 		}
-		res.writeHead(200, { ...CORS, ...SAFE_HEADERS, 'Content-Type': contentType, 'Content-Length': thumbStat.size, 'Cache-Control': 'public, max-age=86400' });
+		res.writeHead(200, { ...CORS, ...SAFE_HEADERS, 'Content-Type': contentType, 'Content-Length': thumbStat.size, ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' });
 		return send(out, res);
 	} catch {
 		return res.status(404).end();

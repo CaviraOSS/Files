@@ -50,7 +50,9 @@ export function getRawFileUrl(item, directory) {
 }
 
 export function getThumbnailUrl(item, directory) {
-	return thumbUrl(getItemFullPath(item, directory));
+	const base = thumbUrl(getItemFullPath(item, directory));
+	const ver = `${item?.size ?? 0}-${item?.modifiedAt || ""}`;
+	return `${base}&v=${encodeURIComponent(ver)}`;
 }
 
 export async function apiSearchFiles({ dir, query, recursive = false, names = true, content = false, hidden = true }, signal) {
