@@ -280,6 +280,7 @@
 		setGeneral({ terminalOrder: ids, preferredTerminal: ids[0] || "" }, { debounce: 0 });
 	}
 	const showRestoreTabs = $derived(hit("general", "restore tabs launch session"));
+	const showRecentFilesSetting = $derived(hit("general", "recent files home history xbel"));
 	const showConfirmDelete = $derived(hit("general", "confirm permanent deletion trash prompt"));
 	const showModalsNewWindow = $derived(hit("general", "open modals new window popout separate operations"));
 	const showAutoHideOps = $derived(hit("general", "auto hide operations modal popup close finished complete"));
@@ -314,7 +315,7 @@
 	const hasSortMatches = $derived(showSortBy || showSortDir || showGroupBy || showFoldersFirst || showNaturalSort || showHiddenLast);
 	const hasVisibilityMatches = $derived(showHiddenOpt || showDotFiles || showFoldersOpt || showExtensions || showThumbnails || showApkIconsOpt || showHoverPreviews || showLoopGifs || showHiddenBadges);
 	const hasInteractionMatches = $derived(showDoubleClick || showSearchBarOpt || showSearchScope);
-	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showConfirmDelete || showModalsNewWindow || showAutoHideOps || showPreferAdb || showSizeUnits || showTrashModes || showTerminalSection);
+	const hasGeneralMatches = $derived(showStartupFolder || showRestoreTabs || showRecentFilesSetting || showConfirmDelete || showModalsNewWindow || showAutoHideOps || showPreferAdb || showSizeUnits || showTrashModes || showTerminalSection);
 	let packagesData = $state({ os: "", detectedManager: "", managers: [], plugins: [] });
 	let packagesLoaded = $state(false);
 	let selectedPkgManager = $state("");
@@ -1385,6 +1386,16 @@
 										<div class="text-xs text-zinc-500 mt-0.5">Reopen previously active tabs when reloading</div>
 									</div>
 									<Switch bind:checked={() => appConfig.values.general.restoreTabs, (v) => setGeneral({ restoreTabs: v }, { debounce: 0 })} />
+								</div>
+							{/if}
+
+							{#if showRecentFilesSetting}
+								<div class={rowCls}>
+									<div>
+										<div class="text-sm text-zinc-200">Show recent files on Home</div>
+										<div class="text-xs text-zinc-500 mt-0.5">Display recently opened system files on the Home page</div>
+									</div>
+									<Switch bind:checked={() => Boolean(appConfig.values.general.showRecentFiles), (v) => setGeneral({ showRecentFiles: v }, { debounce: 0 })} />
 								</div>
 							{/if}
 

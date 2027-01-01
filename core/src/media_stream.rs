@@ -77,10 +77,46 @@ fn write_empty(stream: &mut TcpStream, status: &str, extra: &[(&str, String)]) {
     let _ = stream.write_all(head.as_bytes());
 }
 
+fn sniff_media_mime(path: &std::path::Path, fallback: &'static str) -> &'static str {
+    let Ok(mut f) = File::open(path) else {
+        return fallback;
+    };
+    let mut head = [0u8; 64];
+    let Ok(n) = f.read(&mut head) else {
+        return fallback;
+    };
+    let b = &head[..n];
+    if b.len() >= 4 && b[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        if b.windows(4).any(|w| w == b"webm") {
+            return "video/webm";
+        }
+        return "video/x-matroska";
+    }
+    if b.len() >= 12 && &b[4..8] == b"ftyp" {
+        return "video/mp4";
+    }
+    if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"AVI " {
+        return "video/x-msvideo";
+    }
+    if b.len() >= 3 && &b[..3] == b"FLV" {
+        return "video/x-flv";
+    }
+    if b.len() >= 4 && &b[..4] == b"OggS" {
+        return fallback;
+    }
+    if b.len() >= 4 && &b[..4] == b"fLaC" {
+        return "audio/flac";
+    }
+    if b.len() >= 3 && &b[..3] == b"ID3" {
+        return "audio/mpeg";
+    }
+    fallback
+}
+
 fn handle_conn(mut stream: TcpStream, expected_token: &str) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(300)));
 
     let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::with_capacity(8192, s),
@@ -182,8 +218,10 @@ fn handle_conn(mut stream: TcpStream, expected_token: &str) {
         .to_ascii_lowercase();
     let mime = if ext == "ts" {
         ts_mime(&local, size)
-    } else {
+    } else if ext == "m3u8" || ext == "m3u" {
         mime_from_ext(&ext)
+    } else {
+        sniff_media_mime(&local, mime_from_ext(&ext))
     };
 
     if method == "HEAD" {
@@ -241,7 +279,11 @@ fn handle_conn(mut stream: TcpStream, expected_token: &str) {
     }
 
     let (status_line, start, end) = if let Some(rh) = range_hdr {
-        let Some(spec) = rh.strip_prefix("bytes=") else {
+        let Some(spec) = rh
+            .get(..6)
+            .filter(|p| p.eq_ignore_ascii_case("bytes="))
+            .map(|_| &rh[6..])
+        else {
             return write_empty(
                 &mut stream,
                 "416 Range Not Satisfiable",
@@ -330,7 +372,7 @@ fn handle_conn(mut stream: TcpStream, expected_token: &str) {
     }
 
     let mut remaining = len;
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     while remaining > 0 {
         let to_read = remaining.min(buf.len() as u64) as usize;
         match file.read(&mut buf[..to_read]) {

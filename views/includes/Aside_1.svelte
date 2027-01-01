@@ -595,7 +595,7 @@
 <div use:hoverScroll style:width={`${width}px`} class="max-h-[90.5vh] flex flex-col text-sm ml-2 mb-2 shrink-0 min-w-0 select-none">
 	<div class="bg-zinc-950/50 border border-white/5 rounded-2xl p-2 flex flex-col gap-0.5 min-w-0">
 		{#if true}
-			{@const homeActive = isExactPathActive(data.user.home)}
+			{@const homeActive = tabManager.currentMode === "home"}
 			<div class="relative">
 				{#if homeActive}
 					<span class="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-white z-10"></span>
@@ -606,7 +606,7 @@
 					ondragover={(e) => onTargetDragOver(e, "home", data.user.home)}
 					ondragleave={(e) => onTargetDragLeave(e, "home")}
 					ondrop={(e) => onTargetDrop(e, "home", data.user.home)}
-					onclick={(e) => tabManager.openSidebarItem(e, { path: data.user.home }, data.user?.home || "/")}
+					onclick={(e) => tabManager.openSidebarItem(e, { mode: "home" }, data.user?.home || "/")}
 					class="w-full px-3 py-1.5 rounded-lg border flex items-center gap-2.5 min-w-0 cursor-pointer transition-colors {homeActive ? 'bg-white/8 border-white/10 text-white' : 'border-transparent hover:bg-white/5 text-zinc-200'} {dropHover === 'home' ? 'ring-1 ring-white/20 bg-white/10' : ''}">
 					<span class="size-4.5 shrink-0 flex items-center justify-center">
 						{@html icons.material("home", "size-4.5 -mt-0.5", true) || icons.get("home", "size-4")}
@@ -1145,7 +1145,7 @@
 			disabled={!hasPath}
 			onclick={() => {
 				closeDeviceMenu();
-				if (defaultPath) tabManager.addTab(defaultPath);
+				if (defaultPath) tabManager.addTab(defaultPath, "files");
 			}}
 			class="px-2.5 py-1.5">
 			<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>

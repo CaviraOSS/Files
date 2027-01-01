@@ -1,59 +1,97 @@
 export function hoverScroll(node) {
-	const hasOverflow = () => node.scrollHeight > node.clientHeight;
-	const isTouchDevice = () => window.matchMedia("(pointer: coarse)").matches;
+	node.classList.add("hover-scroll");
+	node.classList.remove("overflow-hidden");
 
-	let isHovered = node.matches(":hover");
+	let rafId = null;
+	let targetTop = node.scrollTop;
+	let currentTop = node.scrollTop;
+	let lastTs = 0;
 
-	const apply = () => {
-		const overflowing = hasOverflow();
-		const touch = isTouchDevice();
-		const active = overflowing && (hoveredOrTouch(touch));
-		if (overflowing) {
-			node.classList.contains("scrollbar-gutter-stable") || node.classList.add("scrollbar-gutter-stable");
+	const stopAnim = () => {
+		if (rafId !== null) {
+			cancelAnimationFrame(rafId);
+			rafId = null;
 		}
-		node.classList.toggle("overflow-hidden", !active);
-		node.classList.toggle("overflow-y-auto", active);
-
-		//const p = parseInt(node.getAttribute("pr")) || 2;
-		//const needsPaddingShift = !touch /* && overflowing */ && !active;
-
-		/* node.classList.toggle("pr-" + p, needsPaddingShift);
-		node.classList.toggle("pr-" + Math.max(p - 2, 0), !needsPaddingShift); */
+		lastTs = 0;
 	};
 
-	const hoveredOrTouch = (touch) => touch || isHovered;
-
-	const onEnter = (e) => {
-		if (e.pointerType === "touch") return;
-		isHovered = true;
-		apply();
+	const hasCloserVerticalScroller = (startEl, deltaY) => {
+		let el = startEl;
+		while (el && el !== node) {
+			if (el.scrollHeight > el.clientHeight + 1) {
+				const oy = getComputedStyle(el).overflowY;
+				if (oy === "auto" || oy === "scroll" || oy === "overlay") {
+					const canUp = deltaY < 0 && el.scrollTop > 0;
+					const canDown = deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+					if (canUp || canDown) return true;
+				}
+			}
+			el = el.parentElement;
+		}
+		return false;
 	};
 
-	const onLeave = (e) => {
-		if (e.pointerType === "touch") return;
-		isHovered = false;
-		apply();
+	const step = (ts) => {
+		const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
+		lastTs = ts;
+		const diff = targetTop - currentTop;
+		if (Math.abs(diff) < 0.6) {
+			node.scrollTop = targetTop;
+			currentTop = targetTop;
+			stopAnim();
+			return;
+		}
+		const alpha = 1 - Math.exp(-15 * dt);
+		currentTop += diff * alpha;
+		node.scrollTop = currentTop;
+		rafId = requestAnimationFrame(step);
 	};
 
-	const observer = new ResizeObserver(apply);
-	observer.observe(node);
-	if (node.firstElementChild) {
-		observer.observe(node.firstElementChild);
-	}
+	const onWheel = (e) => {
+		if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+		if (Math.abs(e.deltaY) < 1 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+		if (node.scrollHeight <= node.clientHeight + 1) return;
+		if (hasCloserVerticalScroller(e.target, e.deltaY)) return;
+		if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
-	const pointerMedia = window.matchMedia("(pointer: coarse)");
-	pointerMedia.addEventListener("change", apply);
+		let dy = e.deltaY;
+		if (e.deltaMode === 1) dy *= 32;
+		else if (e.deltaMode === 2) dy *= node.clientHeight * 0.9;
 
-	apply();
-	node.addEventListener("pointerenter", onEnter);
-	node.addEventListener("pointerleave", onLeave);
+		if (Math.abs(dy) < 28) {
+			stopAnim();
+			return;
+		}
+
+		const max = Math.max(0, node.scrollHeight - node.clientHeight);
+		if (rafId === null) {
+			currentTop = node.scrollTop;
+			targetTop = currentTop;
+		}
+		const next = Math.max(0, Math.min(max, targetTop + dy));
+		if (next === targetTop && ((dy < 0 && currentTop <= 0.5) || (dy > 0 && currentTop >= max - 0.5))) {
+			return;
+		}
+		e.preventDefault();
+		targetTop = next;
+		if (rafId === null) {
+			lastTs = 0;
+			rafId = requestAnimationFrame(step);
+		}
+	};
+
+	const onInterrupt = () => stopAnim();
+
+	node.addEventListener("wheel", onWheel, { passive: false });
+	node.addEventListener("pointerdown", onInterrupt, { passive: true });
+	node.addEventListener("touchstart", onInterrupt, { passive: true });
 
 	return {
 		destroy() {
-			observer.disconnect();
-			pointerMedia.removeEventListener("change", apply);
-			node.removeEventListener("pointerenter", onEnter);
-			node.removeEventListener("pointerleave", onLeave);
+			stopAnim();
+			node.removeEventListener("wheel", onWheel);
+			node.removeEventListener("pointerdown", onInterrupt);
+			node.removeEventListener("touchstart", onInterrupt);
 		},
 	};
 }

@@ -79,7 +79,7 @@ pub fn defaults() -> Value {
             "showThumbnails": true, "showApkIcons": true, "showHoverPreviews": true, "loopGifs": false, "openMediaInApp": true, "showHiddenBadges": true,
             "showSearch": false, "searchScope": "here", "doubleClickOpen": true, "perDirConfig": false, "showCommandBar": true
         },
-        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
+        "general": { "defaultHome": "", "confirmPermanentDelete": true, "restoreTabs": true, "showRecentFiles": false, "modalsInNewWindow": false, "autoHideOpsModal": true, "preferredTerminal": "", "terminalOrder": [], "preferAdb": true, "trashModeMtp": "device", "trashModeAdb": "device", "trashModeDrives": "device", "sizeUnit": "iec", "updateChannel": "releases", "checkUpdatesOnBoot": true, "autoUpdate": false, "indexEnabled": true, "indexBackground": false, "indexThreads": 2, "indexDelayMs": 5, "indexIntervalMins": 30 },
         "keybinds": keybinds,
         "theme": {
             "bgWindow": "#000000", "bgModal": "#000000", "bgCanvas": "#09090b", "bgSurface": "#18181b",
@@ -223,6 +223,7 @@ fn sanitize(key: &str, raw: &Value, base: &Value) -> Value {
                 "defaultHome": clean_home,
                 "confirmPermanentDelete": get_bool(get_s("confirmPermanentDelete"), fb_b("confirmPermanentDelete")),
                 "restoreTabs": get_bool(get_s("restoreTabs"), fb_b("restoreTabs")),
+                "showRecentFiles": get_bool(get_s("showRecentFiles"), fb_b("showRecentFiles")),
                 "modalsInNewWindow": get_bool(get_s("modalsInNewWindow"), fb_b("modalsInNewWindow")),
                 "autoHideOpsModal": get_bool(get_s("autoHideOpsModal"), fb_b("autoHideOpsModal")),
                 "updateChannel": get_s("updateChannel").and_then(|v| v.as_str()).filter(|s| UPDATE_CHANNELS.contains(s)).unwrap_or("releases"),

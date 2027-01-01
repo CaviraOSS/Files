@@ -9,6 +9,7 @@ export const KEYBIND_DEFS = [
 	{ id: "openItem", group: "Navigation", label: "Open item", desc: "Open the focused file or folder", fallback: "Enter" },
 	{ id: "newTab", group: "Navigation", label: "New tab", desc: "Open a new explorer tab", fallback: "Ctrl+T" },
 	{ id: "closeTab", group: "Navigation", label: "Close tab", desc: "Close the active tab", fallback: "Ctrl+W" },
+	{ id: "restoreTab", group: "Navigation", label: "Restore closed tab", desc: "Reopen the most recently closed tab", fallback: "Ctrl+Shift+T" },
 
 	// Selection & actions
 	{ id: "selectAll", group: "Selection & actions", label: "Select all", desc: "Select every visible item", fallback: "Ctrl+A" },

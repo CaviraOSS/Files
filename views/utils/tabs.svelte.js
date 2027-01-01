@@ -1,6 +1,7 @@
 const STORAGE_KEY = "files:tabs";
 
 const MODE_TITLES = {
+	home: "Home",
 	analytics: "Analytics",
 	manage: "Manage storage",
 	drives: "Drives",
@@ -85,8 +86,21 @@ function migrateLegacyPanels(panels) {
 	return tree;
 }
 
+function cloneTabSnapshot(tab, index) {
+	return {
+		path: tab.path || "/",
+		filePath: tab.filePath || null,
+		mode: tab.mode || "files",
+		ui: tab.ui ? JSON.parse(JSON.stringify(tab.ui)) : {},
+		layout: tab.layout ? JSON.parse(JSON.stringify(tab.layout)) : null,
+		activePanelId: tab.activePanelId ?? null,
+		index,
+	};
+}
+
 class TabManager {
-	tabs = $state([{ id: 1, path: "/", filePath: null, mode: "files", ui: {}, layout: null, activePanelId: null }]);
+	tabs = $state([{ id: 1, path: "/", filePath: null, mode: "home", ui: {}, layout: null, activePanelId: null }]);
+	closedTabs = $state([]);
 	currentTabId = $state(1);
 	tabsLoaded = $state(false);
 	hasStoredTabs = false;
@@ -345,9 +359,9 @@ class TabManager {
 		return target?.ui || {};
 	}
 
-	addTab(defaultPath = "/") {
+	addTab(defaultPath = "/", mode = "home") {
 		const newId = this.getNextId();
-		this.tabs.push({ id: newId, path: defaultPath, filePath: null, mode: "files", ui: {}, layout: null, activePanelId: null });
+		this.tabs.push({ id: newId, path: defaultPath, filePath: null, mode, ui: {}, layout: null, activePanelId: null });
 		this.currentTabId = newId;
 	}
 
@@ -387,11 +401,40 @@ class TabManager {
 		this.currentTabId = newId;
 	}
 
+	pushClosed(tabsWithIndex) {
+		if (!tabsWithIndex?.length) return;
+		const snaps = tabsWithIndex.map(({ tab, index }) => cloneTabSnapshot(tab, index));
+		this.closedTabs = [...this.closedTabs, ...snaps].slice(-20);
+	}
+
+	restoreTab() {
+		if (!this.closedTabs.length) return false;
+		const snap = this.closedTabs[this.closedTabs.length - 1];
+		this.closedTabs = this.closedTabs.slice(0, -1);
+		const newId = this.getNextId();
+		const restored = {
+			id: newId,
+			path: snap.path || "/",
+			filePath: snap.filePath || null,
+			mode: snap.mode || "files",
+			ui: snap.ui && typeof snap.ui === "object" ? snap.ui : {},
+			layout: snap.layout?.type === "split" ? snap.layout : null,
+			activePanelId: snap.activePanelId ?? null,
+		};
+		const at = Math.min(this.tabs.length, Math.max(0, snap.index ?? this.tabs.length));
+		const next = [...this.tabs];
+		next.splice(at, 0, restored);
+		this.tabs = next;
+		this.currentTabId = newId;
+		return true;
+	}
+
 	removeTab(e, id) {
 		e?.stopPropagation?.();
 		if (this.tabs.length <= 1) return;
 
 		const idx = this.tabs.findIndex((t) => t.id === id);
+		if (idx >= 0) this.pushClosed([{ tab: this.tabs[idx], index: idx }]);
 		this.tabs = this.tabs.filter((t) => t.id !== id);
 
 		if (this.currentTabId === id) {
@@ -403,6 +446,7 @@ class TabManager {
 	closeTabsLeft(id) {
 		const idx = this.tabs.findIndex((t) => t.id === id);
 		if (idx <= 0) return;
+		this.pushClosed(this.tabs.slice(0, idx).map((tab, i) => ({ tab, index: i })));
 		const kept = this.tabs.slice(idx);
 		this.tabs = kept;
 		if (!kept.some((t) => t.id === this.currentTabId)) {
@@ -413,6 +457,7 @@ class TabManager {
 	closeTabsRight(id) {
 		const idx = this.tabs.findIndex((t) => t.id === id);
 		if (idx < 0 || idx >= this.tabs.length - 1) return;
+		this.pushClosed(this.tabs.slice(idx + 1).map((tab, i) => ({ tab, index: idx + 1 + i })));
 		const kept = this.tabs.slice(0, idx + 1);
 		this.tabs = kept;
 		if (!kept.some((t) => t.id === this.currentTabId)) {
@@ -421,8 +466,9 @@ class TabManager {
 	}
 
 	closeAllTabs(fallbackHome = "/") {
+		this.pushClosed(this.tabs.map((tab, index) => ({ tab, index })));
 		const newId = this.getNextId();
-		this.tabs = [{ id: newId, path: fallbackHome, filePath: null, mode: "files", ui: {}, layout: null, activePanelId: null }];
+		this.tabs = [{ id: newId, path: fallbackHome, filePath: null, mode: "home", ui: {}, layout: null, activePanelId: null }];
 		this.currentTabId = newId;
 	}
 

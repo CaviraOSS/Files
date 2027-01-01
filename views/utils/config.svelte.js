@@ -61,6 +61,7 @@ export const CONFIG_DEFAULTS = {
 		defaultHome: "",
 		confirmPermanentDelete: true,
 		restoreTabs: true,
+		showRecentFiles: false,
 		modalsInNewWindow: false,
 		autoHideOpsModal: true,
 		updateChannel: "releases",

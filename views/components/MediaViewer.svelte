@@ -10,7 +10,7 @@
 		toWebVtt,
 		parseM3uPlaylist,
 	} from "#lib/utils/media.js";
-	import { mediaUrl as apiMediaUrl } from "#lib/utils/api.js";
+	import { mediaUrl as apiMediaUrl, isMediaStreamReady, ensureMediaStream } from "#lib/utils/api.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { formatDuration, formatRatio } from "#lib/utils/format.js";
 	import {
@@ -47,6 +47,8 @@
 	let imgDims = $state(null);
 	let videoMeta = $state(null);
 	let videoNoTrack = $state(false);
+	let videoError = $state("");
+	let streamReady = $state(isMediaStreamReady());
 	let altHeld = $state(false);
 	let audioCoverErr = $state(false);
 	let showPanel = $state(false);
@@ -147,7 +149,7 @@
 		isPlaylist && !playlistData.isSegmentStream ? playlistData.entries[playlistIndex] ?? null : null,
 	);
 	const activeVideoSrc = $derived.by(() => {
-		if (!item) return "";
+		if (!item || !streamReady) return "";
 		if (isPlaylist) {
 			if (playlistData.isSegmentStream || !activePlaylistEntry) return getMediaUrl(item, directory);
 			return activePlaylistEntry.isRemote ? activePlaylistEntry.src : apiMediaUrl(activePlaylistEntry.src);
@@ -224,6 +226,7 @@
 		imgDims = null;
 		videoMeta = null;
 		videoNoTrack = false;
+		videoError = "";
 		audioCoverErr = false;
 	}
 
@@ -426,6 +429,11 @@
 	});
 
 	onMount(() => {
+		if (!streamReady) {
+			ensureMediaStream().finally(() => {
+				streamReady = true;
+			});
+		}
 		const onKey = (e) => {
 			if (!item) return;
 			if (e.key === "Alt") {
@@ -475,6 +483,13 @@
 		window.addEventListener("blur", onBlur);
 		return () => {
 			revokeSubUrl();
+			if (videoEl) {
+				try {
+					videoEl.pause();
+					videoEl.removeAttribute("src");
+					videoEl.load();
+				} catch {}
+			}
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("keyup", onKey);
 			window.removeEventListener("blur", onBlur);
@@ -532,7 +547,7 @@
 				{/if}
 				{#if isPlaylist}
 					<Button variant={showPlaylist ? "primary" : "icon-ghost"} size="icon-sm" aria-label="Playlist" title="Toggle playlist" onclick={() => (showPlaylist = !showPlaylist)}>
-						{@html icons.get("lines3", "size-4")}
+						{@html icons.get("playlist", "size-4")}
 					</Button>
 				{/if}
 				{#if isImg}
@@ -584,43 +599,66 @@
 
 				{#if isVid || isPlaylist}
 					<div class="relative w-full h-full flex items-center justify-center">
-						<video
-							bind:this={videoEl}
-							src={activeVideoSrc}
-							controls
-							autoplay
-							preload="auto"
-							playsinline
-							aria-label={activePlaylistEntry?.title || item.name}
-							onended={() => {
-								if (canStepPlaylist) stepPlaylist(1);
-							}}
-							onloadedmetadata={(e) => {
-								const v = e.currentTarget;
-								videoMeta = { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
-								videoNoTrack = v.videoWidth === 0 && v.videoHeight === 0;
-								if (v.textTracks?.[0] && subBlobUrl) v.textTracks[0].mode = "showing";
-							}}
-							onloadeddata={(e) => {
-								const v = e.currentTarget;
-								if (v.videoWidth > 0 && v.videoHeight > 0) {
-									videoNoTrack = false;
+						{#if activeVideoSrc}
+							<video
+								bind:this={videoEl}
+								src={activeVideoSrc}
+								controls
+								autoplay
+								preload="metadata"
+								playsinline
+								aria-label={activePlaylistEntry?.title || item.name}
+								onended={() => {
+									if (canStepPlaylist) stepPlaylist(1);
+								}}
+								onloadedmetadata={(e) => {
+									const v = e.currentTarget;
+									videoError = "";
 									videoMeta = { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
-								}
-							}}
-							class="w-full h-full max-w-[96%] max-h-[94%] rounded-xl bg-black object-contain shadow-2xl">
-							{#if subBlobUrl}
-								<track kind="subtitles" src={subBlobUrl} label="Subtitle" default />
-							{:else}
-								<track kind="captions" />
-							{/if}
-						</video>
-						{#if videoNoTrack}
+									videoNoTrack = v.videoWidth === 0 && v.videoHeight === 0;
+									if (v.textTracks?.[0] && subBlobUrl) v.textTracks[0].mode = "showing";
+								}}
+								onloadeddata={(e) => {
+									const v = e.currentTarget;
+									videoError = "";
+									if (v.videoWidth > 0 && v.videoHeight > 0) {
+										videoNoTrack = false;
+										videoMeta = { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
+									}
+								}}
+								onerror={(e) => {
+									const err = e.currentTarget?.error;
+									const map = {
+										1: "Playback was aborted.",
+										2: "A stream error occurred while reading the video.",
+										3: "The video stream could not be decoded.",
+										4: "This video format or codec is not supported by the built-in player.",
+									};
+									videoError = (err && (err.message || map[err.code])) || "Unable to play this video.";
+									videoNoTrack = false;
+								}}
+								class="w-full h-full max-w-[96%] max-h-[94%] rounded-xl bg-black object-contain shadow-2xl">
+								{#if subBlobUrl}
+									<track kind="subtitles" src={subBlobUrl} label="Subtitle" default />
+								{:else}
+									<track kind="captions" />
+								{/if}
+							</video>
+						{:else}
+							<div class="text-xs text-zinc-400">Preparing video stream…</div>
+						{/if}
+						{#if videoNoTrack || videoError}
 							<div class="absolute inset-0 pointer-events-none flex items-center justify-center">
 								<div class="pointer-events-auto rounded-2xl bg-zinc-950/90 backdrop-blur-xl border border-white/10 px-5 py-4 max-w-sm text-center flex flex-col items-center gap-2.5 shadow-2xl">
 									<span class="text-amber-400">{@html icons.get("caution", "size-5")}</span>
-									<div class="text-sm font-medium text-zinc-100">Video stream could not be decoded</div>
-									<div class="text-xs text-zinc-400">Install <span class="text-zinc-200">gst-libav</span> from Settings → Plugins to decode this video codec or pixel format in the built-in player.</div>
+									<div class="text-sm font-medium text-zinc-100">{videoError ? "Unable to play video" : "Video stream could not be decoded"}</div>
+									<div class="text-xs text-zinc-400">
+										{#if videoError}
+											{videoError}
+										{:else}
+											Install <span class="text-zinc-200">gst-libav</span> from Settings → Plugins to decode this video codec or pixel format in the built-in player.
+										{/if}
+									</div>
 									<div class="flex items-center gap-2 mt-1">
 										<Button
 											variant="default"
@@ -657,9 +695,11 @@
 							<div class="text-sm font-medium text-white truncate">{item.name}</div>
 							<div class="text-xs text-zinc-400 mt-0.5 tabular-nums">{formatSize(item.size)}</div>
 						</div>
-						<audio src={getMediaUrl(item, directory)} controls autoplay preload="auto" class="w-full">
-							<track kind="captions" />
-						</audio>
+						{#if streamReady}
+							<audio src={getMediaUrl(item, directory)} controls autoplay preload="metadata" class="w-full">
+								<track kind="captions" />
+							</audio>
+						{/if}
 					</div>
 				{:else if isImg}
 					<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -781,7 +821,7 @@
 				<aside class="w-80 shrink-0 border-l border-white/5 bg-zinc-950/75 backdrop-blur-2xl p-3.5 flex flex-col gap-3 overflow-hidden text-xs select-none">
 					<div class="flex items-center justify-between gap-2 px-1">
 						<div class="flex items-center gap-2 min-w-0">
-							<span class="text-zinc-300 shrink-0">{@html icons.get("lines3", "size-4")}</span>
+							<span class="text-zinc-300 shrink-0">{@html icons.get("playlist", "size-4")}</span>
 							<span class="text-xs font-medium text-zinc-100 truncate">{playlistData.isHls ? "HLS Playlist" : "Playlist"}</span>
 							<span class="text-[11px] px-2 py-0.5 rounded-full bg-white/8 text-zinc-400 tabular-nums shrink-0">{playlistData.entries.length}</span>
 						</div>

@@ -498,8 +498,8 @@
 		ondragover={(e) => onTargetDragOver(e, "home", data.user.home)}
 		ondragleave={(e) => onTargetDragLeave(e, "home")}
 		ondrop={(e) => onTargetDrop(e, "home", data.user.home)}
-		onclick={(e) => tabManager.openSidebarItem(e, { path: data.user.home }, data.user?.home || "/")}
-		class="{tabManager.currentTabPath === data.user.home && tabManager.currentMode === 'files' ? 'bg-white/5 rounded-full' : 'rounded-xl bg-white/5 hover:bg-white/10'} {dropHover === 'home' ? 'ring-1 ring-white/30 bg-white/10' : ''} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer transition-colors">
+		onclick={(e) => tabManager.openSidebarItem(e, { mode: "home" }, data.user?.home || "/")}
+		class="{tabManager.currentMode === 'home' ? 'bg-white/10 rounded-full text-white' : 'rounded-xl bg-white/5 hover:bg-white/10'} {dropHover === 'home' ? 'ring-1 ring-white/30 bg-white/10' : ''} px-4 py-2 flex items-center gap-4 min-w-0 cursor-pointer transition-colors">
 		<span class="size-5 shrink-0">
 			{@html icons.material("home", "size-5 -mt-1", true) || icons.get("home", "size-5")}
 		</span>
@@ -910,7 +910,7 @@
 			disabled={!hasPath}
 			onclick={() => {
 				closeDeviceMenu();
-				if (defaultPath) tabManager.addTab(defaultPath);
+				if (defaultPath) tabManager.addTab(defaultPath, "files");
 			}}
 			class="px-2.5 py-1.5">
 			<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>

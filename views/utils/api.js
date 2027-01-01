@@ -24,8 +24,14 @@ async function tauriListen(event, handler) {
 let mediaStreamInfo = null;
 let mediaStreamPromise = null;
 
+function isMediaStreamReady() {
+	return !isTauri || Boolean(mediaStreamInfo?.port && mediaStreamInfo?.token);
+}
+
 function ensureMediaStream() {
-	if (!isTauri || mediaStreamInfo || mediaStreamPromise) return mediaStreamPromise;
+	if (!isTauri) return Promise.resolve(null);
+	if (mediaStreamInfo?.port && mediaStreamInfo?.token) return Promise.resolve(mediaStreamInfo);
+	if (mediaStreamPromise) return mediaStreamPromise;
 	mediaStreamPromise = tauriInvoke("media_stream_info")
 		.then((info) => {
 			if (info?.port && info?.token) mediaStreamInfo = info;
@@ -48,7 +54,14 @@ function mediaUrl(filePath) {
 		return `http://127.0.0.1:${mediaStreamInfo.port}/media?token=${encodeURIComponent(mediaStreamInfo.token)}&path=${encodeURIComponent(raw)}`;
 	}
 	ensureMediaStream();
-	return fileUrl(raw);
+	return "";
+}
+
+async function resolveMediaUrl(filePath) {
+	if (isTauri && !/^\/(?:mtp|adb|docker|vhd)(?:\/|$)/.test(String(filePath || ""))) {
+		await ensureMediaStream();
+	}
+	return mediaUrl(filePath);
 }
 
 function fileUrl(filePath, extra = "") {
@@ -86,4 +99,4 @@ async function apiPlacesPost(body) {
 	return data;
 }
 
-export { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, mediaUrl, ensureMediaStream, thumbUrl, coverUrl, apiPlacesGet, apiPlacesPost };
+export { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, mediaUrl, resolveMediaUrl, isMediaStreamReady, ensureMediaStream, thumbUrl, coverUrl, apiPlacesGet, apiPlacesPost };

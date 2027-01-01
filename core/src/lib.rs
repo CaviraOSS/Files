@@ -14,6 +14,7 @@ pub mod quickshare;
 pub mod quickshare_crypto;
 pub mod quickshare_mdns;
 pub mod quickshare_proto;
+pub mod recent;
 pub mod state;
 pub mod stats;
 pub mod trash;

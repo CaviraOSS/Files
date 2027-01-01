@@ -2,6 +2,7 @@ mod drag;
 
 use cavira_files_core::{
     app_usage, compat, config, files, indexer, media_stream, ops, packages, places, quickshare,
+    recent,
     state::AppState,
     stats, updater, virtual_fs,
 };
@@ -477,6 +478,12 @@ fn media_stream_info() -> Value {
     media_stream::media_stream_info()
 }
 #[tauri::command]
+async fn recent_files(limit: Option<usize>) -> Value {
+    tokio::task::spawn_blocking(move || recent::recent_files(limit))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "items": [] }))
+}
+#[tauri::command]
 fn quickshare_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     quickshare::quickshare_get(compat::State::new(state.inner()))
 }
@@ -627,6 +634,7 @@ pub fn run() {
             app_clear_data,
             virtual_devices,
             media_stream_info,
+            recent_files,
             quickshare_get,
             quickshare_post,
             quickshare_status,

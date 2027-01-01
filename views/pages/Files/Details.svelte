@@ -1,6 +1,6 @@
 <script>
 	import { onMount } from "svelte";
-	import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
+	import { PUBLIC_APP_HOST, isTauri, tauriInvoke, isMediaStreamReady, ensureMediaStream } from "#lib/utils/api.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import icons from "#lib/icons";
 	import { isVideoFile } from "#lib/utils/media.js";
@@ -19,6 +19,7 @@
 	const HASH_ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
 
 	let isStuck = $state(false);
+	let streamReady = $state(isMediaStreamReady());
 	let imgLoadError = $state(false);
 	let imageMetadata = $state(null);
 	let previewImg = $state(null);
@@ -90,6 +91,11 @@
 	});
 
 	onMount(() => {
+		if (!streamReady) {
+			ensureMediaStream().finally(() => {
+				streamReady = true;
+			});
+		}
 		syncMaxW();
 		appConfig.hydrateLocal();
 		width = clampW(appConfig.values.appearance?.detailsWidth);
@@ -610,24 +616,26 @@
 					<Button variant="default" size="sm" onclick={() => onOpenFile(item)} class="bg-white/10 hover:bg-white/15 text-zinc-100">Copy to temp & open</Button>
 				</div>
 			{:else if !item.isDirectory && isVideoFile(item) && !showExpandedPreview}
-				<video
-					bind:this={videoDetailsElement}
-					src={getMediaUrl(item, directory)}
-					controls
-					preload="metadata"
-					playsinline
-					autoplay
-					onloadedmetadata={(e) => {
-						updateVideoMetadata(e.currentTarget);
-						if (!e.currentTarget.paused) startVideoFrameTracking(e.currentTarget);
-					}}
-					onplay={(e) => startVideoFrameTracking(e.currentTarget)}
-					ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
-					onpause={handleVideoPause}
-					onended={handleVideoPause}
-					class="max-h-56 w-full object-cover rounded-lg">
-					<track kind="captions" />
-				</video>
+				{#if streamReady}
+					<video
+						bind:this={videoDetailsElement}
+						src={getMediaUrl(item, directory)}
+						controls
+						preload="metadata"
+						playsinline
+						autoplay
+						onloadedmetadata={(e) => {
+							updateVideoMetadata(e.currentTarget);
+							if (!e.currentTarget.paused) startVideoFrameTracking(e.currentTarget);
+						}}
+						onplay={(e) => startVideoFrameTracking(e.currentTarget)}
+						ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
+						onpause={handleVideoPause}
+						onended={handleVideoPause}
+						class="max-h-56 w-full object-cover rounded-lg">
+						<track kind="captions" />
+					</video>
+				{/if}
 				<Button variant="raw" size="none" onclick={() => (showExpandedPreview = true)} class="-mt-2 rounded-lg bg-zinc-900/80 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer">Expand</Button>
 			{:else if !item.isDirectory && isAudioFile(item)}
 				{#if !audioCoverError}
@@ -635,12 +643,14 @@
 				{:else}
 					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
 				{/if}
-				<audio
-					src={getMediaUrl(item, directory)}
-					controls
-					preload="metadata"
-					class="w-full min-h-10 -mt-3 rounded-xl scheme-dark opacity-90 hover:opacity-100 transition-opacity">
-				</audio>
+				{#if streamReady}
+					<audio
+						src={getMediaUrl(item, directory)}
+						controls
+						preload="metadata"
+						class="w-full min-h-10 -mt-3 rounded-xl scheme-dark opacity-90 hover:opacity-100 transition-opacity">
+					</audio>
+				{/if}
 			{:else if !item.isDirectory && isApkFile(item)}
 				<div class="w-full py-6 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-zinc-400">
 					{#if !apkIconLoaded}

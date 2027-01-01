@@ -25,6 +25,7 @@
 	const loadDirPicker = () => import("#lib/components/DirPicker.svelte");
 
 	const loadAnalytics = () => import("./Analytics.svelte");
+	const loadHome = () => import("./Home.svelte");
 	const loadManage = () => import("./Manage.svelte");
 	const loadDrives = () => import("./Drives.svelte");
 	const loadSettings = () => import("./Settings.svelte");
@@ -94,15 +95,20 @@
 	let panelDropTarget = $state(null);
 	let resizingPanelId = $state(null);
 	let resizeHud = $state(null);
+	let suppressContextMenuUntil = 0;
 	let expandedOpId = $state(null);
 	let panelContainerEl = $state(null);
 
 	function startPanelCtrlResize(e, panelId) {
-		if (!ctrlHeld || e.button !== 2 || !tabManager.activeLayout || !panelContainerEl) return;
+		if (!(ctrlHeld || e.ctrlKey) || e.button !== 2 || !tabManager.activeLayout || !panelContainerEl) return;
 		e.preventDefault();
 		e.stopPropagation();
+		suppressContextMenuUntil = Infinity;
 		const { h, v } = tabManager.findAncestorSplits(panelId);
-		if (!h && !v) return;
+		if (!h && !v) {
+			suppressContextMenuUntil = Date.now() + 250;
+			return;
+		}
 		const panelEl = panelContainerEl.querySelector(`[data-panel-id="${panelId}"]`);
 		const initRect = panelEl?.getBoundingClientRect();
 		const hParent = h ? panelEl?.closest(".flex-row") : null;
@@ -121,12 +127,12 @@
 		const onMove = (ev) => {
 			if (h) {
 				const dx = (ev.clientX - startX) / hTotal;
-				const nextH = startHRatio + (h.branch === "a" ? dx : -dx);
+				const nextH = startHRatio + dx;
 				h.node.ratio = Number(Math.min(0.85, Math.max(0.15, nextH)).toFixed(4));
 			}
 			if (v) {
 				const dy = (ev.clientY - startY) / vTotal;
-				const nextV = startVRatio + (v.branch === "a" ? dy : -dy);
+				const nextV = startVRatio + dy;
 				v.node.ratio = Number(Math.min(0.85, Math.max(0.15, nextV)).toFixed(4));
 			}
 			const r = panelEl?.getBoundingClientRect();
@@ -140,6 +146,7 @@
 			document.body.style.userSelect = "";
 			resizingPanelId = null;
 			resizeHud = null;
+			suppressContextMenuUntil = Date.now() + 250;
 		};
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
@@ -283,13 +290,26 @@
 			panelDragId = null;
 			panelDropTarget = null;
 		};
+		const onContextMenu = (e) => {
+			if (resizingPanelId !== null || Date.now() < suppressContextMenuUntil) {
+				e.preventDefault();
+				e.stopPropagation();
+				return;
+			}
+			if (e.ctrlKey && e.target?.closest?.("[data-panel-id]") && tabManager.activeLayout) {
+				e.preventDefault();
+				e.stopPropagation();
+			}
+		};
 		window.addEventListener("keydown", onKeyDown);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
+		window.addEventListener("contextmenu", onContextMenu, true);
 		return () => {
 			window.removeEventListener("keydown", onKeyDown);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
+			window.removeEventListener("contextmenu", onContextMenu, true);
 		};
 	});
 
@@ -831,6 +851,7 @@
 	});
 
 	const tabIcons = {
+		home: "home",
 		files: "folder",
 		analytics: "presentationChart",
 		manage: "starWand",
@@ -872,6 +893,7 @@
 		if (hit("zoomReset")) return e.preventDefault(), applyZoom(1);
 		if (isSubWindow) return;
 		if (hit("newTab")) return e.preventDefault(), tabManager.addTab(defaultHome);
+		if (hit("restoreTab")) return e.preventDefault(), tabManager.restoreTab();
 		if (hit("closeTab") && tabManager.tabs.length > 1) return e.preventDefault(), tabManager.removeTab(e, tabManager.currentTabId);
 	}
 
@@ -1381,7 +1403,23 @@
 				{tabIcons} />
 		{/if}
 
-		{#if tabManager.currentMode === "files"}
+		{#if tabManager.currentMode === "home"}
+			{#await loadHome() then mod}
+				{@const Home = mod.default}
+				<Home
+					{data}
+					{tabManager}
+					onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")}
+					onOpenFile={(item) => {
+						const parent = item.parentDir || item.path?.replace(/[\\/][^\\/]+$/, "") || "/";
+						tabManager.openDir(parent);
+						if (tabManager.activeTab) {
+							tabManager.activeTab.filePath = item.path;
+						}
+					}}
+					onOpenMode={(mode) => tabManager.openSidebarItem({}, { mode }, data.user?.home || "/")} />
+			{/await}
+		{:else if tabManager.currentMode === "files"}
 			{#if tabManager.activeLayout && tabManager.activeTab}
 				<div bind:this={panelContainerEl} class="relative grow flex min-w-0 min-h-0 overflow-hidden">
 					<SplitNode
@@ -1451,6 +1489,17 @@
 		style:left="{tabMenu.x}px"
 		style:top="{tabMenu.y}px"
 		class="fixed z-[160] min-w-44 p-1.5 rounded-2xl bg-zinc-950/92 backdrop-blur-xl border border-white/10 shadow-2xl flex flex-col gap-0.5 text-xs select-none">
+		<Button
+			variant="menu"
+			size="xs"
+			disabled={tabManager.closedTabs.length === 0}
+			onclick={() => {
+				tabMenu = null;
+				tabManager.restoreTab();
+			}}>
+			Restore closed tab
+		</Button>
+		<div class="my-1 h-px bg-white/10"></div>
 		<Button
 			variant="menu"
 			size="xs"

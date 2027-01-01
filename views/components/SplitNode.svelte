@@ -130,16 +130,16 @@
 			if (!dragId && !resizingPanelId && !isFocused) onFocus(node.id);
 		}}
 		onpointerdowncapture={(e) => {
-			if (ctrlHeld && e.button === 0) {
+			if ((ctrlHeld || e.ctrlKey) && e.button === 0) {
 				onStartDrag(e, node.id);
-			} else if (ctrlHeld && e.button === 2) {
+			} else if ((ctrlHeld || e.ctrlKey) && e.button === 2) {
 				onStartResize(e, node.id);
 			} else if (!isFocused) {
 				onFocus(node.id);
 			}
 		}}
-		oncontextmenu={(e) => {
-			if (ctrlHeld || resizingPanelId !== null) {
+		oncontextmenucapture={(e) => {
+			if (e.ctrlKey || ctrlHeld || resizingPanelId !== null) {
 				e.preventDefault();
 				e.stopPropagation();
 			}
