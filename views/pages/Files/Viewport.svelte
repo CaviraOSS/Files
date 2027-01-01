@@ -66,52 +66,101 @@
 	const videoThumbErrors = new SvelteSet();
 	const apkThumbErrors = new SvelteSet();
 	const apkThumbLoaded = new SvelteSet();
-	const visibleThumbKeys = new SvelteSet();
-	let thumbObserver = null;
 
-	function getThumbObserver() {
-		if (thumbObserver || typeof IntersectionObserver === "undefined") return thumbObserver;
-		thumbObserver = new IntersectionObserver(
-			(entries) => {
-				for (const entry of entries) {
-					const k = entry.target.dataset.thumbKey;
-					if (!k) continue;
-					if (entry.isIntersecting) {
-						visibleThumbKeys.add(k);
-						thumbObserver.unobserve(entry.target);
-					}
-				}
-			},
-			{ root: explorerEl || null, rootMargin: "1200px 0px" },
-		);
-		return thumbObserver;
-	}
+	const GRID_GAP = 12;
+	const COL_GAP = 4;
+	const COL_MIN_W = 224;
+	const LIST_ROW_H = 37;
+	const COL_ROW_H = 32;
+	const HEADER_H = 30;
+	const OVERSCAN = 600;
+	const IMG_OVERSCAN = 120;
+	const PAD_TOP = 16;
 
-	function observeThumb(node, key) {
-		if (!key) return {};
-		const obs = getThumbObserver();
-		if (obs && !visibleThumbKeys.has(key)) obs.observe(node);
-		else if (!obs) visibleThumbKeys.add(key);
+	let scrollTop = $state(0);
+	let viewHeight = $state(800);
+	let contentWidth = $state(900);
+	let measuredGridCardH = $state(0);
+	let measuredColRowH = $state(0);
+	let gridMeasureEl = null;
+
+	function measureRow(node, mode) {
+		const read = () => {
+			const h = node.offsetHeight;
+			if (!h) return;
+			if (mode === "grid" && Math.abs(h - measuredGridCardH) > 1) measuredGridCardH = h;
+			else if (mode === "columns" && Math.abs(h - measuredColRowH) > 1) measuredColRowH = h;
+		};
+		if (!gridMeasureEl) {
+			gridMeasureEl = node;
+			read();
+		}
 		return {
-			update(nextKey) {
-				if (nextKey && obs && !visibleThumbKeys.has(nextKey)) obs.observe(node);
+			update(nextMode) {
+				mode = nextMode;
+				if (gridMeasureEl === node) read();
 			},
 			destroy() {
-				thumbObserver?.unobserve(node);
+				if (gridMeasureEl === node) gridMeasureEl = null;
 			},
 		};
 	}
 
 	$effect(() => {
+		const el = explorerEl;
+		if (!el) return;
+		const updateSize = () => {
+			viewHeight = el.clientHeight || 800;
+			const cs = getComputedStyle(el);
+			const pl = parseFloat(cs.paddingLeft) || 0;
+			const pr = parseFloat(cs.paddingRight) || 0;
+			contentWidth = Math.max(100, el.clientWidth - pl - pr);
+			scrollTop = el.scrollTop;
+		};
+		updateSize();
+		const ro = new ResizeObserver(updateSize);
+		ro.observe(el);
+		let raf = 0;
+		const onScroll = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(() => {
+				raf = 0;
+				scrollTop = el.scrollTop;
+			});
+		};
+		el.addEventListener("scroll", onScroll, { passive: true });
+		return () => {
+			ro.disconnect();
+			el.removeEventListener("scroll", onScroll);
+			if (raf) cancelAnimationFrame(raf);
+		};
+	});
+
+	$effect(() => {
+		contentWidth;
+		gridDisplaySize;
+		const mode = viewMode;
+		measuredGridCardH = 0;
+		measuredColRowH = 0;
+		tick().then(() => {
+			if (!gridMeasureEl || viewMode !== mode) return;
+			const h = gridMeasureEl.offsetHeight;
+			if (!h) return;
+			if (mode === "grid") measuredGridCardH = h;
+			else if (mode === "columns") measuredColRowH = h;
+		});
+	});
+
+	$effect(() => {
 		directory;
-		visibleThumbKeys.clear();
 		imageThumbErrors.clear();
 		videoThumbErrors.clear();
 		audioCoverErrors.clear();
 		apkThumbErrors.clear();
 		apkThumbLoaded.clear();
-		thumbObserver?.disconnect();
-		thumbObserver = null;
+		videoFrames = {};
+		videoFrameIndices = {};
+		if (explorerEl) scrollTop = explorerEl.scrollTop;
 	});
 	let mtpImgAllowed = $state(new Set());
 	let mtpImgLoaded = new Set();
@@ -250,6 +299,118 @@
 		return [...map].map(([label, items]) => ({ label, items }));
 	});
 
+	const layoutCols = $derived.by(() => {
+		if (viewMode === "grid") {
+			const minW = Math.max(100, gridDisplaySize || 150);
+			return Math.max(1, Math.floor((contentWidth + GRID_GAP) / (minW + GRID_GAP)));
+		}
+		if (viewMode === "columns") {
+			return Math.max(1, Math.floor((contentWidth + COL_GAP) / (COL_MIN_W + COL_GAP)));
+		}
+		return 1;
+	});
+
+	$effect(() => {
+		gridCols = layoutCols;
+	});
+
+	const estimatedGridCardH = $derived.by(() => {
+		const cols = layoutCols;
+		const cardW = Math.max(80, (contentWidth - GRID_GAP * (cols - 1)) / cols);
+		const thumbW = Math.max(1, cardW - 16);
+		return Math.round((thumbW * 9) / 16 + 42);
+	});
+
+	const gridCardH = $derived.by(() => {
+		if (measuredGridCardH > 0 && Math.abs(measuredGridCardH - estimatedGridCardH) <= 24) return measuredGridCardH;
+		return estimatedGridCardH;
+	});
+
+	const colRowH = $derived(measuredColRowH > 0 ? measuredColRowH : COL_ROW_H);
+
+	const virtualLayout = $derived.by(() => {
+		const isGrid = viewMode === "grid";
+		const isCols = viewMode === "columns";
+		const cols = layoutCols;
+		const itemH = isGrid ? gridCardH : isCols ? colRowH : LIST_ROW_H;
+		const gap = isGrid ? GRID_GAP : isCols ? COL_GAP : 0;
+		const rows = [];
+		const rowByKey = new Map();
+		let y = 0;
+
+		for (let si = 0; si < groupedSections.length; si++) {
+			const section = groupedSections[si];
+			if (section.label) {
+				if (y > 0) y += isGrid ? 16 : isCols ? 16 : 0;
+				rows.push({ kind: "header", key: `h:${section.label}`, label: section.label, count: section.items.length, y, h: HEADER_H });
+				y += HEADER_H + (isGrid || isCols ? (isGrid ? 8 : 4) : 0);
+			}
+			const list = section.items;
+			for (let i = 0; i < list.length; i += cols) {
+				const slice = list.slice(i, i + cols);
+				const row = { kind: "row", key: `r:${si}:${i}:${slice[0].path || slice[0].name}`, items: slice, y, h: itemH, startIdx: i };
+				rows.push(row);
+				for (let j = 0; j < slice.length; j++) {
+					rowByKey.set(slice[j].path || slice[j].name, { row, col: j });
+				}
+				y += itemH + (i + cols < list.length ? gap : 0);
+			}
+		}
+		return { rows, totalHeight: y, rowByKey, cols, itemH, gap };
+	});
+
+	const visibleRange = $derived.by(() => {
+		const rows = virtualLayout.rows;
+		if (!rows.length) return { start: 0, end: 0, topPad: 0, bottomPad: 0 };
+		const minY = Math.max(0, scrollTop - PAD_TOP - OVERSCAN);
+		const maxY = scrollTop - PAD_TOP + viewHeight + OVERSCAN;
+		let lo = 0;
+		let hi = rows.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (rows[mid].y + rows[mid].h < minY) lo = mid + 1;
+			else hi = mid;
+		}
+		const start = lo;
+		let end = start;
+		while (end < rows.length && rows[end].y <= maxY) end++;
+		const topPad = rows[start]?.y ?? 0;
+		const lastEnd = end > 0 ? rows[end - 1].y + rows[end - 1].h : 0;
+		const bottomPad = Math.max(0, virtualLayout.totalHeight - lastEnd);
+		return { start, end, topPad, bottomPad };
+	});
+
+	const visibleRows = $derived(virtualLayout.rows.slice(visibleRange.start, visibleRange.end));
+
+	export function syncScroll(top, left) {
+		if (!explorerEl) return;
+		if (Number.isFinite(top)) {
+			explorerEl.scrollTop = top;
+			scrollTop = top;
+		}
+		if (Number.isFinite(left)) {
+			explorerEl.scrollLeft = left;
+		}
+	}
+
+	export function scrollToKey(key) {
+		if (!key || !explorerEl) return;
+		const entry = virtualLayout.rowByKey.get(key);
+		if (!entry) return;
+		const top = entry.row.y + PAD_TOP;
+		const bottom = top + entry.row.h;
+		const curTop = explorerEl.scrollTop;
+		const curBottom = curTop + explorerEl.clientHeight;
+		const listStickyOffset = viewMode === "list" ? 36 : 0;
+		if (top < curTop + listStickyOffset) {
+			explorerEl.scrollTop = Math.max(0, top - listStickyOffset - 8);
+			scrollTop = explorerEl.scrollTop;
+		} else if (bottom > curBottom) {
+			explorerEl.scrollTop = bottom - explorerEl.clientHeight + 8;
+			scrollTop = explorerEl.scrollTop;
+		}
+	}
+
 	let lastViewMode = null;
 	$effect(() => {
 		const mode = viewMode;
@@ -261,20 +422,17 @@
 		lastViewMode = mode;
 		const target = focusedKey || [...selectedKeys][0];
 		if (!target || !mode) return;
-		tick().then(() => {
-			const el = explorerEl?.querySelector(`[data-item-key="${CSS.escape(target)}"]`);
-			if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-		});
+		tick().then(() => scrollToKey(target));
 	});
 
 	$effect(() => {
 		if (viewMode !== "grid" || !gridEl) return;
-		const minW = Math.max(100, gridDisplaySize || 150);
-		const updateCols = (w) => {
-			gridCols = Math.max(1, Math.floor((w + 12) / (minW + 12)));
+		const read = () => {
+			const w = gridEl?.clientWidth;
+			if (w) contentWidth = Math.max(100, w);
 		};
-		updateCols(gridEl.clientWidth);
-		const obs = new ResizeObserver(([e]) => updateCols(e.contentRect.width));
+		read();
+		const obs = new ResizeObserver(read);
 		obs.observe(gridEl);
 		return () => obs.disconnect();
 	});
@@ -316,15 +474,24 @@
 			const sy = explorerEl.scrollTop;
 
 			const next = new Set(baseSelection);
-			const nodes = explorerEl.querySelectorAll("[data-item-key]");
-			for (const node of nodes) {
-				const r = node.getBoundingClientRect();
-				const nLeft = r.left - er.left + sx;
-				const nRight = r.right - er.left + sx;
-				const nTop = r.top - er.top + sy;
-				const nBottom = r.bottom - er.top + sy;
-				if (nRight >= left && nLeft <= right && nBottom >= top && nTop <= bottom) {
-					next.add(node.dataset.itemKey);
+			const { rows, cols, gap } = virtualLayout;
+			const cellW = cols > 1 ? (contentWidth - gap * (cols - 1)) / cols : contentWidth;
+			const listOffset = viewMode === "list" ? 36 : 0;
+			const relTop = top - PAD_TOP - listOffset;
+			const relBottom = bottom - PAD_TOP - listOffset;
+			const relLeft = left - PAD_TOP;
+			const relRight = right - PAD_TOP;
+			for (let ri = 0; ri < rows.length; ri++) {
+				const row = rows[ri];
+				if (row.kind !== "row") continue;
+				if (row.y + row.h < relTop) continue;
+				if (row.y > relBottom) break;
+				for (let ci = 0; ci < row.items.length; ci++) {
+					const x0 = ci * (cellW + gap);
+					const x1 = x0 + cellW;
+					if (x1 >= relLeft && x0 <= relRight) {
+						next.add(row.items[ci].path || row.items[ci].name);
+					}
 				}
 			}
 			selectedKeys = next;
@@ -823,7 +990,7 @@
 						startFrameCycle(itemKey);
 					}
 				} catch {}
-			}, 150);
+			}, 280);
 			return;
 		}
 
@@ -912,208 +1079,225 @@
 	{:else if allItems.length === 0}
 		<div class="m-auto text-sm text-zinc-500">{searchQuery ? "No matching items" : "Folder is empty"}</div>
 	{:else if viewMode === "grid"}
-		<div bind:this={gridEl} class="flex flex-col gap-4">
-			{#each groupedSections as section (section.label)}
-				{#if section.label}
-					<div class="flex items-center gap-2 px-1 text-xs font-medium text-zinc-400">
-						<span>{section.label}</span>
-						<span class="text-zinc-600 tabular-nums">{section.items.length}</span>
+		<div bind:this={gridEl} class="relative w-full shrink-0" style:height="{virtualLayout.totalHeight}px">
+			{#each visibleRows as row, ri (row.key)}
+				{#if row.kind === "header"}
+					<div
+						class="absolute left-0 right-0 flex items-center gap-2 px-1 text-xs font-medium text-zinc-400"
+						style:transform="translateY({row.y}px)"
+						style:height="{row.h}px">
+						<span>{row.label}</span>
+						<span class="text-zinc-600 tabular-nums">{row.count}</span>
+					</div>
+				{:else}
+					{@const rowRelTop = scrollTop - PAD_TOP}
+					{@const inView = row.y + row.h >= rowRelTop && row.y <= rowRelTop + viewHeight}
+					{@const imgNear = row.y + row.h >= rowRelTop - IMG_OVERSCAN && row.y <= rowRelTop + viewHeight + IMG_OVERSCAN}
+					<div
+						use:measureRow={"grid"}
+						class="absolute left-0 right-0 grid gap-3"
+						style:transform="translateY({row.y}px)"
+						style:grid-template-columns={`repeat(${virtualLayout.cols}, minmax(0, 1fr))`}>
+						{#each row.items as item (item.path || item.name)}
+							{@const itemKey = item.path || item.name}
+							{@const isSelected = selectedKeys.has(itemKey)}
+							{@const isFocused = focusedKey === itemKey}
+							{@const videoFrame = videoFrames[itemKey]?.[videoFrameIndices[itemKey] || 0]}
+							<Button
+								variant="raw"
+								size="none"
+								data-item-key={itemKey}
+								draggable="true"
+								ondragstart={(e) => startItemDrag(e, item, itemKey)}
+								ondragend={endItemDrag}
+								ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
+								ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
+								ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
+								onclick={(e) => {
+									if (inMtp) stopMtpImages();
+									onItemClick(e, item, itemKey);
+								}}
+								onauxclick={(e) => {
+									if (e.button === 1) {
+										e.preventDefault();
+										e.stopPropagation();
+										if (inMtp) stopMtpImages();
+										onItemMiddleClick(e, item, itemKey);
+									}
+								}}
+								ondblclick={(e) => {
+									if (inMtp) stopMtpImages();
+									onItemDoubleClick(e, item);
+								}}
+								oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
+								onmouseenter={() => !item.isDirectory && loadVideoPreview(item, itemKey)}
+								onmouseleave={() => !item.isDirectory && stopVideoPreview(itemKey)}
+								class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused
+									? ' border-white/5'
+									: ''} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
+								<div class="w-full h-auto aspect-video rounded-lg bg-white/5 flex items-center justify-center overflow-hidden relative shrink-0">
+									{#if item.isDirectory}
+										<span class="text-zinc-300" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+											{@html icons.material(item.name, "w-full h-full -mt-1", true) || icons.get(item.icon || "folder", "w-full h-full")}
+										</span>
+									{:else if isVideoFile(item)}
+										{#if !inMtp && showThumbnails && videoFrame}
+											<img src={videoFrame} alt="" decoding="async" class="w-full h-full object-cover object-center" />
+										{:else if !inMtp && showThumbnails && imgNear && !videoThumbErrors.has(itemKey)}
+											<img src={getThumbnailUrl(item, directory)} alt={item.name} decoding="async" fetchpriority={inView ? "high" : "low"} onerror={() => videoThumbErrors.add(itemKey)} class="w-full h-full object-cover object-center" />
+										{:else}
+											<span class="text-zinc-400 flex flex-col items-center gap-1">
+												<span style:width="{gridIconPx}px" style:height="{gridIconPx}px" class="flex items-center justify-center">
+													{@html icons.get(item.icon || "textFile", "w-full h-full")}
+												</span>
+												<span class="text-xs font-medium uppercase tracking-widest">Video</span>
+											</span>
+										{/if}
+										<span class="absolute inset-0 flex items-center justify-center pointer-events-none">
+											{@html icons.get("play", "size-6 fill-current shadow-md")}
+										</span>
+									{:else if isAudioFile(item)}
+										{#if !inMtp && showThumbnails && imgNear && !audioCoverErrors.has(itemKey)}
+											<img src={getAudioCoverUrl(item, directory)} alt={item.name} decoding="async" fetchpriority={inView ? "high" : "low"} onerror={() => audioCoverErrors.add(itemKey)} class="w-full h-full object-cover object-center" />
+										{:else}
+											<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+												{@html icons.get("music", "w-full h-full")}
+											</span>
+										{/if}
+										<span class="absolute inset-0 flex items-center justify-center pointer-events-none">
+											{@html icons.get("play", "size-6 fill-current shadow-md")}
+										</span>
+									{:else if isSupportedImage(item)}
+										{@const allowImg = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
+										{@const errState = imageThumbErrors.get(itemKey)}
+										{#if showThumbnails && imgNear && allowImg && errState !== "both"}
+											{@const rawGif = loopGifs && isGifFile(item)}
+											<img
+												src={rawGif || errState === "thumb" ? getRawFileUrl(item, directory) : getThumbnailUrl(item, directory)}
+												alt={item.name}
+												decoding="async"
+												fetchpriority={inView ? "high" : "low"}
+												onload={() => inMtp && finishMtpImage(itemKey, true)}
+												onerror={() => {
+													imageThumbErrors.set(itemKey, rawGif || errState === "thumb" ? "both" : "thumb");
+													if (inMtp) finishMtpImage(itemKey, false);
+												}}
+												class="w-full h-full object-cover object-center" />
+										{:else}
+											<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+												{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "picture", "w-full h-full")}
+											</span>
+										{/if}
+									{:else if isApkFile(item)}
+										{@const allowApk = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
+										{#if !apkThumbLoaded.has(itemKey)}
+											<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+												{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "textFile", "w-full h-full")}
+											</span>
+										{/if}
+										{#if showApkIcons && imgNear && allowApk && !apkThumbErrors.has(itemKey)}
+											<img
+												src={getThumbnailUrl(item, directory)}
+												alt={item.name}
+												decoding="async"
+												onload={() => {
+													apkThumbLoaded.add(itemKey);
+													if (inMtp) finishMtpImage(itemKey, true);
+												}}
+												onerror={() => {
+													apkThumbErrors.add(itemKey);
+													if (inMtp) finishMtpImage(itemKey, false);
+												}}
+												style:width="{Math.round(gridIconPx * 1.2)}px"
+												style:height="{Math.round(gridIconPx * 1.2)}px"
+												class="object-contain rounded-lg transition-opacity duration-150 {apkThumbLoaded.has(itemKey) ? 'opacity-100' : 'opacity-0 absolute'}" />
+										{/if}
+									{:else}
+										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
+											{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || (item.isSymbolicLink ? "urlLink" : "textFile"), "w-full h-full")}
+										</span>
+									{/if}
+									{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
+										<span class="absolute top-1.5 right-1.5 text-[11px] px-1.5 py-0.5 rounded bg-zinc-950/80 text-zinc-400">Hidden</span>
+									{/if}
+								</div>
+								<span class="w-full truncate text-xs font-medium" title={item.name}>{displayName(item)}</span>
+							</Button>
+						{/each}
 					</div>
 				{/if}
-				<div class="grid gap-3 grid-cols-[repeat(auto-fill,minmax({gridDisplaySize}px,1fr))]">
-					{#each section.items as item (item.path || item.name)}
-						{@const itemKey = item.path || item.name}
-						{@const isSelected = selectedKeys.has(itemKey)}
-						{@const isFocused = focusedKey === itemKey}
-						{@const videoFrame = videoFrames[itemKey]?.[videoFrameIndices[itemKey] || 0]}
-						<Button
-							variant="raw"
-							size="none"
-							data-item-key={itemKey}
-							draggable="true"
-							ondragstart={(e) => startItemDrag(e, item, itemKey)}
-							ondragend={endItemDrag}
-							ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
-							ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
-							ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
-							onclick={(e) => {
-								if (inMtp) stopMtpImages();
-								onItemClick(e, item, itemKey);
-							}}
-							onauxclick={(e) => {
-								if (e.button === 1) {
-									e.preventDefault();
-									e.stopPropagation();
-									if (inMtp) stopMtpImages();
-									onItemMiddleClick(e, item, itemKey);
-								}
-							}}
-							ondblclick={(e) => {
-								if (inMtp) stopMtpImages();
-								onItemDoubleClick(e, item);
-							}}
-							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
-							onmouseenter={() => !item.isDirectory && loadVideoPreview(item, itemKey)}
-							onmouseleave={() => !item.isDirectory && stopVideoPreview(itemKey)}
-							class="group flex flex-col items-center gap-2 p-2 rounded-xl text-center border border-transparent outline-none {isSelected ? 'bg-white/15 border-white/10 text-white' : 'hover:bg-white/5 text-zinc-300'} {isFocused
-								? ' border-white/5'
-								: ''} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
-							<div use:observeThumb={itemKey} data-thumb-key={itemKey} class="w-full h-auto aspect-video rounded-lg bg-white/5 flex items-center justify-center overflow-hidden relative shrink-0">
-								{#if item.isDirectory}
-									<span class="text-zinc-300" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
-										{@html icons.material(item.name, "w-full h-full -mt-1", true) || icons.get(item.icon || "folder", "w-full h-full")}
-									</span>
-								{:else if isVideoFile(item)}
-									{#if !inMtp && showThumbnails && videoFrame}
-										<img src={videoFrame} alt="" decoding="async" class="w-full h-full object-cover object-center" />
-									{:else if !inMtp && showThumbnails && visibleThumbKeys.has(itemKey) && !videoThumbErrors.has(itemKey)}
-										<img src={getThumbnailUrl(item, directory)} alt={item.name} loading="lazy" decoding="async" onerror={() => videoThumbErrors.add(itemKey)} class="w-full h-full object-cover object-center" />
-									{:else}
-										<span class="text-zinc-400 flex flex-col items-center gap-1">
-											<span style:width="{gridIconPx}px" style:height="{gridIconPx}px" class="flex items-center justify-center">
-												{@html icons.get(item.icon || "textFile", "w-full h-full")}
-											</span>
-											<span class="text-xs font-medium uppercase tracking-widest">Video</span>
-										</span>
-									{/if}
-									<span class="absolute inset-0 flex items-center justify-center pointer-events-none">
-										{@html icons.get("play", "size-6 fill-current shadow-md")}
-									</span>
-								{:else if isAudioFile(item)}
-									{#if !inMtp && showThumbnails && visibleThumbKeys.has(itemKey) && !audioCoverErrors.has(itemKey)}
-										<img src={getAudioCoverUrl(item, directory)} alt={item.name} loading="lazy" decoding="async" onerror={() => audioCoverErrors.add(itemKey)} class="w-full h-full object-cover object-center" />
-									{:else}
-										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
-											{@html icons.get("music", "w-full h-full")}
-										</span>
-									{/if}
-									<span class="absolute inset-0 flex items-center justify-center pointer-events-none">
-										{@html icons.get("play", "size-6 fill-current shadow-md")}
-									</span>
-								{:else if isSupportedImage(item)}
-									{@const allowImg = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
-									{@const errState = imageThumbErrors.get(itemKey)}
-									{#if showThumbnails && visibleThumbKeys.has(itemKey) && allowImg && errState !== "both"}
-										{@const rawGif = loopGifs && isGifFile(item)}
-										<img
-											src={rawGif || errState === "thumb" ? getRawFileUrl(item, directory) : getThumbnailUrl(item, directory)}
-											alt={item.name}
-											loading="lazy"
-											decoding="async"
-											onload={() => inMtp && finishMtpImage(itemKey, true)}
-											onerror={() => {
-												imageThumbErrors.set(itemKey, rawGif || errState === "thumb" ? "both" : "thumb");
-												if (inMtp) finishMtpImage(itemKey, false);
-											}}
-											class="w-full h-full object-cover object-center" />
-									{:else}
-										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
-											{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "picture", "w-full h-full")}
-										</span>
-									{/if}
-								{:else if isApkFile(item)}
-									{@const allowApk = !inMtp || mtpImgAllowed.has(itemKey) || mtpImgLoaded.has(itemKey)}
-									{#if !apkThumbLoaded.has(itemKey)}
-										<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
-											{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || "textFile", "w-full h-full")}
-										</span>
-									{/if}
-									{#if showApkIcons && visibleThumbKeys.has(itemKey) && allowApk && !apkThumbErrors.has(itemKey)}
-										<img
-											src={getThumbnailUrl(item, directory)}
-											alt={item.name}
-											loading="lazy"
-											decoding="async"
-											onload={() => {
-												apkThumbLoaded.add(itemKey);
-												if (inMtp) finishMtpImage(itemKey, true);
-											}}
-											onerror={() => {
-												apkThumbErrors.add(itemKey);
-												if (inMtp) finishMtpImage(itemKey, false);
-											}}
-											style:width="{Math.round(gridIconPx * 1.2)}px"
-											style:height="{Math.round(gridIconPx * 1.2)}px"
-											class="object-contain rounded-lg transition-opacity duration-150 {apkThumbLoaded.has(itemKey) ? 'opacity-100' : 'opacity-0 absolute'}" />
-									{/if}
-								{:else}
-									<span class="text-zinc-400" style:width="{gridIconPx}px" style:height="{gridIconPx}px">
-										{@html icons.material(item.name, "w-full h-full -mt-1", false) || icons.get(item.icon || (item.isSymbolicLink ? "urlLink" : "textFile"), "w-full h-full")}
-									</span>
-								{/if}
-								{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
-									<span class="absolute top-1.5 right-1.5 text-[11px] px-1.5 py-0.5 rounded bg-zinc-950/80 text-zinc-400">Hidden</span>
-								{/if}
-							</div>
-							<span class="w-full truncate text-xs font-medium" title={item.name}>{displayName(item)}</span>
-						</Button>
-					{/each}
-				</div>
 			{/each}
 		</div>
 	{:else if viewMode === "columns"}
-		<div class="flex flex-col gap-4">
-			{#each groupedSections as section (section.label)}
-				{#if section.label}
-					<div class="flex items-center gap-2 px-1 text-xs font-medium text-zinc-400">
-						<span>{section.label}</span>
-						<span class="text-zinc-600 tabular-nums">{section.items.length}</span>
+		<div bind:this={gridEl} class="relative w-full shrink-0" style:height="{virtualLayout.totalHeight}px">
+			{#each visibleRows as row (row.key)}
+				{#if row.kind === "header"}
+					<div
+						class="absolute left-0 right-0 flex items-center gap-2 px-1 text-xs font-medium text-zinc-400"
+						style:transform="translateY({row.y}px)"
+						style:height="{row.h}px">
+						<span>{row.label}</span>
+						<span class="text-zinc-600 tabular-nums">{row.count}</span>
+					</div>
+				{:else}
+					<div
+						use:measureRow={"columns"}
+						class="absolute left-0 right-0 grid gap-1"
+						style:transform="translateY({row.y}px)"
+						style:grid-template-columns={`repeat(${virtualLayout.cols}, minmax(0, 1fr))`}>
+						{#each row.items as item (item.path || item.name)}
+							{@const itemKey = item.path || item.name}
+							{@const isSelected = selectedKeys.has(itemKey)}
+							<Button
+								variant="raw"
+								size="none"
+								data-item-key={itemKey}
+								draggable="true"
+								ondragstart={(e) => startItemDrag(e, item, itemKey)}
+								ondragend={endItemDrag}
+								ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
+								ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
+								ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
+								onclick={(e) => {
+									if (inMtp) stopMtpImages();
+									onItemClick(e, item, itemKey);
+								}}
+								onauxclick={(e) => {
+									if (e.button === 1) {
+										e.preventDefault();
+										e.stopPropagation();
+										if (inMtp) stopMtpImages();
+										onItemMiddleClick(e, item, itemKey);
+									}
+								}}
+								ondblclick={(e) => {
+									if (inMtp) stopMtpImages();
+									onItemDoubleClick(e, item);
+								}}
+								oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
+								class="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left text-xs transition-colors outline-none {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
+								<span class="shrink-0 relative size-4 flex items-center justify-center text-zinc-400">
+									{#if !isApkFile(item) || !apkThumbLoaded.has(itemKey)}
+										{@html icons.material(item.name, "size-4", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-4")}
+									{/if}
+									{#if isApkFile(item) && showApkIcons && (!inMtp || mtpImgLoaded.has(itemKey)) && !apkThumbErrors.has(itemKey)}
+										<img
+											src={getThumbnailUrl(item, directory)}
+											alt=""
+											decoding="async"
+											onload={() => apkThumbLoaded.add(itemKey)}
+											onerror={() => apkThumbErrors.add(itemKey)}
+											class="size-4 object-contain rounded-sm {apkThumbLoaded.has(itemKey) ? '' : 'hidden'}" />
+									{/if}
+								</span>
+								<span class="truncate font-medium min-w-0 grow" title={item.name}>{displayName(item)}</span>
+								{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
+									<span class="text-[11px] px-1 py-0.5 rounded bg-white/5 text-zinc-500 shrink-0">Hidden</span>
+								{/if}
+							</Button>
+						{/each}
 					</div>
 				{/if}
-				<div class="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-1">
-					{#each section.items as item (item.path || item.name)}
-						{@const itemKey = item.path || item.name}
-						{@const isSelected = selectedKeys.has(itemKey)}
-						<Button
-							variant="raw"
-							size="none"
-							data-item-key={itemKey}
-							draggable="true"
-							ondragstart={(e) => startItemDrag(e, item, itemKey)}
-							ondragend={endItemDrag}
-							ondragover={(e) => item.isDirectory && handleDirectoryDragOver(e, item, itemKey)}
-							ondragleave={(e) => item.isDirectory && handleDirectoryDragLeave(e, itemKey)}
-							ondrop={(e) => item.isDirectory && handleDirectoryDrop(e, item)}
-							onclick={(e) => {
-								if (inMtp) stopMtpImages();
-								onItemClick(e, item, itemKey);
-							}}
-							onauxclick={(e) => {
-								if (e.button === 1) {
-									e.preventDefault();
-									e.stopPropagation();
-									if (inMtp) stopMtpImages();
-									onItemMiddleClick(e, item, itemKey);
-								}
-							}}
-							ondblclick={(e) => {
-								if (inMtp) stopMtpImages();
-								onItemDoubleClick(e, item);
-							}}
-							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
-							class="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left text-xs transition-colors outline-none {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'ring-2 ring-inset ring-sky-400 bg-sky-400/15' : ''}">
-							<span class="shrink-0 relative size-4 flex items-center justify-center text-zinc-400">
-								{#if !isApkFile(item) || !apkThumbLoaded.has(itemKey)}
-									{@html icons.material(item.name, "size-4", item.isDirectory ? true : false) || icons.get(item.icon || (item.isDirectory ? "folder" : isSupportedImage(item) ? "picture" : "textFile"), "size-4")}
-								{/if}
-								{#if isApkFile(item) && showApkIcons && (!inMtp || mtpImgLoaded.has(itemKey)) && !apkThumbErrors.has(itemKey)}
-									<img
-										src={getThumbnailUrl(item, directory)}
-										alt=""
-										loading="lazy"
-										decoding="async"
-										onload={() => apkThumbLoaded.add(itemKey)}
-										onerror={() => apkThumbErrors.add(itemKey)}
-										class="size-4 object-contain rounded-sm {apkThumbLoaded.has(itemKey) ? '' : 'hidden'}" />
-								{/if}
-							</span>
-							<span class="truncate font-medium min-w-0 grow" title={item.name}>{displayName(item)}</span>
-							{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
-								<span class="text-[11px] px-1 py-0.5 rounded bg-white/5 text-zinc-500 shrink-0">Hidden</span>
-							{/if}
-						</Button>
-					{/each}
-				</div>
 			{/each}
 		</div>
 	{:else}
@@ -1138,15 +1322,18 @@
 				</tr>
 			</thead>
 			<tbody class="divide-y divide-white/5">
-				{#each groupedSections as section (section.label)}
-					{#if section.label}
-						<tr class="bg-white/3">
+				{#if visibleRange.topPad > 0}
+					<tr><td colspan="5" style:height="{visibleRange.topPad}px" class="p-0 border-0"></td></tr>
+				{/if}
+				{#each visibleRows as row (row.key)}
+					{#if row.kind === "header"}
+						<tr class="bg-white/3" style:height="{row.h}px">
 							<td colspan="5" class="py-1.5 px-4 text-xs font-medium text-zinc-400">
-								{section.label} <span class="text-zinc-600 tabular-nums ml-1">{section.items.length}</span>
+								{row.label} <span class="text-zinc-600 tabular-nums ml-1">{row.count}</span>
 							</td>
 						</tr>
-					{/if}
-					{#each section.items as item (item.path || item.name)}
+					{:else}
+						{@const item = row.items[0]}
 						{@const itemKey = item.path || item.name}
 						{@const isSelected = selectedKeys.has(itemKey)}
 						<tr
@@ -1174,6 +1361,7 @@
 								onItemDoubleClick(e, item);
 							}}
 							oncontextmenu={(e) => onContextMenu(e, item.isDirectory ? "folder" : "file", item)}
+							style:height="{row.h}px"
 							class="cursor-pointer transition-colors {isSelected ? 'bg-white/15 text-white' : 'hover:bg-white/5 text-zinc-300'} {dropTargetKey === itemKey ? 'bg-sky-400/15 text-white' : ''}">
 							<td class="py-2 pl-4 pr-2 max-w-0 w-2/5">
 								<div class="flex items-center gap-3">
@@ -1185,7 +1373,6 @@
 											<img
 												src={getThumbnailUrl(item, directory)}
 												alt=""
-												loading="lazy"
 												decoding="async"
 												onload={() => apkThumbLoaded.add(itemKey)}
 												onerror={() => apkThumbErrors.add(itemKey)}
@@ -1209,8 +1396,11 @@
 								{item.isDirectory ? "—" : formatSize(item.size)}
 							</td>
 						</tr>
-					{/each}
+					{/if}
 				{/each}
+				{#if visibleRange.bottomPad > 0}
+					<tr><td colspan="5" style:height="{visibleRange.bottomPad}px" class="p-0 border-0"></td></tr>
+				{/if}
 			</tbody>
 		</table>
 	{/if}

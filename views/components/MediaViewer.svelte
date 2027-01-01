@@ -3,12 +3,20 @@
 	import icons from "#lib/icons";
 	import Button from "#lib/components/Button.svelte";
 	import Slider from "#lib/components/Slider.svelte";
-	import { isVideoFile } from "#lib/utils/media.js";
+	import {
+		isVideoFile,
+		isPlaylistFile,
+		matchSubtitles,
+		toWebVtt,
+		parseM3uPlaylist,
+	} from "#lib/utils/media.js";
+	import { mediaUrl as apiMediaUrl } from "#lib/utils/api.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { formatDuration, formatRatio } from "#lib/utils/format.js";
 	import {
 		getItemFullPath,
 		getRawFileUrl,
+		getMediaUrl,
 		isSupportedImage,
 		isAudioFile,
 		getAudioCoverUrl,
@@ -42,6 +50,19 @@
 	let altHeld = $state(false);
 	let audioCoverErr = $state(false);
 	let showPanel = $state(false);
+	let showPlaylist = $state(false);
+	let showSubs = $state(false);
+	let playlistData = $state({ isHls: false, isSegmentStream: false, entries: [] });
+	let playlistIndex = $state(0);
+	let playlistLoop = $state(false);
+	let playlistShuffle = $state(false);
+	let playlistFilter = $state("");
+	let playlistLoading = $state(false);
+	let playlistError = $state("");
+	let activeSubPath = $state("");
+	let subBlobUrl = $state("");
+	let subAutoAppliedFor = "";
+	let videoEl = $state(null);
 	let stageEl = $state(null);
 	let rootEl = $state(null);
 	let activePreset = $state("none");
@@ -106,7 +127,7 @@
 	});
 
 	const mediaList = $derived(
-		items.filter((entry) => entry && !entry.isDirectory && (isSupportedImage(entry) || isVideoFile(entry) || isAudioFile(entry))),
+		items.filter((entry) => entry && !entry.isDirectory && (isSupportedImage(entry) || isVideoFile(entry) || isAudioFile(entry) || isPlaylistFile(entry))),
 	);
 	const currentIndex = $derived.by(() => {
 		if (!item) return -1;
@@ -117,9 +138,38 @@
 	const canNext = $derived(currentIndex >= 0 && currentIndex < mediaList.length - 1);
 
 	const isImg = $derived(item ? isSupportedImage(item) : false);
+	const isPlaylist = $derived(item ? isPlaylistFile(item) : false);
 	const isVid = $derived(item ? isVideoFile(item) : false);
 	const isAud = $derived(item ? isAudioFile(item) : false);
 	const fullPath = $derived(item ? getItemFullPath(item, directory) : "");
+
+	const activePlaylistEntry = $derived(
+		isPlaylist && !playlistData.isSegmentStream ? playlistData.entries[playlistIndex] ?? null : null,
+	);
+	const activeVideoSrc = $derived.by(() => {
+		if (!item) return "";
+		if (isPlaylist) {
+			if (playlistData.isSegmentStream || !activePlaylistEntry) return getMediaUrl(item, directory);
+			return activePlaylistEntry.isRemote ? activePlaylistEntry.src : apiMediaUrl(activePlaylistEntry.src);
+		}
+		return getMediaUrl(item, directory);
+	});
+	const activeSubtitleTarget = $derived.by(() => {
+		if (isVid) return item;
+		if (isPlaylist && activePlaylistEntry) {
+			const name = activePlaylistEntry.src.split(/[\\/]/).filter(Boolean).at(-1) || activePlaylistEntry.title;
+			return { name, path: activePlaylistEntry.src };
+		}
+		return item;
+	});
+	const subtitleResults = $derived(isVid || isPlaylist ? matchSubtitles(activeSubtitleTarget, items) : { matched: [], all: [] });
+	const filteredPlaylistEntries = $derived.by(() => {
+		const q = playlistFilter.trim().toLowerCase();
+		return playlistData.entries
+			.map((entry, idx) => ({ entry, idx }))
+			.filter(({ entry }) => !q || entry.title.toLowerCase().includes(q) || entry.raw.toLowerCase().includes(q));
+	});
+	const canStepPlaylist = $derived(isPlaylist && !playlistData.isSegmentStream && playlistData.entries.length > 1);
 
 	const detailBits = $derived.by(() => {
 		if (!item) return [];
@@ -267,6 +317,109 @@
 		else apiOpenWithApp(fullPath, null).catch(() => {});
 	}
 
+	function revokeSubUrl() {
+		if (subBlobUrl) {
+			URL.revokeObjectURL(subBlobUrl);
+			subBlobUrl = "";
+		}
+	}
+
+	async function loadSubtitle(subItem) {
+		revokeSubUrl();
+		if (!subItem) {
+			activeSubPath = "";
+			return;
+		}
+		const targetPath = getItemFullPath(subItem, directory);
+		activeSubPath = targetPath;
+		try {
+			const res = await fetch(getRawFileUrl(subItem, directory));
+			if (!res.ok) return;
+			const raw = await res.text();
+			if (activeSubPath !== targetPath) return;
+			const ext = (subItem.name || "").split(".").pop() || "";
+			const vtt = toWebVtt(raw, ext);
+			const url = URL.createObjectURL(new Blob([vtt], { type: "text/vtt;charset=utf-8" }));
+			if (activeSubPath !== targetPath) {
+				URL.revokeObjectURL(url);
+				return;
+			}
+			subBlobUrl = url;
+			if (videoEl?.textTracks?.[0]) videoEl.textTracks[0].mode = "showing";
+		} catch {}
+	}
+
+	function stepPlaylist(delta) {
+		const len = playlistData.entries.length;
+		if (!len) return;
+		if (playlistShuffle && len > 1) {
+			let next = playlistIndex;
+			while (next === playlistIndex) next = Math.floor(Math.random() * len);
+			playlistIndex = next;
+			return;
+		}
+		const next = playlistIndex + delta;
+		if (next >= len) {
+			if (playlistLoop) playlistIndex = 0;
+		} else if (next < 0) {
+			if (playlistLoop) playlistIndex = len - 1;
+		} else {
+			playlistIndex = next;
+		}
+	}
+
+	$effect(() => {
+		const cur = item;
+		if (!cur || !isPlaylistFile(cur)) {
+			playlistData = { isHls: false, isSegmentStream: false, entries: [] };
+			playlistIndex = 0;
+			playlistError = "";
+			playlistLoading = false;
+			showPlaylist = false;
+			return;
+		}
+		let alive = true;
+		playlistLoading = true;
+		playlistError = "";
+		playlistIndex = 0;
+		showPlaylist = true;
+		const srcPath = getItemFullPath(cur, directory);
+		const baseDir = srcPath.replace(/[\\/][^\\/]+$/, "") || "/";
+		fetch(getRawFileUrl(cur, directory))
+			.then((r) => {
+				if (!r.ok) throw new Error(`Unable to read playlist (${r.status})`);
+				return r.text();
+			})
+			.then((txt) => {
+				if (!alive) return;
+				playlistData = parseM3uPlaylist(txt, baseDir);
+			})
+			.catch((err) => {
+				if (alive) playlistError = err.message || "Failed to load playlist";
+			})
+			.finally(() => {
+				if (alive) playlistLoading = false;
+			});
+		return () => {
+			alive = false;
+		};
+	});
+
+	$effect(() => {
+		const target = activeSubtitleTarget;
+		const key = target ? target.path || target.name : "";
+		if (!key || (!isVid && !isPlaylist)) {
+			subAutoAppliedFor = "";
+			revokeSubUrl();
+			activeSubPath = "";
+			return;
+		}
+		if (subAutoAppliedFor === key) return;
+		subAutoAppliedFor = key;
+		const best = subtitleResults.matched[0]?.item ?? null;
+		loadSubtitle(best);
+	});
+
 	$effect(() => {
 		item?.path;
 		resetTransform();
@@ -280,6 +433,7 @@
 				return;
 			}
 			if (e.type !== "keydown") return;
+			if (e.target?.closest?.("input, textarea")) return;
 			if (e.key === "Escape") {
 				e.preventDefault();
 				onClose();
@@ -307,6 +461,9 @@
 			} else if (isImg && e.key.toLowerCase() === "e") {
 				e.preventDefault();
 				showPanel = !showPanel;
+			} else if ((isVid || isPlaylist) && e.key.toLowerCase() === "c") {
+				e.preventDefault();
+				showSubs = !showSubs;
 			}
 		};
 		const onBlur = () => {
@@ -317,6 +474,7 @@
 		window.addEventListener("keyup", onKey);
 		window.addEventListener("blur", onBlur);
 		return () => {
+			revokeSubUrl();
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("keyup", onKey);
 			window.removeEventListener("blur", onBlur);
@@ -367,6 +525,16 @@
 			</div>
 
 			<div class="flex items-center gap-1 shrink-0">
+				{#if isVid || isPlaylist}
+					<Button variant={showSubs ? "primary" : "icon-ghost"} size="icon-sm" aria-label="Subtitles" title="Subtitles (C)" onclick={() => (showSubs = !showSubs)}>
+						{@html icons.get("captions", "size-4")}
+					</Button>
+				{/if}
+				{#if isPlaylist}
+					<Button variant={showPlaylist ? "primary" : "icon-ghost"} size="icon-sm" aria-label="Playlist" title="Toggle playlist" onclick={() => (showPlaylist = !showPlaylist)}>
+						{@html icons.get("lines3", "size-4")}
+					</Button>
+				{/if}
 				{#if isImg}
 					<Button variant={showPanel ? "primary" : "icon-ghost"} size="icon-sm" aria-label="Preview adjustments" title="Adjustments (E)" onclick={() => (showPanel = !showPanel)}>
 						{@html icons.get("adjustments", "size-4")}
@@ -414,19 +582,24 @@
 					</Button>
 				{/if}
 
-				{#if isVid}
+				{#if isVid || isPlaylist}
 					<div class="relative w-full h-full flex items-center justify-center">
 						<video
-							src={getRawFileUrl(item, directory)}
+							bind:this={videoEl}
+							src={activeVideoSrc}
 							controls
 							autoplay
-							preload="metadata"
+							preload="auto"
 							playsinline
-							aria-label={item.name}
+							aria-label={activePlaylistEntry?.title || item.name}
+							onended={() => {
+								if (canStepPlaylist) stepPlaylist(1);
+							}}
 							onloadedmetadata={(e) => {
 								const v = e.currentTarget;
 								videoMeta = { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
 								videoNoTrack = v.videoWidth === 0 && v.videoHeight === 0;
+								if (v.textTracks?.[0] && subBlobUrl) v.textTracks[0].mode = "showing";
 							}}
 							onloadeddata={(e) => {
 								const v = e.currentTarget;
@@ -436,7 +609,11 @@
 								}
 							}}
 							class="w-full h-full max-w-[96%] max-h-[94%] rounded-xl bg-black object-contain shadow-2xl">
-							<track kind="captions" />
+							{#if subBlobUrl}
+								<track kind="subtitles" src={subBlobUrl} label="Subtitle" default />
+							{:else}
+								<track kind="captions" />
+							{/if}
 						</video>
 						{#if videoNoTrack}
 							<div class="absolute inset-0 pointer-events-none flex items-center justify-center">
@@ -480,7 +657,7 @@
 							<div class="text-sm font-medium text-white truncate">{item.name}</div>
 							<div class="text-xs text-zinc-400 mt-0.5 tabular-nums">{formatSize(item.size)}</div>
 						</div>
-						<audio src={getRawFileUrl(item, directory)} controls autoplay class="w-full">
+						<audio src={getMediaUrl(item, directory)} controls autoplay preload="auto" class="w-full">
 							<track kind="captions" />
 						</audio>
 					</div>
@@ -511,6 +688,177 @@
 					{/if}
 				{/if}
 			</div>
+
+			{#if (isVid || isPlaylist) && showSubs}
+				<aside class="w-80 shrink-0 border-l border-white/5 bg-zinc-950/75 backdrop-blur-2xl p-3.5 flex flex-col gap-3 overflow-hidden text-xs select-none">
+					<div class="flex items-center justify-between gap-2 px-1">
+						<div class="flex items-center gap-2 min-w-0">
+							<span class="text-zinc-300 shrink-0">{@html icons.get("captions", "size-4")}</span>
+							<span class="text-xs font-medium text-zinc-100 truncate">Subtitles</span>
+							<span class="text-[11px] px-2 py-0.5 rounded-full bg-white/8 text-zinc-400 tabular-nums shrink-0">{subtitleResults.all.length}</span>
+						</div>
+						<Button variant="icon-ghost" size="icon-xs" aria-label="Close subtitles" title="Close" onclick={() => (showSubs = false)}>
+							{@html icons.get("x", "size-3.5")}
+						</Button>
+					</div>
+
+					<div class="flex flex-col gap-2 overflow-y-auto pr-0.5 grow min-h-0">
+						<Button
+							variant="raw"
+							size="none"
+							onclick={() => loadSubtitle(null)}
+							class="w-full px-3.5 py-2.5 rounded-2xl border border-white/5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer {!activeSubPath ? 'bg-white/15 text-white' : 'bg-white/3 hover:bg-white/8 text-zinc-300'}">
+							<span class="font-medium">Off</span>
+							{#if !activeSubPath}
+								<span class="shrink-0 text-white">{@html icons.get("check", "size-3.5")}</span>
+							{/if}
+						</Button>
+
+						{#if subtitleResults.matched.length > 0}
+							<div class="flex flex-col gap-1.5 rounded-2xl bg-white/3 border border-white/5 p-2.5">
+								<span class="text-[11px] uppercase tracking-wider text-zinc-500 font-medium px-1">Auto-matched</span>
+								<div class="flex flex-col gap-0.5">
+									{#each subtitleResults.matched as sub (sub.item.path || sub.item.name)}
+										{@const subPath = getItemFullPath(sub.item, directory)}
+										{@const isActive = activeSubPath === subPath}
+										<Button
+											variant="raw"
+											size="none"
+											onclick={() => loadSubtitle(sub.item)}
+											class="w-full px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer {isActive ? 'bg-white/15 text-white' : 'bg-white/3 hover:bg-white/10 text-zinc-300'}">
+											<span class="truncate font-medium min-w-0">{sub.item.name}</span>
+											<div class="flex items-center gap-1.5 shrink-0">
+												{#if sub.lang}
+													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-200">{sub.lang}</span>
+												{/if}
+												{#if isActive}
+													<span class="text-white">{@html icons.get("check", "size-3.5")}</span>
+												{/if}
+											</div>
+										</Button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						<div class="flex flex-col gap-1.5 rounded-2xl bg-white/3 border border-white/5 p-2.5">
+							<span class="text-[11px] uppercase tracking-wider text-zinc-500 font-medium px-1">All in folder</span>
+							{#if subtitleResults.all.length === 0}
+								<div class="px-2 py-6 text-center flex flex-col items-center gap-2 text-zinc-500">
+									<span class="size-9 rounded-full bg-white/5 flex items-center justify-center">{@html icons.get("captions", "size-4")}</span>
+									<span>No subtitle files found in this folder</span>
+									<span class="text-[11px] text-zinc-600">.srt · .vtt · .ass · .ssa · .sub · .sbv</span>
+								</div>
+							{:else}
+								<div class="flex flex-col gap-0.5">
+									{#each subtitleResults.all as sub (sub.item.path || sub.item.name)}
+										{@const subPath = getItemFullPath(sub.item, directory)}
+										{@const isActive = activeSubPath === subPath}
+										<Button
+											variant="raw"
+											size="none"
+											onclick={() => loadSubtitle(sub.item)}
+											class="w-full px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer {isActive ? 'bg-white/15 text-white' : 'bg-white/3 hover:bg-white/10 text-zinc-300'}">
+											<span class="truncate min-w-0">{sub.item.name}</span>
+											<div class="flex items-center gap-1.5 shrink-0">
+												{#if sub.lang}
+													<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300">{sub.lang}</span>
+												{/if}
+												{#if isActive}
+													<span class="text-white">{@html icons.get("check", "size-3.5")}</span>
+												{/if}
+											</div>
+										</Button>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					</div>
+				</aside>
+			{/if}
+
+			{#if isPlaylist && showPlaylist}
+				<aside class="w-80 shrink-0 border-l border-white/5 bg-zinc-950/75 backdrop-blur-2xl p-3.5 flex flex-col gap-3 overflow-hidden text-xs select-none">
+					<div class="flex items-center justify-between gap-2 px-1">
+						<div class="flex items-center gap-2 min-w-0">
+							<span class="text-zinc-300 shrink-0">{@html icons.get("lines3", "size-4")}</span>
+							<span class="text-xs font-medium text-zinc-100 truncate">{playlistData.isHls ? "HLS Playlist" : "Playlist"}</span>
+							<span class="text-[11px] px-2 py-0.5 rounded-full bg-white/8 text-zinc-400 tabular-nums shrink-0">{playlistData.entries.length}</span>
+						</div>
+						<Button variant="icon-ghost" size="icon-xs" aria-label="Close playlist" title="Close" onclick={() => (showPlaylist = false)}>
+							{@html icons.get("x", "size-3.5")}
+						</Button>
+					</div>
+
+					<div class="flex items-center gap-1.5">
+						{#if canStepPlaylist}
+							<Button variant="pill" size="xs" class="grow border border-white/5" onclick={() => stepPlaylist(-1)}>
+								{@html icons.get("chevronLeft", "size-3.5")}
+								<span>Prev</span>
+							</Button>
+							<Button variant="pill" size="xs" class="grow border border-white/5" onclick={() => stepPlaylist(1)}>
+								<span>Next</span>
+								{@html icons.get("chevronRight", "size-3.5")}
+							</Button>
+						{/if}
+						<Button variant={playlistLoop ? "pill-primary" : "icon"} size="icon-sm" title="Loop playlist" aria-label="Loop playlist" onclick={() => (playlistLoop = !playlistLoop)}>
+							{@html icons.get("rotate", "size-3.5")}
+						</Button>
+						<Button variant={playlistShuffle ? "pill-primary" : "icon"} size="icon-sm" title="Shuffle playlist" aria-label="Shuffle playlist" onclick={() => (playlistShuffle = !playlistShuffle)}>
+							{@html icons.get("trending", "size-3.5")}
+						</Button>
+					</div>
+
+					<div class="relative flex items-center">
+						<span class="pointer-events-none absolute left-3 text-zinc-500">{@html icons.get("search", "size-3.5")}</span>
+						<input
+							type="text"
+							bind:value={playlistFilter}
+							placeholder="Filter tracks…"
+							class="w-full pl-8 pr-3 py-2 rounded-full bg-white/5 border border-white/5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/15 transition-colors" />
+					</div>
+
+					<div class="grow min-h-0 overflow-y-auto flex flex-col gap-0.5 pr-0.5">
+						{#if playlistLoading}
+							<div class="py-10 text-center text-zinc-500">Loading playlist…</div>
+						{:else if playlistError}
+							<div class="rounded-2xl bg-rose-500/10 border border-rose-500/20 px-3.5 py-3 text-rose-200">{playlistError}</div>
+						{:else if filteredPlaylistEntries.length === 0}
+							<div class="py-10 text-center text-zinc-500">No matching playlist items</div>
+						{:else}
+							{#each filteredPlaylistEntries as row (row.idx)}
+								{@const isCurrent = playlistIndex === row.idx && !playlistData.isSegmentStream}
+								<Button
+									variant="raw"
+									size="none"
+									onclick={() => {
+										if (!playlistData.isSegmentStream) playlistIndex = row.idx;
+									}}
+									class="w-full px-3 py-2.5 rounded-sm first:rounded-t-2xl last:rounded-b-2xl flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer {isCurrent ? 'bg-white/15 text-white' : 'bg-white/3 hover:bg-white/10 text-zinc-300'}">
+									<div class="flex items-center gap-2.5 min-w-0">
+										<span class="size-6 rounded-full flex items-center justify-center shrink-0 text-[11px] tabular-nums {isCurrent ? 'bg-white/15 text-white' : 'bg-white/5 text-zinc-500'}">
+											{#if isCurrent}
+												{@html icons.get("play", "size-3 fill-current")}
+											{:else}
+												{row.idx + 1}
+											{/if}
+										</span>
+										<div class="flex flex-col min-w-0">
+											<span class="truncate font-medium">{row.entry.title}</span>
+											{#if row.entry.meta}
+												<span class="text-[11px] text-zinc-500 truncate">{row.entry.meta}</span>
+											{/if}
+										</div>
+									</div>
+									{#if row.entry.duration != null}
+										<span class="text-[11px] text-zinc-500 tabular-nums shrink-0">{formatDuration(row.entry.duration, true)}</span>
+									{/if}
+								</Button>
+							{/each}
+						{/if}
+					</div>
+				</aside>
+			{/if}
 
 			{#if isImg && showPanel}
 				<aside class="w-80 shrink-0 border-l border-white/5 bg-zinc-950/85 backdrop-blur-xl p-4 flex flex-col gap-4 overflow-y-auto text-xs select-none">

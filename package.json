@@ -11,7 +11,7 @@
         "clean": "rm -rf ./public/assets/tailwind.css && rm -rf ./.svelte-kit && rm -rf ./tauri/target && rm -rf ./native/target && rm -rf ./core/target",
         "dev": "nodemon ./src/app.js & vite dev",
         "views:dev": "vite dev",
-        "views:build": "vite build",
+        "views:build": "npm run tw:build && vite build",
         "views:watch": "vite build --watch",
         "tauri:dev": "node scripts/tauri.js dev",
         "tauri:build": "node scripts/tauri.js build",

@@ -28,6 +28,8 @@ const ACTION_LABELS = {
 	"new-file": "Creating file",
 	upload: "Uploading",
 	download: "Downloading",
+	"quickshare-send": "Sending via Quick Share",
+	"quickshare-receive": "Receiving via Quick Share",
 };
 
 function getOperationTitle(action, paths, name) {

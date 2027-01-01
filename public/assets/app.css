@@ -49,6 +49,12 @@ body {
 	display: none;
 }
 
+@supports (corner-shape: squircle) {
+	[class*="rounded-"]:not([class*="rounded-full"]):not([class*="rounded-none"]) {
+		corner-shape: squircle;
+	}
+}
+
 @font-face {
 	font-family: "OPSans";
 	font-style: normal;

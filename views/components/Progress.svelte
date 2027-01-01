@@ -13,8 +13,8 @@
 
 <div role="progressbar" aria-valuemin="0" aria-valuemax={max} aria-valuenow={Math.round(ratio * max)} bind:clientWidth={containerWidth} class="relative w-full h-3 flex items-center select-none {className}">
 	{#if pct >= 100 || paused}
-		<div class="bg-white rounded-full transition-all duration-150" style:height="{strokeWidth}px; width: {paused ? pct : '100'}%;"></div>
-		<div class="bg-white/5 rounded-full" style:height="{strokeWidth}px; width: {paused ? max-pct : '0'}%;"></div>
+		<div class="bg-white rounded-full transition-all duration-150" style:height="{strokeWidth}px" style:width="{paused ? pct : 100}%"></div>
+		<div class="bg-white/5 rounded-full" style:height="{strokeWidth}px" style:width="{paused ? 100 - pct : 0}%"></div>
 	{:else}
 		{#if pct > 0}
 			<div class="relative h-full overflow-hidden flex items-center shrink-0 transition-[width] duration-150 ease-out" style:width="{pct}%">

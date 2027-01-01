@@ -1,4 +1,5 @@
 <script>
+	import { tick } from "svelte";
 	import icons from "#lib/icons";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
@@ -27,6 +28,9 @@
 	let manageMode = $state(false);
 	let showBinPicker = $state(false);
 	let recentIds = $state(new Set());
+	let searchInputEl = $state(null);
+	let listEl = $state(null);
+	let activeIndex = $state(0);
 
 	const canOpenFile = $derived(Boolean(filePath));
 
@@ -34,6 +38,7 @@
 		if (!open) return;
 		workingList = [...associatedApps];
 		search = "";
+		activeIndex = 0;
 		setAsDefault = false;
 		showBinPicker = false;
 		manageMode = !filePath;
@@ -44,7 +49,48 @@
 				.then((apps) => (installedApps = apps))
 				.finally(() => (loading = false));
 		}
+		tick().then(() => searchInputEl?.focus());
 	});
+
+	$effect(() => {
+		if (!open) return;
+		manageMode;
+		search;
+		activeIndex = 0;
+	});
+
+	$effect(() => {
+		if (!open) return;
+		const len = (manageMode ? filteredInstalled : filteredPicker).length;
+		if (len === 0) activeIndex = 0;
+		else if (activeIndex >= len) activeIndex = len - 1;
+	});
+
+	function scrollActiveIntoView(idx) {
+		tick().then(() => {
+			listEl?.querySelector(`[data-app-idx="${idx}"]`)?.scrollIntoView({ block: "nearest" });
+		});
+	}
+
+	function handleSearchKeydown(e) {
+		const list = manageMode ? filteredInstalled : filteredPicker;
+		if (!list.length) return;
+		if (e.key === "ArrowDown") {
+			e.preventDefault();
+			activeIndex = Math.min(list.length - 1, activeIndex + 1);
+			scrollActiveIntoView(activeIndex);
+		} else if (e.key === "ArrowUp") {
+			e.preventDefault();
+			activeIndex = Math.max(0, activeIndex - 1);
+			scrollActiveIntoView(activeIndex);
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			const target = list[activeIndex];
+			if (!target) return;
+			if (manageMode) addApp(target);
+			else openWith(target);
+		}
+	}
 
 	const filteredPicker = $derived.by(() => {
 		const q = search.trim().toLowerCase();
@@ -175,22 +221,26 @@
 			<div class="flex flex-col gap-2 min-h-0 overflow-hidden bg-zinc-950/40 rounded-xl p-3">
 				<span class="text-xs text-zinc-400 px-1">Installed applications</span>
 				<input
+					bind:this={searchInputEl}
 					type="text"
 					placeholder="Search apps…"
 					bind:value={search}
+					onkeydown={handleSearchKeydown}
 					class="w-full px-3 py-2 rounded-lg bg-white/5 text-xs text-zinc-200 placeholder:text-zinc-500 outline-none focus:bg-white/10 transition-colors" />
-				<div use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
+				<div bind:this={listEl} use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
 					{#if loading}
 						<div class="m-auto text-zinc-500 py-8">Scanning installed apps…</div>
 					{:else if filteredInstalled.length === 0}
 						<div class="m-auto text-zinc-500 py-8">No applications found</div>
 					{:else}
-						{#each filteredInstalled as app (app.id)}
+						{#each filteredInstalled as app, idx (app.id)}
 							<Button
 								variant="raw"
 								size="none"
+								data-app-idx={idx}
+								onmouseenter={() => (activeIndex = idx)}
 								onclick={() => addApp(app)}
-								class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/8 text-left transition-colors cursor-pointer">
+								class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl text-left transition-colors cursor-pointer {idx === activeIndex ? 'bg-white/12 ring-1 ring-inset ring-white/15' : 'bg-white/3 hover:bg-white/8'}">
 								<div class="flex flex-col min-w-0">
 									<span class="text-zinc-200 truncate">{app.name}</span>
 									<span class="text-xs text-zinc-500 truncate">{app.command}</span>
@@ -205,25 +255,29 @@
 	{:else}
 		<div class="flex flex-col p-3 gap-2 min-h-0 grow overflow-hidden">
 			<input
+				bind:this={searchInputEl}
 				type="text"
 				placeholder="Search installed apps…"
 				bind:value={search}
+				onkeydown={handleSearchKeydown}
 				class="w-full px-3 py-2 rounded-lg bg-white/5 text-xs text-zinc-200 placeholder:text-zinc-500 outline-none focus:bg-white/10 transition-colors" />
-			<div use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
+			<div bind:this={listEl} use:hoverScroll class="overflow-y-auto flex flex-col gap-1 grow pr-1">
 				{#if loading}
 					<div class="m-auto text-zinc-500 py-8">Scanning installed apps…</div>
 				{:else if filteredPicker.length === 0}
 					<div class="m-auto text-zinc-500 py-8">No applications found</div>
 				{:else}
-					{#each filteredPicker as app (app.id)}
+					{#each filteredPicker as app, idx (app.id)}
 						{@const isDefault = associatedApps[0]?.id === app.id}
 						{@const isRecent = recentIds.has(app.id)}
 						<Button
 							variant="raw"
 							size="none"
+							data-app-idx={idx}
 							disabled={openingId !== null}
+							onmouseenter={() => (activeIndex = idx)}
 							onclick={() => openWith(app)}
-							class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/3 hover:bg-white/8 text-left transition-colors cursor-pointer disabled:opacity-50">
+							class="group w-full flex items-center justify-between gap-2 px-3 py-2 rounded-sm first:rounded-t-xl last:rounded-b-xl text-left transition-colors cursor-pointer disabled:opacity-50 {idx === activeIndex ? 'bg-white/12 ring-1 ring-inset ring-white/15' : 'bg-white/3 hover:bg-white/8'}">
 							<div class="flex items-center gap-2.5 min-w-0">
 								<span class="shrink-0 text-zinc-400">{@html icons.get("urlLink", "size-3.5")}</span>
 								<div class="flex flex-col min-w-0">

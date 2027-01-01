@@ -1377,6 +1377,19 @@ fn is_terminal_editor(bin: &str, id: &str) -> bool {
         "nvim" | "neovim" | "vim" | "vi" | "nano" | "micro" | "hx" | "helix" | "kak"
     ) || matches!(id_base.as_str(), "nvim" | "neovim" | "vim" | "nano" | "micro" | "helix")
 }
+fn spawn_reaped(mut cmd: Command) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
     let mut target = path.clone();
     if let Some(arch) = parse_archive_path(&path) {
@@ -1441,25 +1454,30 @@ pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -
         };
         launch_cmd.push(target.clone());
         let args = terminal_exec_args(&term, &dir, &launch_cmd);
-        Command::new(&term)
-            .args(&args)
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to launch {term}: {e}"))?;
+        let mut c = Command::new(&term);
+        c.args(&args).current_dir(&dir);
+        spawn_reaped(c).map_err(|e| format!("Failed to launch {term}: {e}"))?;
     } else if id.ends_with(".desktop") {
         let app_id = id.trim_end_matches(".desktop");
-        Command::new("gtk-launch").args([app_id, &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut c = Command::new("gtk-launch");
+        c.args([app_id, &target]);
+        spawn_reaped(c)?;
     } else if cfg!(target_os = "windows") && cmd.starts_with("shell:") {
-        Command::new("cmd").args(["/c", "start", "", cmd, &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut c = Command::new("cmd");
+        c.args(["/c", "start", "", cmd, &target]);
+        spawn_reaped(c)?;
     } else if let Some((bin, args)) = parts.split_first() {
-        Command::new(bin).args(args).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut c = Command::new(bin);
+        c.args(args).arg(&target);
+        spawn_reaped(c)?;
     } else if cfg!(target_os = "windows") {
-        Command::new("cmd").args(["/c", "start", "", &target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut c = Command::new("cmd");
+        c.args(["/c", "start", "", &target]);
+        spawn_reaped(c)?;
     } else {
-        Command::new("xdg-open").arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut c = Command::new("xdg-open");
+        c.arg(&target);
+        spawn_reaped(c)?;
     }
     Ok(json!({ "ok": true }))
 }
@@ -1489,43 +1507,25 @@ pub fn run_executable(path: String) -> Result<Value, String> {
             }
         }
         if matches!(ext.as_str(), "sh" | "bash") {
-            Command::new("sh")
-                .arg(target)
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to run script: {e}"))?;
+            let mut c = Command::new("sh");
+            c.arg(target).current_dir(cwd);
+            spawn_reaped(c).map_err(|e| format!("Failed to run script: {e}"))?;
         } else {
-            Command::new(target)
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to execute: {e}"))?;
+            let mut c = Command::new(target);
+            c.current_dir(cwd);
+            spawn_reaped(c).map_err(|e| format!("Failed to execute: {e}"))?;
         }
     }
     #[cfg(windows)]
     {
         if matches!(ext.as_str(), "bat" | "cmd") {
-            Command::new("cmd")
-                .args(["/c", &path])
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to run script: {e}"))?;
+            let mut c = Command::new("cmd");
+            c.args(["/c", &path]).current_dir(cwd);
+            spawn_reaped(c).map_err(|e| format!("Failed to run script: {e}"))?;
         } else {
-            Command::new(target)
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to execute: {e}"))?;
+            let mut c = Command::new(target);
+            c.current_dir(cwd);
+            spawn_reaped(c).map_err(|e| format!("Failed to execute: {e}"))?;
         }
     }
     Ok(json!({ "ok": true }))
@@ -1881,27 +1881,17 @@ pub fn open_terminal(state: State<'_, AppState>, path: String, preferred: Option
                 shell_cmd,
             ];
             let args = terminal_exec_args(&chosen, &home, &cmd);
-            Command::new(&chosen)
-                .args(&args)
-                .current_dir(&home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
+            let mut c = Command::new(&chosen);
+            c.args(&args).current_dir(&home);
+            spawn_reaped(c).map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
             return Ok(json!({ "ok": true, "terminal": chosen, "mode": "adb-shell" }));
         }
         Err(e) => return Err(e),
     };
     let args = terminal_exec_args(&chosen, &local_dir, &[]);
-    Command::new(&chosen)
-        .args(&args)
-        .current_dir(&local_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
+    let mut c = Command::new(&chosen);
+    c.args(&args).current_dir(&local_dir);
+    spawn_reaped(c).map_err(|e| format!("Failed to launch {chosen}: {e}"))?;
     Ok(json!({ "ok": true, "terminal": chosen, "mountedPath": local_dir }))
 }
 pub fn clipboard_copy(paths: Vec<String>) -> Result<Value, String> {

@@ -3,6 +3,15 @@
 fn main() {
     #[cfg(target_os = "linux")]
     unsafe {
+        if std::env::var_os("JSC_useFTLJIT").is_none() {
+            std::env::set_var("JSC_useFTLJIT", "0");
+        }
+        if std::env::var_os("JSC_useOMGJIT").is_none() {
+            std::env::set_var("JSC_useOMGJIT", "0");
+        }
+        if std::env::var_os("WEBKIT_DISABLE_MEMORY_ATTRIBUTION").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_MEMORY_ATTRIBUTION", "1");
+        }
         std::env::set_var("GTK_OVERLAY_SCROLLING", "1");
         if std::env::var_os("WEBKIT_GST_DMABUF_SINK_DISABLED").is_none() {
             std::env::set_var("WEBKIT_GST_DMABUF_SINK_DISABLED", "1");

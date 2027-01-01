@@ -21,6 +21,36 @@ async function tauriListen(event, handler) {
 	return window.__TAURI__.event.listen(event, handler);
 }
 
+let mediaStreamInfo = null;
+let mediaStreamPromise = null;
+
+function ensureMediaStream() {
+	if (!isTauri || mediaStreamInfo || mediaStreamPromise) return mediaStreamPromise;
+	mediaStreamPromise = tauriInvoke("media_stream_info")
+		.then((info) => {
+			if (info?.port && info?.token) mediaStreamInfo = info;
+			return mediaStreamInfo;
+		})
+		.catch(() => null)
+		.finally(() => {
+			mediaStreamPromise = null;
+		});
+	return mediaStreamPromise;
+}
+
+if (isTauri) ensureMediaStream();
+
+function mediaUrl(filePath) {
+	if (!isTauri) return fileUrl(filePath);
+	const raw = String(filePath || "");
+	if (/^\/(?:mtp|adb|docker|vhd)(?:\/|$)/.test(raw)) return fileUrl(raw);
+	if (mediaStreamInfo?.port && mediaStreamInfo?.token) {
+		return `http://127.0.0.1:${mediaStreamInfo.port}/media?token=${encodeURIComponent(mediaStreamInfo.token)}&path=${encodeURIComponent(raw)}`;
+	}
+	ensureMediaStream();
+	return fileUrl(raw);
+}
+
 function fileUrl(filePath, extra = "") {
 	const encoded = encodeURIComponent(filePath);
 	if (isTauri) return `${FILE_PROTO}/file?path=${encoded}${extra}`;
@@ -56,4 +86,4 @@ async function apiPlacesPost(body) {
 	return data;
 }
 
-export { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, thumbUrl, coverUrl, apiPlacesGet, apiPlacesPost };
+export { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, mediaUrl, ensureMediaStream, thumbUrl, coverUrl, apiPlacesGet, apiPlacesPost };

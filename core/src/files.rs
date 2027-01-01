@@ -179,7 +179,11 @@ pub async fn files_list(state: State<'_, AppState>, dir: String) -> Result<Value
             let full_str = full.to_string_lossy().into_owned();
             let lmeta = fs::symlink_metadata(&full).ok();
             let is_sym = lmeta.as_ref().map(|m| m.file_type().is_symlink()).unwrap_or(false);
-            let meta = fs::metadata(&full).ok().or(lmeta);
+            let meta = if is_sym {
+                fs::metadata(&full).ok().or(lmeta)
+            } else {
+                lmeta
+            };
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let ext = full.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             let mime = if ext == "ts" && meta.as_ref().map(|m| m.is_file()).unwrap_or(false) {
@@ -1558,7 +1562,7 @@ pub async fn video_preview_frames(
             return Ok(Vec::new());
         }
         let _ = fs::create_dir_all(&thumbs_dir);
-        let content_hash = file_content_hash(&src, meta.len())
+        let content_hash = cached_content_hash(&src, &meta)
             .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", path, meta.len())));
         use base64::Engine;
         let mut frames = Vec::with_capacity(positions.len());
@@ -1571,14 +1575,25 @@ pub async fn video_preview_frames(
                 _ => {
                     let ts = format!("{:.3}", duration * clamped);
                     let part = out.with_extension(format!("{}.{}.part", std::process::id(), now_ms()));
-                    let ok = Command::new("ffmpeg")
-                        .args(["-v", "error", "-y", "-ss", &ts, "-i"])
-                        .arg(&src)
-                        .args(["-vf", "scale=240:-2", "-q:v", "6", "-frames:v", "1", "-f", "image2"])
-                        .arg(&part)
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
+                    let ok = with_thumb_slot(|| {
+                        let run = |skip_nokey: bool| {
+                            let mut cmd = Command::new("ffmpeg");
+                            cmd.args(["-v", "error", "-y", "-threads", "1", "-noaccurate_seek"]);
+                            if skip_nokey {
+                                cmd.args(["-skip_frame", "nokey"]);
+                            }
+                            cmd.args(["-ss", &ts, "-i"])
+                                .arg(&src)
+                                .args(["-an", "-sn", "-dn", "-vf", "scale=240:-2", "-q:v", "6", "-frames:v", "1", "-f", "image2"])
+                                .arg(&part)
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null());
+                            cmd.status().map(|s| s.success()).unwrap_or(false)
+                                && fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false)
+                        };
+                        run(true) || run(false)
+                    });
                     if !ok {
                         let _ = fs::remove_file(&part);
                         continue;
@@ -2088,29 +2103,160 @@ fn extract_apk_icon(src: &Path, out: &Path) -> bool {
     false
 }
 
+fn cached_content_hash(path: &Path, meta: &fs::Metadata) -> Result<String, String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::UNIX_EPOCH;
+    static HASH_CACHE: OnceLock<Mutex<HashMap<(String, u64, u128), String>>> = OnceLock::new();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let len = meta.len();
+    let key = (path.to_string_lossy().into_owned(), len, mtime_ns);
+    let cache = HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+    let hash = file_content_hash(path, len)?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16384 {
+            guard.clear();
+        }
+        guard.insert(key, hash.clone());
+    }
+    Ok(hash)
+}
+
+fn with_thumb_slot<R>(f: impl FnOnce() -> R) -> R {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    const MAX_SLOTS: usize = 2;
+    static SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    let (lock, cvar) = SEM.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= MAX_SLOTS {
+        active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    drop(active);
+    let res = f();
+    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *active = active.saturating_sub(1);
+    cvar.notify_one();
+    res
+}
+
+fn with_image_slot<R>(f: impl FnOnce() -> R) -> R {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    const MAX_SLOTS: usize = 8;
+    static SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    let (lock, cvar) = SEM.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *active >= MAX_SLOTS {
+        active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    *active += 1;
+    drop(active);
+    let res = f();
+    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *active = active.saturating_sub(1);
+    cvar.notify_one();
+    res
+}
+
+fn image_async_sem() -> &'static Arc<tokio::sync::Semaphore> {
+    use std::sync::OnceLock;
+    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| {
+        let n = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(4)
+            .clamp(4, 8);
+        Arc::new(tokio::sync::Semaphore::new(n))
+    })
+}
+
+fn video_async_sem() -> &'static Arc<tokio::sync::Semaphore> {
+    use std::sync::OnceLock;
+    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(2)))
+}
+
+fn is_direct_thumb_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "jfif" | "webp" | "gif" | "avif" | "apng" | "bmp" | "ico")
+}
+
+fn is_image_thumb_query(raw_query: &str) -> bool {
+    for (k, v) in url::form_urlencoded::parse(raw_query.as_bytes()) {
+        if k == "path" {
+            let ext = Path::new(v.as_ref())
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            return !ext.is_empty() && !is_video_ext(&ext) && !is_audio_ext(&ext) && ext != "apk" && is_image_ext(&ext);
+        }
+    }
+    false
+}
+
+fn has_vipsthumbnail() -> bool {
+    use std::sync::OnceLock;
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        Command::new("vipsthumbnail")
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
 fn build_thumb(src: &Path, out: &Path, is_video: bool, is_audio: bool) -> bool {
     let part = out.with_extension(format!("{}.{}.part", std::process::id(), now_ms()));
-    let run = |extra: &[&str]| -> bool {
-        let mut args = vec!["-v", "error", "-y"];
-        args.extend_from_slice(extra);
-        args.push("-i");
-        let src_s = src.to_string_lossy().into_owned();
-        args.push(&src_s);
-        if is_audio {
-            args.push("-an");
-        }
-        args.extend_from_slice(&["-vf", "scale=320:-2", "-q:v", "5", "-frames:v", "1", "-f", "image2"]);
-        let part_s = part.to_string_lossy().into_owned();
-        args.push(&part_s);
-        let ok = Command::new("ffmpeg")
-            .args(&args)
-            .output()
-            .map(|o| o.status.success())
+    if !is_video && !is_audio && has_vipsthumbnail() {
+        let jpg_part = out.with_extension(format!("{}.{}.jpg", std::process::id(), now_ms()));
+        let spec = format!("{}[Q=82,strip]", jpg_part.to_string_lossy());
+        let ok = Command::new("vipsthumbnail")
+            .arg(src)
+            .args(["-s", "320", "-o", &spec])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
             .unwrap_or(false);
+        if ok && fs::metadata(&jpg_part).map(|m| m.len() > 0).unwrap_or(false) {
+            if fs::rename(&jpg_part, out).is_ok() {
+                return true;
+            }
+        }
+        let _ = fs::remove_file(&jpg_part);
+    }
+    let run = |extra: &[&str]| -> bool {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-v", "error", "-y", "-threads", "1"]);
+        cmd.args(extra);
+        cmd.arg("-i").arg(src);
+        if is_video || is_audio {
+            cmd.args(["-an", "-sn", "-dn"]);
+        }
+        cmd.args(["-vf", "scale=320:-2", "-q:v", "5", "-frames:v", "1", "-f", "image2"])
+            .arg(&part)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
         ok && fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false)
     };
     let ok = if is_video {
-        run(&["-ss", "1"]) || run(&[])
+        run(&["-noaccurate_seek", "-skip_frame", "nokey", "-ss", "1"]) || run(&[])
     } else {
         run(&[])
     };
@@ -2168,6 +2314,134 @@ fn empty_resp(status: StatusCode) -> Response<Vec<u8>> {
         .header("X-Content-Type-Options", "nosniff")
         .body(Vec::new())
         .unwrap()
+}
+
+fn is_thumb_query(req: &Request<Vec<u8>>) -> bool {
+    req.uri().query().map(|q| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .any(|(k, v)| k == "thumb" && (v == "1" || v == "true"))
+    }).unwrap_or(false)
+}
+
+fn try_serve_cached_thumb(
+    state: &AppState,
+    raw_query: &str,
+    if_none_match: Option<&str>,
+) -> Option<Response<Vec<u8>>> {
+    let query: HashMap<String, String> = url::form_urlencoded::parse(raw_query.as_bytes())
+        .into_owned()
+        .collect();
+    let raw_file = query.get("path")?;
+    if is_mtp_path(raw_file) || is_adb_path(raw_file) {
+        return None;
+    }
+    let local = PathBuf::from(raw_file);
+    let meta = fs::metadata(&local).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let ext = local.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "svg" || ext == "svgz" {
+        return None;
+    }
+    let is_apk = ext == "apk";
+    let is_ts = ext == "ts" && ts_mime(&local, meta.len()) == "video/mp2t";
+    let is_video = is_ts || is_video_ext(&ext);
+    let is_audio = is_audio_ext(&ext);
+    let is_image = !is_apk && !is_video && !is_audio && is_image_ext(&ext);
+    if !is_apk && !is_image && !is_video && !is_audio {
+        return None;
+    }
+    if is_image && is_direct_thumb_ext(&ext) && meta.len() <= 256 * 1024 {
+        let bytes = fs::read(&local).ok()?;
+        return Some(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Type", mime_from_ext(&ext))
+                .header("Cache-Control", "public, max-age=31536000, immutable")
+                .header("Content-Length", bytes.len())
+                .body(bytes)
+                .unwrap(),
+        );
+    }
+    let content_hash = cached_content_hash(&local, &meta)
+        .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", local.to_string_lossy(), meta.len())));
+    let key_src = if is_apk {
+        format!("apk:v3:{content_hash}")
+    } else {
+        format!("thumb:v3:{content_hash}")
+    };
+    let key = sha256_hex(&key_src);
+    let etag = format!("\"{key}\"");
+    if if_none_match
+        .map(|v| v.trim() == etag || v.trim() == key)
+        .unwrap_or(false)
+    {
+        return Some(
+            Response::builder()
+                .status(StatusCode(304))
+                .header("Access-Control-Allow-Origin", "*")
+                .header("ETag", &etag)
+                .header("Cache-Control", "public, max-age=31536000, immutable")
+                .body(Vec::new())
+                .unwrap(),
+        );
+    }
+    let out = state.cache_subdir("thumbnails").join(format!("{key}.tmp"));
+    let om = fs::metadata(&out).ok()?;
+    if om.len() == 0 {
+        return None;
+    }
+    let bytes = fs::read(&out).ok()?;
+    let thumb_mime = if is_apk { sniff_image_mime(&bytes) } else { "image/jpeg" };
+    Some(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Type", thumb_mime)
+            .header("ETag", &etag)
+            .header("Cache-Control", "public, max-age=31536000, immutable")
+            .header("Content-Length", bytes.len())
+            .body(bytes)
+            .unwrap(),
+    )
+}
+
+pub async fn handle_protocol_async(state: AppState, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if req.method() == "GET" && is_thumb_query(&req) {
+        let st_fast = state.clone();
+        let raw_query = req.uri().query().unwrap_or("").to_string();
+        let if_none_match = req
+            .headers()
+            .get("if-none-match")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        let rq_fast = raw_query.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            try_serve_cached_thumb(&st_fast, &rq_fast, if_none_match.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(resp) = cached {
+            return resp;
+        }
+        let sem = if is_image_thumb_query(&raw_query) {
+            image_async_sem()
+        } else {
+            video_async_sem()
+        };
+        let _permit = sem.clone().acquire_owned().await.ok();
+        return tokio::task::spawn_blocking(move || handle_protocol(&state, req))
+            .await
+            .unwrap_or_else(|_| empty_resp(StatusCode(500)));
+    }
+    tokio::task::spawn_blocking(move || handle_protocol(&state, req))
+        .await
+        .unwrap_or_else(|_| empty_resp(StatusCode(500)))
 }
 
 pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -2268,7 +2542,21 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
         if !is_apk && !is_image && !is_video && !is_audio {
             return empty_resp(StatusCode::NOT_FOUND);
         }
-        let content_hash = file_content_hash(&local, meta.len())
+        if is_image && is_direct_thumb_ext(&ext) && meta.len() <= 256 * 1024 {
+            let Ok(bytes) = fs::read(&local) else {
+                return empty_resp(StatusCode::NOT_FOUND);
+            };
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header("Access-Control-Allow-Origin", "*")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Type", mime_from_ext(&ext))
+                .header("Cache-Control", "public, max-age=31536000, immutable")
+                .header("Content-Length", bytes.len())
+                .body(bytes)
+                .unwrap();
+        }
+        let content_hash = cached_content_hash(&local, &meta)
             .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", local.to_string_lossy(), meta.len())));
         let key_src = if is_apk {
             format!("apk:v3:{content_hash}")
@@ -2288,7 +2576,7 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 .status(StatusCode(304))
                 .header("Access-Control-Allow-Origin", "*")
                 .header("ETag", &etag)
-                .header("Cache-Control", "public, max-age=0, must-revalidate")
+                .header("Cache-Control", "public, max-age=31536000, immutable")
                 .body(Vec::new())
                 .unwrap();
         }
@@ -2304,10 +2592,16 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
                 let mut map = state.thumbs_inflight.lock().unwrap();
                 Arc::clone(map.entry(key.clone()).or_insert_with(|| Arc::new(Notify::new())))
             };
-            let ok = if is_apk {
-                extract_apk_icon(&local, &out)
+            let ok = if is_image {
+                with_image_slot(|| build_thumb(&local, &out, false, false))
             } else {
-                build_thumb(&local, &out, is_video, is_audio)
+                with_thumb_slot(|| {
+                    if is_apk {
+                        extract_apk_icon(&local, &out)
+                    } else {
+                        build_thumb(&local, &out, is_video, is_audio)
+                    }
+                })
             };
             if let Ok(mut map) = state.thumbs_inflight.lock() {
                 map.remove(&key);
@@ -2326,15 +2620,15 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
             .header("X-Content-Type-Options", "nosniff")
             .header("Content-Type", thumb_mime)
             .header("ETag", &etag)
-            .header("Cache-Control", "public, max-age=0, must-revalidate")
+            .header("Cache-Control", "public, max-age=31536000, immutable")
             .header("Content-Length", bytes.len())
             .body(bytes)
             .unwrap();
     }
 
-    const MAX_RANGE: u64 = 4 * 1024 * 1024;
+    const MAX_RANGE: u64 = 2 * 1024 * 1024;
     const MAX_EXPLICIT_RANGE: u64 = 8 * 1024 * 1024;
-    const MAX_MEDIA_FULL: u64 = 8 * 1024 * 1024;
+    const MAX_MEDIA_FULL: u64 = 4 * 1024 * 1024;
     let size = meta.len();
     let mime = if ext == "ts" {
         ts_mime(&local, size)
@@ -2408,12 +2702,12 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
     };
 
     let len = if size == 0 { 0 } else { end - start + 1 };
-    let mut buf = vec![0_u8; len as usize];
+    let mut buf = Vec::with_capacity(len as usize);
     if len > 0 {
         let Ok(mut f) = File::open(&local) else {
             return empty_resp(StatusCode::NOT_FOUND);
         };
-        if f.seek(SeekFrom::Start(start)).is_err() || f.read_exact(&mut buf).is_err() {
+        if f.seek(SeekFrom::Start(start)).is_err() || f.take(len).read_to_end(&mut buf).is_err() {
             return empty_resp(StatusCode::INTERNAL_SERVER_ERROR);
         }
     }

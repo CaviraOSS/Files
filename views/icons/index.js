@@ -1,21 +1,43 @@
 import yeah from './00.js';
-import materials from './01.js';
+import coreMaterials from './01.core.js';
 import folders from './01.aliases.dir.json';
 import files from './01.aliases.json';
 import idk from './01.aliases.idk.json';
-
-const svgs = import.meta.glob('./*.svg', { query: '?raw', import: 'default', eager: true });
+import { iconState } from './state.svelte.js';
 
 const cache = new Map();
 const aliases = {};
-const folderMap = index(merge(structuredClone(folders), idk));
-const fileMap = index(merge(structuredClone(files), idk));
+const folderMap = index(folders, idk);
+const fileMap = index(files, idk);
+
+let extraMaterials = null;
+let extraPromise = null;
+
+function ensureExtraIcons() {
+    if (extraMaterials || extraPromise || typeof fetch !== 'function') return;
+    extraPromise = fetch('/assets/icons-extra.json')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+            extraMaterials = data || {};
+            if (data) iconState.rev += 1;
+        })
+        .catch(() => {
+            extraMaterials = {};
+        })
+        .finally(() => {
+            extraPromise = null;
+        });
+}
+
+function lookupMaterial(name) {
+    return coreMaterials[name] || extraMaterials?.[name] || null;
+}
 
 function all() {
     const names = [
-        ...Object.keys(svgs).map((p) => p.slice(2, -4)),
         ...Object.keys(yeah),
-        ...Object.keys(materials),
+        ...Object.keys(coreMaterials),
+        ...(extraMaterials ? Object.keys(extraMaterials) : []),
     ];
     return [...new Set(names)].sort();
 }
@@ -23,31 +45,31 @@ function all() {
 function get(icon, classes = '') {
     let svg = cache.get(icon);
     if (!svg) {
-        const raw = yeah[icon] || yeah[aliases[icon]] || svgs[`./${icon}.svg`] || materials[icon];
-        if (!raw) return console.warn(`Icon "${icon}" not found.`), '';
+        const raw = yeah[icon] || yeah[aliases[icon]] || lookupMaterial(icon);
+        if (!raw) {
+            if (!extraMaterials && icon) {
+                void iconState.rev;
+                ensureExtraIcons();
+            }
+            return console.warn(`Icon "${icon}" not found.`), '';
+        }
         svg = raw.replace(/\s(width|height)="[^"]*"/g, '').replace(/\s(fill|stroke)="#[^"]+"/g, ' $1="currentColor"');
         cache.set(icon, svg);
     }
     return classes ? svg.replace('<svg', `<svg class="${classes}"`) : svg;
 }
 
-function index(groups) {
+function index(groups, extra) {
     const map = {};
-    for (const [icon, names] of Object.entries(groups)) {
-        for (const name of names) {
-            const key = name.toLowerCase();
-            if (!map[key]) map[key] = icon;
+    for (const src of [groups, extra]) {
+        for (const [icon, names] of Object.entries(src)) {
+            for (const name of names) {
+                const key = name.toLowerCase();
+                if (!map[key]) map[key] = icon;
+            }
         }
     }
     return map;
-}
-
-function merge(target, source) {
-    for (const [key, list] of Object.entries(source)) {
-        const bucket = (target[key] ??= []);
-        for (const item of list) if (!bucket.includes(item)) bucket.push(item);
-    }
-    return target;
 }
 
 function material(icon, classes = '', isDirectory = false) {
@@ -76,8 +98,13 @@ function material(icon, classes = '', isDirectory = false) {
         : [match && `file-${match}`, match, ...keys];
 
     for (const name of new Set(candidates.filter(Boolean))) {
-        const svg = materials[name];
+        const svg = lookupMaterial(name);
         if (svg) return classes ? svg.replace('<svg', `<svg class="${classes}"`) : svg;
+    }
+
+    if (match && !extraMaterials) {
+        void iconState.rev;
+        ensureExtraIcons();
     }
 
     return null;

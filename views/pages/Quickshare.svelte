@@ -111,6 +111,15 @@
 		if (currentKey === lastSavedKey) return;
 		if (!name || !path || !Number.isInteger(port) || port < 1 || port > 65535) return;
 
+		let prevAvail;
+		try {
+			prevAvail = JSON.parse(lastSavedKey)?.availability;
+		} catch {}
+		if (availability !== prevAvail) {
+			saveConfig({ ...config, name, port, path, availability }, currentKey);
+			return;
+		}
+
 		const timer = setTimeout(() => {
 			saveConfig({ ...config, name, port, path, availability }, currentKey);
 		}, 2000);
@@ -119,13 +128,25 @@
 	});
 
 	function updateSnapshot(next) {
+		const prevById = new Map(status.transfers.map((t) => [t.id, t]));
+		const mergedTransfers = (next.transfers ?? []).map((tx) => {
+			const prev = prevById.get(tx.id);
+			if (!prev || tx.status !== "receiving") return tx;
+			return {
+				...tx,
+				lastTickAt: prev.lastTickAt ?? tx.startedAt,
+				lastTickBytes: prev.lastTickBytes ?? tx.receivedBytes ?? 0,
+				speedBps: prev.speedBps ?? 0,
+				speedMbps: prev.speedMbps ?? 0,
+			};
+		});
 		status = {
 			running: Boolean(next.running),
 			address: next.address ?? null,
 			downloadPath: next.downloadPath ?? config.path,
 			error: next.error ?? null,
 			pending: next.pending ?? [],
-			transfers: next.transfers ?? [],
+			transfers: mergedTransfers,
 		};
 		if (next.error) errorMsg = next.error;
 		else if (status.running) errorMsg = "";
@@ -178,7 +199,10 @@
 					...transfer.fileProgress,
 					[update.name]: { receivedBytes: update.receivedBytes, totalBytes: update.totalBytes },
 				};
-				const receivedBytes = Object.values(fileProgress).reduce((total, file) => total + file.receivedBytes, 0);
+				const fpList = Object.values(fileProgress);
+				const receivedBytes = fpList.reduce((total, file) => total + (file.receivedBytes || 0), 0);
+				const sumTotal = fpList.reduce((total, file) => total + (file.totalBytes || 0), 0);
+				const totalBytes = transfer.totalBytes > 0 ? Math.max(transfer.totalBytes, sumTotal) : sumTotal;
 
 				let { lastTickAt = transfer.startedAt, lastTickBytes = 0, speedBps = 0, speedMbps = 0 } = transfer;
 				const elapsedMs = now - lastTickAt;
@@ -198,6 +222,7 @@
 					...transfer,
 					fileProgress,
 					receivedBytes,
+					totalBytes,
 					currentFile: update.name,
 					lastTickAt,
 					lastTickBytes,
@@ -548,11 +573,11 @@
 									</div>
 
 									{#if transfer.status === "receiving"}
-										<span class="text-xs {transfer.status === 'failed' ? 'text-red-400' : 'text-zinc-500'}">
-											{transfer.status === "receiving" ? `${transferPercent(transfer)}% · ${formatMbps(transfer.speedMbps)}` : transfer.status === "completed" ? `${transfer.savedFiles.length} saved` : transfer.status}
+										<span class="text-xs text-zinc-500">
+											{formatBytes(transfer.receivedBytes)}{transfer.totalBytes > 0 ? ` / ${formatBytes(transfer.totalBytes)}` : ""} · {formatMbps(transfer.speedMbps)}
 										</span>
 
-										<Progress progress={transferPercent(transfer)} speed={transfer.speedBps || 0} />
+										<Progress progress={transferPercent(transfer)} max={100} speed={40} />
 									{:else if transfer.status === "completed"}
 										<div class="flex flex-col gap-1.5">
 											{#each transfer.savedFiles as file (file.path)}

@@ -1,4 +1,4 @@
-import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, thumbUrl } from "#lib/utils/api.js";
+import { PUBLIC_APP_HOST, isTauri, tauriInvoke, tauriListen, fileUrl, mediaUrl, thumbUrl } from "#lib/utils/api.js";
 import { finishOperation, restoreOperations, setOperationControls, startOperation, updateOperationProgress } from "./operations.js";
 export { formatSize, formatDate } from "./format.js";
 
@@ -47,6 +47,11 @@ const FILES_API = `${PUBLIC_APP_HOST}/api/v1/files`;
 export function getRawFileUrl(item, directory) {
 	if (item.url || item.previewUrl) return item.url || item.previewUrl;
 	return fileUrl(getItemFullPath(item, directory));
+}
+
+export function getMediaUrl(item, directory) {
+	if (item.url || item.previewUrl) return item.url || item.previewUrl;
+	return mediaUrl(getItemFullPath(item, directory));
 }
 
 export function getThumbnailUrl(item, directory) {
@@ -140,15 +145,24 @@ export function getFileType(item) {
 }
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const plainCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+const timeCache = new Map();
 
 function compareStrings(a, b, naturalSort) {
-	return naturalSort ? naturalCollator.compare(a, b) : a.localeCompare(b, undefined, { sensitivity: "base" });
+	return naturalSort ? naturalCollator.compare(a, b) : plainCollator.compare(a, b);
 }
 
 function toTimeMs(val) {
 	if (!val) return 0;
-	const ms = new Date(val).getTime();
-	return Number.isFinite(ms) ? ms : 0;
+	if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+	let ms = timeCache.get(val);
+	if (ms === undefined) {
+		ms = new Date(val).getTime();
+		if (!Number.isFinite(ms)) ms = 0;
+		if (timeCache.size >= 8192) timeCache.clear();
+		timeCache.set(val, ms);
+	}
+	return ms;
 }
 
 export function compareItems(a, b, sortKey = "name", sortDir = 1, { naturalSort = true, hiddenLast = false } = {}) {

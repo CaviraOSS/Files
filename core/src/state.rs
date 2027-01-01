@@ -263,11 +263,26 @@ pub fn mime_from_ext(ext: &str) -> &'static str {
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
-        "mov" => "video/quicktime",
-        "avi" => "video/x-msvideo",
+        "mov" | "qt" => "video/quicktime",
+        "avi" | "divx" => "video/x-msvideo",
         "ogv" => "video/ogg",
         "3gp" => "video/3gpp",
-        "mpeg" | "mpg" => "video/mpeg",
+        "3g2" => "video/3gpp2",
+        "mpeg" | "mpg" | "mpv" | "vob" => "video/mpeg",
+        "flv" | "f4v" => "video/x-flv",
+        "wmv" => "video/x-ms-wmv",
+        "asf" => "video/x-ms-asf",
+        "m2ts" | "mts" => "video/mp2t",
+        "rm" | "rmvb" => "application/vnd.rn-realmedia",
+        "mxf" => "application/mxf",
+        "dv" => "video/x-dv",
+        "wtv" => "video/x-ms-wtv",
+        "drc" => "video/x-dirac",
+        "y4m" => "video/x-raw-yuv",
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "m3u" => "audio/x-mpegurl",
+        "vtt" => "text/vtt; charset=utf-8",
+        "srt" | "ass" | "ssa" | "sub" | "sbv" => "text/plain; charset=utf-8",
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "wav" => "audio/wav",
@@ -298,7 +313,34 @@ pub fn is_image_ext(ext: &str) -> bool {
 pub fn is_video_ext(ext: &str) -> bool {
     matches!(
         ext.trim_start_matches('.').to_ascii_lowercase().as_str(),
-        "3gp" | "avi" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg" | "mpg" | "ogv" | "webm"
+        "3g2"
+            | "3gp"
+            | "asf"
+            | "avi"
+            | "divx"
+            | "drc"
+            | "dv"
+            | "f4v"
+            | "flv"
+            | "m2ts"
+            | "m4v"
+            | "mkv"
+            | "mov"
+            | "mp4"
+            | "mpeg"
+            | "mpg"
+            | "mpv"
+            | "mts"
+            | "mxf"
+            | "ogv"
+            | "qt"
+            | "rm"
+            | "rmvb"
+            | "vob"
+            | "webm"
+            | "wmv"
+            | "wtv"
+            | "y4m"
     )
 }
 

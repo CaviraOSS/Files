@@ -116,6 +116,16 @@
 				}
 				status = { running: Boolean(statusData?.running), address: statusData?.address ?? null };
 				if (statusData?.error) setErr(statusData.error);
+				const activeJob = Array.isArray(statusData?.outbound)
+					? statusData.outbound.find((j) => ["connecting", "awaiting-accept", "sending"].includes(j.status) && (!normalizedFiles[0]?.path || j.filePath === normalizedFiles[0].path))
+					: null;
+				if (activeJob && !currentJob) {
+					currentJob = activeJob;
+					sending = true;
+					if (activeJob.target?.host && activeJob.target?.port) {
+						selectedPeerKey = `${activeJob.target.host}:${activeJob.target.port}`;
+					}
+				}
 				return;
 			}
 			const [cfgRes, statusRes] = await Promise.all([fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare`), fetch(`${PUBLIC_APP_HOST}/api/v1/quickshare/status`)]);
@@ -489,7 +499,7 @@
 
 								{#if isActivePeer}
 									<div class="w-full">
-										<Progress value={progressPct(currentJob)} max={100} />
+										<Progress progress={progressPct(currentJob)} max={100} />
 									</div>
 								{/if}
 							</div>

@@ -27,7 +27,7 @@ export default defineConfig({
         adapter: adapter({
             pages: 'build',
             assets: 'build',
-            fallback: 'index.html',
+            fallback: '200.html',
             precompress: true,
             strict: true
         }),

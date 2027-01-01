@@ -1,8 +1,8 @@
 Core
-	Tabbed browsing with draggable tab reordering, spring-open drag hover, and session restore
+	Tabbed browsing with draggable tab reordering, spring-open drag hover, tab context menu (close, close left/right, close all), and session restore
 	BSP tiling split panels with Ctrl+Left-drag move preview, Ctrl+Right-drag resize HUD, hover-to-focus, and panel keybinds
-	List, grid, and column views with adjustable grid size and smooth IntersectionObserver thumbnail loading
-	Breadcrumb bar with auto-scrolling path pills, editable path input, and directory autocomplete
+	List, grid, and column views with adjustable grid size, windowed virtualization, and visible-first thumbnail loading
+	Breadcrumb bar with auto-scrolling path pills, editable path input, directory autocomplete, and right-click scrollable tab history
 	Sorting (name, modified, created, accessed, size, type, extension, permissions, owner)
 	Natural sort, folders first, hidden last, and grouping
 	Type-to-jump: press a letter to jump straight to matching files (scoped to the focused panel)
@@ -33,7 +33,10 @@ Archives & disk images
 
 Media & details
 	In-app media viewer with cursor-centered zoom, rotate, flip, presets, adjustments, and inline metadata
-	Video playback with GStreamer/FFmpeg support and cached thumbnails for images, videos, and audio cover art
+	Fast range-streamed video playback across MP4, MKV, WebM, MOV, AVI, FLV, WMV, TS/M2TS, VOB, MXF, and more, with GStreamer/FFmpeg support
+	M3U8/HLS playlist viewer with track list, search filter, previous/next, loop, and shuffle controls
+	Automatic regex subtitle mapping (.srt, .vtt, .ass, .ssa, .sub, .sbv → WebVTT) with full folder subtitle picker
+	Cached thumbnails (vipsthumbnail fast-path + immutable headers + direct small-image serving) for images, videos, and audio cover art
 	APK app icon extraction (toggleable) across local, ADB, and MTP storage
 	Video hover previews and optional GIF looping toggle
 	Tabbed Details sidebar (general, permissions, checksums, audio tags, trash metadata, and indexed/live dir size with pause/cancel/cache)
@@ -63,7 +66,7 @@ Apps, plugins & terminals
 	Plugins section listing optional packages (ntfs-3g, gst-libav, etc.) with detected package manager install commands
 
 Quick Share (LAN)
-	Local network send and receive with peer discovery over mDNS
+	Local network send and receive with peer discovery over mDNS, instant visibility updates, and live Operations modal tracking
 	Encryption handshake, incoming approval prompt, and configurable receive folder
 
 Storage analytics & app usage
@@ -79,7 +82,7 @@ Updates & packaging
 	Cross-platform builds for Linux (AppImage, pacman .zst) and Windows (NSIS .exe)
 
 Customization & desktop
-	Customizable theme colors, opacity, brightness, animations, and blur (window, modal, canvas, md, lg, xl)
+	Customizable theme colors, opacity, brightness, animations, squircle corners (with fallback), and blur (window, modal, canvas, md, lg, xl)
 	Configurable size unit display (IEC, SI, bit-IEC, bit-SI)
 	Window blur support (including Hyprland) and optional detached floating modal windows
 	Hardened Tauri Content Security Policy and non-selectable UI chrome

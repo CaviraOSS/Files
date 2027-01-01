@@ -6,11 +6,11 @@
 	import { isVideoFile } from "#lib/utils/media.js";
 	import Dropdown from "#lib/components/Dropdown.svelte";
 	import Modal from "#lib/components/Modal.svelte";
-	import MediaViewer from "#lib/components/MediaViewer.svelte";
 	import Button from "#lib/components/Button.svelte";
+	const loadMediaViewer = () => import("#lib/components/MediaViewer.svelte");
 	import Tabs from "#lib/components/Tabs.svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiGetFileMetadata, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
+	import { getItemFullPath, getRawFileUrl, getMediaUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiGetFileMetadata, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
 	let { item = null, directory = "/", showApkIcons = true, defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
@@ -612,7 +612,7 @@
 			{:else if !item.isDirectory && isVideoFile(item) && !showExpandedPreview}
 				<video
 					bind:this={videoDetailsElement}
-					src={getRawFileUrl(item, directory)}
+					src={getMediaUrl(item, directory)}
 					controls
 					preload="metadata"
 					playsinline
@@ -636,7 +636,7 @@
 					<div class="w-full py-8 flex items-center justify-center text-zinc-400">{@html icons.get("music", "size-12")}</div>
 				{/if}
 				<audio
-					src={getRawFileUrl(item, directory)}
+					src={getMediaUrl(item, directory)}
 					controls
 					preload="metadata"
 					class="w-full min-h-10 -mt-3 rounded-xl scheme-dark opacity-90 hover:opacity-100 transition-opacity">
@@ -1031,8 +1031,10 @@
 {/if}
 
 {#if showExpandedPreview && item && !item.isDirectory && (isSupportedImage(item) || (isVideoFile(item) && !inMtp) || isAudioFile(item))}
-	<MediaViewer
-		{item}
-		{directory}
-		onClose={() => (showExpandedPreview = false)} />
+	{#await loadMediaViewer() then { default: MediaViewer }}
+		<MediaViewer
+			{item}
+			{directory}
+			onClose={() => (showExpandedPreview = false)} />
+	{/await}
 {/if}

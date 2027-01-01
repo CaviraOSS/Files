@@ -1,7 +1,7 @@
 <script>
 	import icons from "#lib/icons";
 	import { PUBLIC_APP_HOST, isTauri, tauriInvoke } from "#lib/utils/api.js";
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Checkbox from "#lib/components/Checkbox.svelte";
 	import { formatBytes, formatDate, copyText } from "#lib/utils/format.js";
@@ -87,6 +87,27 @@
 	let statsLoading = $state(true);
 	let liveDisk = $state(null);
 	let clearingAppKey = $state(null);
+	let indexExists = $state(true);
+
+	function openIndexerSettings() {
+		tabManager.openSidebarItem({}, { mode: "settings" });
+		tabManager.patchUi({ section: "indexing" });
+	}
+
+	async function checkIndexStatus() {
+		if (!isTauri) return;
+		try {
+			const res = await tauriInvoke("indexer_status");
+			if (res && typeof res === "object") indexExists = Boolean(res.indexExists);
+		} catch {}
+	}
+
+	const isIndexMissing = $derived(
+		!statsLoading &&
+			(!indexExists ||
+				/not found|no such file|enoent|no index|missing/i.test(statsError || "") ||
+				(!MEDIA_CATEGORIES.length && !DEV_CACHE_CATEGORIES.length && !(DISK.homeGB > 0))),
+	);
 
 	async function fetchLiveDisk() {
 		if (!isTauri) return;
@@ -140,6 +161,21 @@
 	let pendingDeleteItems = $state([]);
 	let pendingDeletePermanent = $state(false);
 	let deleting = $state(false);
+	let deleteConfirmBtnEl = $state(null);
+	let deleteCancelBtnEl = $state(null);
+
+	$effect(() => {
+		if (pendingDeleteItems.length === 0) return;
+		tick().then(() => deleteConfirmBtnEl?.focus());
+		const onKey = (e) => {
+			if (e.key === "Enter" && document.activeElement !== deleteCancelBtnEl && !deleting) {
+				e.preventDefault();
+				confirmDelete();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	});
 	let shiftHeld = $state(false);
 	let hoveredDeletePath = $state(null);
 
@@ -229,6 +265,7 @@
 
 	async function fetchStats(refresh = false) {
 		fetchLiveDisk();
+		checkIndexStatus();
 		statsLoading = true;
 		statsError = "";
 		try {
@@ -487,7 +524,7 @@
 					<span class="text-amber-100/70 ml-1">Enable indexing in Settings → Indexing to keep storage analytics up to date.</span>
 				</div>
 			</div>
-			<Button variant="pill" size="xs" onclick={() => tabManager.openSidebarItem({}, { mode: "settings" })} class="shrink-0 border border-white/10">Open Settings</Button>
+			<Button variant="pill" size="xs" onclick={openIndexerSettings} class="shrink-0 border border-white/10">Open Indexing</Button>
 		</div>
 	{/if}
 
@@ -524,6 +561,25 @@
 					{#each Array(7) as _}
 						<div class="h-10 rounded-xl bg-white/5 animate-pulse"></div>
 					{/each}
+				</div>
+			{:else if isIndexMissing}
+				<div class="m-auto max-w-md w-full rounded-2xl bg-white/3 border border-white/5 p-6 flex flex-col items-center text-center gap-4">
+					<span class="size-12 rounded-full bg-white/5 border border-white/5 flex items-center justify-center text-zinc-300">
+						{@html icons.get("search", "size-5")}
+					</span>
+					<div class="flex flex-col gap-1.5">
+						<h3 class="text-sm font-medium text-zinc-100">No file index cache found</h3>
+						<p class="text-xs text-zinc-400 leading-relaxed">
+							Build a local file index in Settings → Indexing to view storage breakdowns, developer caches, and cleanup suggestions.
+						</p>
+					</div>
+					<div class="flex items-center gap-2">
+						<Button variant="pill-primary" size="sm" onclick={openIndexerSettings} class="border border-white/15 inline-flex items-center gap-1.5">
+							<span>Open Indexing Settings</span>
+							{@html icons.get("arrowTop", "size-3.5 rotate-45")}
+						</Button>
+						<Button variant="pill" size="sm" onclick={handleRefresh} class="border border-white/10">Retry</Button>
+					</div>
 				</div>
 			{:else}
 			<div class="w-full flex flex-col gap-3 shrink-0">
@@ -1026,6 +1082,7 @@
 
 		{#snippet footer()}
 			<Button
+				bind:ref={deleteCancelBtnEl}
 				variant="default"
 				size="none"
 				onclick={() => {
@@ -1036,7 +1093,7 @@
 				class="w-full text-xs font-medium py-2 rounded-xl active:scale-[0.98]">
 				Cancel
 			</Button>
-			<Button variant="danger" size="none" onclick={confirmDelete} disabled={deleting} class="w-full text-xs font-medium py-2 rounded-xl active:scale-[0.98]">
+			<Button bind:ref={deleteConfirmBtnEl} variant="danger" size="none" onclick={confirmDelete} disabled={deleting} class="w-full text-xs font-medium py-2 rounded-xl active:scale-[0.98] ring-1 ring-red-400/50 focus:outline-none focus:ring-2 focus:ring-red-400/70">
 				{#if deleting}
 					{pendingDeletePermanent ? "Deleting…" : "Moving…"}
 				{:else}

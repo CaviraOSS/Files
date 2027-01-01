@@ -1,5 +1,13 @@
 <script module>
 	const tabFilesCache = new Map();
+	const dirFilesCache = new Map();
+	const sortedFilesCache = new WeakMap();
+	function filesListSig(list) {
+		if (!Array.isArray(list) || !list.length) return "0";
+		const first = list[0];
+		const last = list[list.length - 1];
+		return `${list.length}|${first?.path || first?.name}|${first?.modifiedAt || ""}|${first?.size || 0}|${last?.path || last?.name}|${last?.modifiedAt || ""}|${last?.size || 0}`;
+	}
 </script>
 
 <script>
@@ -10,15 +18,15 @@
 	import Dropdown from "#lib/components/Dropdown.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
-	import DirPicker from "#lib/components/DirPicker.svelte";
 	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
-	import AppAssociationsModal from "#lib/includes/Apps.svelte";
 	import ExplorerToolbar from "./Files/Toolbar.svelte";
 	import ExplorerViewport from "./Files/Viewport.svelte";
 	import DetailsSidebar from "./Files/Details.svelte";
-	import MediaViewer from "#lib/components/MediaViewer.svelte";
-	import QuickshareModal from "#lib/includes/Quickshare.svelte";
-	import { isVideoFile } from "#lib/utils/media.js";
+	const loadDirPicker = () => import("#lib/components/DirPicker.svelte");
+	const loadAppAssociationsModal = () => import("#lib/includes/Apps.svelte");
+	const loadMediaViewer = () => import("#lib/components/MediaViewer.svelte");
+	const loadQuickshareModal = () => import("#lib/includes/Quickshare.svelte");
+	import { isVideoFile, isPlaylistFile } from "#lib/utils/media.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -160,14 +168,14 @@
 	function restoreTabScroll(top, left) {
 		if (!Number.isFinite(top) && !Number.isFinite(left)) return;
 		const apply = () => {
-			if (!explorerEl) return;
-			if (Number.isFinite(top)) explorerEl.scrollTop = top;
-			if (Number.isFinite(left)) explorerEl.scrollLeft = left;
+			if (viewportRef?.syncScroll) viewportRef.syncScroll(top, left);
+			else if (explorerEl) {
+				if (Number.isFinite(top)) explorerEl.scrollTop = top;
+				if (Number.isFinite(left)) explorerEl.scrollLeft = left;
+			}
 		};
-		tick().then(() => {
-			apply();
-			requestAnimationFrame(apply);
-		});
+		apply();
+		tick().then(apply);
 	}
 
 	$effect(() => {
@@ -397,7 +405,7 @@
 		focusedKey = list[0];
 		anchorKey = list[0];
 		tick().then(() => {
-			explorerEl?.querySelector(`[data-item-key="${CSS.escape(list[0])}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+			viewportRef?.scrollToKey(list[0]);
 		});
 	}
 
@@ -479,6 +487,12 @@
 	let conflictSuggestionError = $state("");
 	let applyConflictToAll = $state(false);
 	let pendingPermanentDelete = $state(null);
+	let permDeleteBtnEl = $state(null);
+	let permCancelBtnEl = $state(null);
+	$effect(() => {
+		if (!pendingPermanentDelete) return;
+		tick().then(() => permDeleteBtnEl?.focus());
+	});
 	let archiveExport = $state(null);
 	let showExportPicker = $state(false);
 	let archiveDestination = $state("");
@@ -492,6 +506,7 @@
 	let refreshGateVersion = $state(0);
 
 	let toolbarRef = $state(null);
+	let viewportRef = $state(null);
 	let detailsRef = $state(null);
 	let searchInputEl = $state(null);
 	let pathInputEl = $state(null);
@@ -753,19 +768,60 @@
 	});
 
 	const sortOpts = $derived({ naturalSort, hiddenLast });
-	const folders = $derived(visibleFiles.filter((f) => f.isDirectory).sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
-	const regularFiles = $derived(visibleFiles.filter((f) => !f.isDirectory).sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
-	const allItems = $derived(foldersFirst ? [...folders, ...regularFiles] : [...visibleFiles].sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts)));
+	const viewResult = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const canCache = !useRemoteSearch && !q;
+		const cacheKey = `${showDotFiles ? 1 : 0}|${showHidden ? 1 : 0}|${showFolders ? 1 : 0}|${foldersFirst ? 1 : 0}|${sortKey}|${sortDir}|${naturalSort ? 1 : 0}|${hiddenLast ? 1 : 0}`;
+		if (canCache) {
+			const hit = sortedFilesCache.get(files);
+			if (hit && hit.key === cacheKey) return hit;
+		}
+		let folderCount = 0;
+		let fileCount = 0;
+		let totalSize = 0;
+		let sorted;
+		if (!foldersFirst) {
+			sorted = [...visibleFiles].sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts));
+			for (const f of visibleFiles) {
+				if (f.isDirectory) folderCount++;
+				else {
+					fileCount++;
+					totalSize += f.size || 0;
+				}
+			}
+		} else {
+			const dirs = [];
+			const regs = [];
+			for (const f of visibleFiles) {
+				if (f.isDirectory) {
+					dirs.push(f);
+					folderCount++;
+				} else {
+					regs.push(f);
+					fileCount++;
+					totalSize += f.size || 0;
+				}
+			}
+			dirs.sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts));
+			regs.sort((a, b) => compareItems(a, b, sortKey, sortDir, sortOpts));
+			sorted = [...dirs, ...regs];
+		}
+		const result = {
+			key: cacheKey,
+			items: sorted,
+			stats: { folders: folderCount, fileCount, totalSize: formatSize(totalSize) },
+		};
+		if (canCache && files && typeof files === "object") {
+			sortedFilesCache.set(files, result);
+		}
+		return result;
+	});
+	const allItems = $derived(viewResult.items);
+	const stats = $derived(viewResult.stats);
 	const selectedItems = $derived(allItems.filter((i) => selectedKeys.has(i.path || i.name)));
 	const focusedItem = $derived(focusedKey ? (allItems.find((f) => (f.path || f.name) === focusedKey) ?? null) : null);
 	const focusedExt = $derived(focusedItem && !focusedItem.isDirectory ? getFileExtension(focusedItem) : "");
 	const archiveDirectory = $derived(getArchiveVirtualPath(directory));
-
-	const stats = $derived.by(() => {
-		let totalSize = 0;
-		for (const f of regularFiles) totalSize += f.size || 0;
-		return { folders: folders.length, fileCount: regularFiles.length, totalSize: formatSize(totalSize) };
-	});
 
 	let lastDropSig = "";
 	let lastDropAt = 0;
@@ -965,6 +1021,10 @@
 				if (controller.signal.aborted) return;
 				const contents = summaries.reduce((total, item) => total + item.contents, 0);
 				summaryCache.set(dirKey, contents);
+				if (summaryCache.size > 64) {
+					const oldestKey = summaryCache.keys().next().value;
+					if (oldestKey !== undefined) summaryCache.delete(oldestKey);
+				}
 				selectedSummary = {
 					loading: false,
 					hasFiles: selectedFiles.length > 0,
@@ -1122,19 +1182,40 @@
 
 	async function loadDirectory(dir, signal, tabId = tabManager.currentTabId) {
 		const norm = normalizeDirPath(dir);
-		const cached = tabFilesCache.get(tabId);
-		const hasCache = cached && cached.dir === norm && Array.isArray(cached.files);
+		const tabCached = tabFilesCache.get(tabId);
+		const dirCached = dirFilesCache.get(norm);
+		const cachedFiles = tabCached && tabCached.dir === norm && Array.isArray(tabCached.files) ? tabCached.files : Array.isArray(dirCached) ? dirCached : null;
+		const hasCache = Boolean(cachedFiles);
 		if (hasCache) {
-			files = cached.files;
+			files = cachedFiles;
 			isLoading = false;
+			if (pendingScrollRestore) {
+				restoreTabScroll(pendingScrollRestore.top, pendingScrollRestore.left);
+				pendingScrollRestore = null;
+			}
 		} else {
 			isLoading = true;
 		}
 		try {
 			const next = await apiFetchFiles(dir, signal);
 			if (!signal?.aborted) {
-				files = next;
+				if (!hasCache || filesListSig(next) !== filesListSig(cachedFiles)) {
+					files = next;
+				}
+				tabFilesCache.delete(tabId);
 				tabFilesCache.set(tabId, { dir: norm, files: next });
+				while (tabFilesCache.size > 12) {
+					const oldest = tabFilesCache.keys().next().value;
+					if (oldest === undefined) break;
+					tabFilesCache.delete(oldest);
+				}
+				dirFilesCache.delete(norm);
+				dirFilesCache.set(norm, next);
+				while (dirFilesCache.size > 12) {
+					const oldest = dirFilesCache.keys().next().value;
+					if (oldest === undefined) break;
+					dirFilesCache.delete(oldest);
+				}
 				if (pendingScrollRestore) {
 					restoreTabScroll(pendingScrollRestore.top, pendingScrollRestore.left);
 					pendingScrollRestore = null;
@@ -1322,7 +1403,7 @@
 			filePath = null;
 		} else if (
 			(appConfig.values.files?.openMediaInApp ?? openMediaInApp) &&
-			(isSupportedImage(item) || (isVideoFile(item) && !isMtpPath(fullPath)) || isAudioFile(item))
+			(isSupportedImage(item) || (isVideoFile(item) && !isMtpPath(fullPath)) || isAudioFile(item) || (isPlaylistFile(item) && !isMtpPath(fullPath)))
 		) {
 			viewerItem = item;
 		} else if (isRemotePath(fullPath)) {
@@ -1538,10 +1619,17 @@
 	function handleGlobalKeydown(e) {
 		if (!isFocused) return;
 		const el = e.target;
-		if (pendingPermanentDelete && e.key === "Escape") {
-			e.preventDefault();
-			pendingPermanentDelete = null;
-			return;
+		if (pendingPermanentDelete) {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				pendingPermanentDelete = null;
+				return;
+			}
+			if (e.key === "Enter" && el !== permCancelBtnEl) {
+				e.preventDefault();
+				confirmPermanentDelete();
+				return;
+			}
 		}
 		const binds = appConfig.values.keybinds || DEFAULT_KEYBINDS;
 		const hit = (id) => matchesKeybind(e, binds[id] ?? DEFAULT_KEYBINDS[id]);
@@ -1572,7 +1660,7 @@
 				if (allItems[index].name.toLocaleLowerCase().startsWith(typeaheadQuery)) {
 					const key = allItems[index].path || allItems[index].name;
 					selectSingle(key);
-					explorerEl?.querySelector(`[data-item-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+					viewportRef?.scrollToKey(key);
 					e.preventDefault();
 					return;
 				}
@@ -1583,7 +1671,7 @@
 			if (match) {
 				const key = match.path || match.name;
 				selectSingle(key);
-				explorerEl?.querySelector(`[data-item-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest" });
+				viewportRef?.scrollToKey(key);
 				e.preventDefault();
 				return;
 			}
@@ -1722,7 +1810,7 @@
 			} else {
 				selectSingle(targetKey);
 			}
-			explorerEl?.querySelector(`[data-item-key="${CSS.escape(targetKey)}"]`)?.scrollIntoView({ block: "nearest" });
+			viewportRef?.scrollToKey(targetKey);
 		}
 	}
 
@@ -1868,12 +1956,14 @@
 
 <main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none">
 	{#if showShareModal}
-		<QuickshareModal
-			fileContext={sharePaths}
-			onClose={() => {
-				showShareModal = false;
-				sharePaths = [];
-			}} />
+		{#await loadQuickshareModal() then { default: QuickshareModal }}
+			<QuickshareModal
+				fileContext={sharePaths}
+				onClose={() => {
+					showShareModal = false;
+					sharePaths = [];
+				}} />
+		{/await}
 	{/if}
 
 	<ExplorerToolbar
@@ -1923,6 +2013,14 @@
 		{files}
 		canGoBack={historyIndex > 0}
 		canGoForward={historyIndex < history.length - 1}
+		{history}
+		{historyIndex}
+		onHistoryJump={(idx) => {
+			if (idx < 0 || idx >= history.length) return;
+			isHistoryNav = true;
+			historyIndex = idx;
+			directory = history[idx];
+		}}
 		onBack={() => {
 			isHistoryNav = true;
 			directory = history[--historyIndex];
@@ -2012,6 +2110,7 @@
 
 	<div class="grow flex gap-2 min-h-0 overflow-hidden">
 		<ExplorerViewport
+			bind:this={viewportRef}
 			{directory}
 			{viewMode}
 			{allItems}
@@ -2063,12 +2162,14 @@
 	</div>
 
 	{#if viewerItem}
-		<MediaViewer
-			bind:item={viewerItem}
-			items={allItems}
-			{directory}
-			onClose={() => (viewerItem = null)}
-			onNavigate={(next) => selectSingle(next.path || next.name)} />
+		{#await loadMediaViewer() then { default: MediaViewer }}
+			<MediaViewer
+				bind:item={viewerItem}
+				items={allItems}
+				{directory}
+				onClose={() => (viewerItem = null)}
+				onNavigate={(next) => selectSingle(next.path || next.name)} />
+		{/await}
 	{/if}
 
 	{#if pasteDialog}
@@ -2231,19 +2332,23 @@
 				{/each}
 			</ul>
 			{#snippet footer()}
-				<Button variant="default" size="sm" onclick={() => (pendingPermanentDelete = null)}>Cancel</Button>
-				<Button variant="danger" size="sm" onclick={confirmPermanentDelete} class="font-medium">Delete permanently</Button>
+				<Button bind:ref={permCancelBtnEl} variant="default" size="sm" onclick={() => (pendingPermanentDelete = null)}>Cancel</Button>
+				<Button bind:ref={permDeleteBtnEl} variant="danger" size="sm" onclick={confirmPermanentDelete} class="font-medium ring-1 ring-red-400/50 focus:outline-none focus:ring-2 focus:ring-red-400/70">Delete permanently</Button>
 			{/snippet}
 		</Modal>
 	{/if}
 
-	<AppAssociationsModal
-		bind:open={showAppModal}
-		ext={focusedExt}
-		filePath={focusedItem ? getItemFullPath(focusedItem, directory) : ""}
-		associatedApps={Array.isArray(defaultAppsMap[focusedExt]) ? defaultAppsMap[focusedExt] : defaultAppsMap[focusedExt] ? [defaultAppsMap[focusedExt]] : []}
-		onSaved={(updated) => (defaultAppsMap = updated)}
-		onError={reportError} />
+	{#if showAppModal}
+		{#await loadAppAssociationsModal() then { default: AppAssociationsModal }}
+			<AppAssociationsModal
+				bind:open={showAppModal}
+				ext={focusedExt}
+				filePath={focusedItem ? getItemFullPath(focusedItem, directory) : ""}
+				associatedApps={Array.isArray(defaultAppsMap[focusedExt]) ? defaultAppsMap[focusedExt] : defaultAppsMap[focusedExt] ? [defaultAppsMap[focusedExt]] : []}
+				onSaved={(updated) => (defaultAppsMap = updated)}
+				onError={reportError} />
+		{/await}
+	{/if}
 
 	{#if archiveExport}
 		<Modal
@@ -2283,34 +2388,38 @@
 	{/if}
 
 	{#if extractToPaths}
-		<DirPicker
-			value={directory}
-			title="Extract archive to..."
-			subtitle="Choose a folder to extract the selected archive(s) into."
-			confirmLabel="Extract here"
-			onSelect={(chosen) => {
-				const targets = extractToPaths;
-				extractToPaths = null;
-				if (chosen && targets?.length) {
-					apiFsAction({ action: "extract", paths: targets, destPath: chosen, mode: "smart" })
-						.then(() => {
-							showAlert("Extracted archive(s)", 2500);
-							if (normalizeDirPath(chosen) === normalizeDirPath(directory)) loadDirectory(directory);
-						})
-						.catch((err) => reportError(err.message));
-				}
-			}}
-			onClose={() => (extractToPaths = null)} />
+		{#await loadDirPicker() then { default: DirPicker }}
+			<DirPicker
+				value={directory}
+				title="Extract archive to..."
+				subtitle="Choose a folder to extract the selected archive(s) into."
+				confirmLabel="Extract here"
+				onSelect={(chosen) => {
+					const targets = extractToPaths;
+					extractToPaths = null;
+					if (chosen && targets?.length) {
+						apiFsAction({ action: "extract", paths: targets, destPath: chosen, mode: "smart" })
+							.then(() => {
+								showAlert("Extracted archive(s)", 2500);
+								if (normalizeDirPath(chosen) === normalizeDirPath(directory)) loadDirectory(directory);
+							})
+							.catch((err) => reportError(err.message));
+					}
+				}}
+				onClose={() => (extractToPaths = null)} />
+		{/await}
 	{/if}
 
 	{#if archiveExport && showExportPicker}
-		<DirPicker
-			title="Select export destination"
-			subtitle={archiveExport.archivePath.split(/[\\/]/).at(-1)}
-			value={archiveDestination}
-			confirmLabel="Use folder"
-			onSelect={(chosen) => (archiveDestination = chosen)}
-			onClose={() => (showExportPicker = false)} />
+		{#await loadDirPicker() then { default: DirPicker }}
+			<DirPicker
+				title="Select export destination"
+				subtitle={archiveExport.archivePath.split(/[\\/]/).at(-1)}
+				value={archiveDestination}
+				confirmLabel="Use folder"
+				onSelect={(chosen) => (archiveDestination = chosen)}
+				onClose={() => (showExportPicker = false)} />
+		{/await}
 	{/if}
 
 	<div class="relative w-full h-fit text-xs p-2 px-4 bg-zinc-950/50 rounded-b-2xl rounded-t-sm flex items-center justify-between gap-3 text-zinc-400">

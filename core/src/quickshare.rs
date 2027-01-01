@@ -185,6 +185,9 @@ fn snapshot(qs: &QuickShareState) -> Value {
     let mut txs = qs.transfers.clone();
     txs.reverse();
     txs.truncate(12);
+    let mut out_jobs: Vec<Value> = qs.outbound.values().cloned().collect();
+    out_jobs.sort_by_key(|j| std::cmp::Reverse(j["startedAt"].as_u64().unwrap_or(0)));
+    out_jobs.truncate(12);
     json!({
         "running": qs.receiver.is_some(),
         "address": qs.receiver.as_ref().map(|r| r.address.clone()),
@@ -192,6 +195,7 @@ fn snapshot(qs: &QuickShareState) -> Value {
         "error": qs.error,
         "pending": qs.pending.values().cloned().collect::<Vec<_>>(),
         "transfers": txs,
+        "outbound": out_jobs,
     })
 }
 
@@ -233,7 +237,11 @@ fn emit_event(app: &AppHandle, qs: &SharedQuickShare, mut ev: Value) {
                     if let Some(fp) = tx.get_mut("fileProgress").and_then(|v| v.as_object_mut()) {
                         fp.insert(name, json!({ "receivedBytes": rb, "totalBytes": tb }));
                         let sum: u64 = fp.values().filter_map(|v| v["receivedBytes"].as_u64()).sum();
+                        let tsum: u64 = fp.values().filter_map(|v| v["totalBytes"].as_u64()).sum();
                         tx["receivedBytes"] = json!(sum);
+                        if tx["totalBytes"].as_u64().unwrap_or(0) < tsum {
+                            tx["totalBytes"] = json!(tsum);
+                        }
                     }
                 }
             }
@@ -570,6 +578,9 @@ fn handle_receiver_conn(
         let mut saved_files = Vec::new();
         let mut expected = 0_usize;
         let mut completed = 0_usize;
+        let mut last_recv_emit = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(std::time::Instant::now);
 
         while !stop.load(Ordering::SeqCst) {
             let Some(frame) = read_frame(&mut stream)? else { break };
@@ -718,10 +729,15 @@ fn handle_receiver_conn(
                             }
                             entry.writer.write_all(body).map_err(|e| e.to_string())?;
                             entry.received += body.len() as u64;
-                            emit_event(&app, &qs, json!({
-                                "type": "progress", "id": id, "name": entry.name,
-                                "receivedBytes": entry.received, "totalBytes": entry.size,
-                            }));
+                            let now_i = std::time::Instant::now();
+                            let done_file = entry.size > 0 && entry.received >= entry.size;
+                            if done_file || now_i.duration_since(last_recv_emit).as_millis() >= 120 {
+                                last_recv_emit = now_i;
+                                emit_event(&app, &qs, json!({
+                                    "type": "progress", "id": id, "name": entry.name,
+                                    "receivedBytes": entry.received, "totalBytes": entry.size,
+                                }));
+                            }
                         }
                         if (flags & 1) == 1 {
                             let done = incoming_files.remove(&pid).unwrap();
@@ -1061,6 +1077,7 @@ fn run_sender(
                             let mut f = File::open(&file_path).map_err(|e| e.to_string())?;
                             let mut buf = vec![0_u8; FILE_CHUNK_SIZE];
                             let mut offset = 0_u64;
+                            let mut last_send_emit = std::time::Instant::now();
                             loop {
                                 let n = f.read(&mut buf).map_err(|e| e.to_string())?;
                                 if n == 0 {
@@ -1069,7 +1086,11 @@ fn run_sender(
                                 let frame = encode_payload_data(file_pid, 2, file_size, Some(&file_name), offset, 0, &buf[..n]);
                                 ch.send_offline(&mut stream, &frame)?;
                                 offset += n as u64;
-                                update_job(json!({ "status": "sending", "sentBytes": offset, "totalBytes": file_size }));
+                                let now_i = std::time::Instant::now();
+                                if offset >= file_size || now_i.duration_since(last_send_emit).as_millis() >= 120 {
+                                    last_send_emit = now_i;
+                                    update_job(json!({ "status": "sending", "sentBytes": offset, "totalBytes": file_size }));
+                                }
                             }
                             let last = encode_payload_data(file_pid, 2, file_size, Some(&file_name), offset, 1, &[]);
                             ch.send_offline(&mut stream, &last)?;

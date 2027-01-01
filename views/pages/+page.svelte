@@ -5,7 +5,7 @@
 	import { onMount } from "svelte";
 
 	import { hoverScroll, scrollHorizontal } from "#lib/utils/scroll.js";
-	import { operations, activeOperationCount, clearFinishedOperations, controlOperation, latestOperationId } from "#lib/utils/operations.js";
+	import { operations, activeOperationCount, clearFinishedOperations, controlOperation, latestOperationId, startOperation, updateOperationProgress, finishOperation } from "#lib/utils/operations.js";
 	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath, clearActiveDrag } from "#lib/utils/files.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
@@ -15,11 +15,6 @@
 
 	import icons from "#lib/icons/index.js";
 	import Files from "./Files.svelte";
-	import Analytics from "./Analytics.svelte";
-	import Manage from "./Manage.svelte";
-	import Drives from "./Drives.svelte";
-	import Settings from "./Settings.svelte";
-	import Quickshare from "./Quickshare.svelte";
 	import Progress from "#lib/components/Progress.svelte";
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
@@ -27,8 +22,14 @@
 	import Tooltip from "#lib/components/Tooltip.svelte";
 	import SplitNode from "#lib/components/SplitNode.svelte";
 	import Aside0 from "#lib/includes/Aside_0.svelte";
-	import Aside1 from "#lib/includes/Aside_1.svelte";
-	import DirPicker from "#lib/components/DirPicker.svelte";
+	const loadDirPicker = () => import("#lib/components/DirPicker.svelte");
+
+	const loadAnalytics = () => import("./Analytics.svelte");
+	const loadManage = () => import("./Manage.svelte");
+	const loadDrives = () => import("./Drives.svelte");
+	const loadSettings = () => import("./Settings.svelte");
+	const loadQuickshare = () => import("./Quickshare.svelte");
+	const loadAside1 = () => import("#lib/includes/Aside_1.svelte");
 
 	applyTheme();
 
@@ -60,6 +61,33 @@
 	let tabDragId = $state(null);
 	let tabDragActive = $state(false);
 	let tabReorderTarget = $state(null);
+	let tabMenu = $state(null);
+	let tabMenuEl = $state(null);
+
+	function openTabMenu(e, tabId) {
+		e.preventDefault();
+		e.stopPropagation();
+		hideTabPreview();
+		const x = Math.min(window.innerWidth - 200, Math.max(8, e.clientX));
+		const y = Math.min(window.innerHeight - 180, Math.max(8, e.clientY));
+		tabMenu = { id: tabId, x, y };
+	}
+
+	$effect(() => {
+		if (!tabMenu) return;
+		const onDown = (ev) => {
+			if (!tabMenuEl?.contains(ev.target)) tabMenu = null;
+		};
+		const onKey = (ev) => {
+			if (ev.key === "Escape") tabMenu = null;
+		};
+		window.addEventListener("pointerdown", onDown, true);
+		window.addEventListener("keydown", onKey);
+		return () => {
+			window.removeEventListener("pointerdown", onDown, true);
+			window.removeEventListener("keydown", onKey);
+		};
+	});
 	let suppressTabClick = false;
 	let ctrlHeld = $state(false);
 	let panelDragId = $state(null);
@@ -495,6 +523,111 @@
 		let unAction = null;
 		let unPlaces = null;
 		let unDrag = null;
+		let unQs = null;
+		let qsSource = null;
+
+		const qsOps = new Map();
+		const qsRecvProgress = new Map();
+		const handleQsGlobalEvent = (update) => {
+			if (!update || isSubWindow) return;
+			if (update.type === "accepted") {
+				const qid = `recv:${update.id}`;
+				if (!qsOps.has(qid)) {
+					const sender = update.request?.sender || "Nearby device";
+					const totalBytes = update.request?.totalBytes || 0;
+					const opId = startOperation("quickshare-receive", [], sender, {
+						totalBytes: totalBytes > 0 ? totalBytes : null,
+						totalItems: update.totalItems || 1,
+					});
+					qsOps.set(qid, opId);
+					qsRecvProgress.set(qid, {});
+				}
+			} else if (update.type === "progress") {
+				const qid = `recv:${update.id}`;
+				let opId = qsOps.get(qid);
+				if (!opId) {
+					opId = startOperation("quickshare-receive", [], update.name || "Nearby device", {
+						totalBytes: update.totalBytes > 0 ? update.totalBytes : null,
+						totalItems: 1,
+					});
+					qsOps.set(qid, opId);
+					qsRecvProgress.set(qid, {});
+				}
+				const fp = qsRecvProgress.get(qid) || {};
+				fp[update.name || "file"] = {
+					receivedBytes: Number(update.receivedBytes) || 0,
+					totalBytes: Number(update.totalBytes) || 0,
+				};
+				qsRecvProgress.set(qid, fp);
+				let rb = 0;
+				let tb = 0;
+				for (const entry of Object.values(fp)) {
+					rb += entry.receivedBytes;
+					tb += entry.totalBytes;
+				}
+				updateOperationProgress(opId, {
+					bytesTransferred: rb,
+					totalBytes: tb > 0 ? tb : null,
+				});
+			} else if (update.type === "complete") {
+				const qid = `recv:${update.id}`;
+				const opId = qsOps.get(qid);
+				if (opId) {
+					finishOperation(opId);
+					qsOps.delete(qid);
+					qsRecvProgress.delete(qid);
+				}
+			} else if (update.type === "declined" || update.type === "disconnected") {
+				const qid = `recv:${update.id}`;
+				const opId = qsOps.get(qid);
+				if (opId) {
+					const fp = qsRecvProgress.get(qid) || {};
+					let rb = 0;
+					let tb = 0;
+					for (const entry of Object.values(fp)) {
+						rb += entry.receivedBytes;
+						tb += entry.totalBytes;
+					}
+					if (update.type === "disconnected" && tb > 0 && rb >= tb) finishOperation(opId);
+					else finishOperation(opId, { cancelled: update.type === "declined", message: "Transfer disconnected" });
+					qsOps.delete(qid);
+					qsRecvProgress.delete(qid);
+				}
+			} else if (update.type === "error" && update.id) {
+				const qid = `recv:${update.id}`;
+				const opId = qsOps.get(qid);
+				if (opId) {
+					finishOperation(opId, { message: update.message || "Quick Share transfer failed" });
+					qsOps.delete(qid);
+					qsRecvProgress.delete(qid);
+				}
+			} else if (update.type === "send-update" && update.job) {
+				const job = update.job;
+				const qid = `send:${job.id}`;
+				let opId = qsOps.get(qid);
+				const isActive = ["connecting", "awaiting-accept", "sending"].includes(job.status);
+				if (isActive) {
+					if (!opId) {
+						opId = startOperation("quickshare-send", [job.filePath || job.fileName || "file"], job.fileName || "file", {
+							totalBytes: job.totalBytes > 0 ? job.totalBytes : null,
+							totalItems: 1,
+						});
+						qsOps.set(qid, opId);
+					}
+					updateOperationProgress(opId, {
+						bytesTransferred: Number(job.sentBytes) || 0,
+						totalBytes: job.totalBytes > 0 ? job.totalBytes : null,
+					});
+				} else if (job.status === "completed") {
+					if (opId) finishOperation(opId);
+					qsOps.delete(qid);
+				} else if (job.status === "failed" || job.status === "disconnected") {
+					if (opId) finishOperation(opId, { message: job.error || "Quick Share send failed" });
+					qsOps.delete(qid);
+				}
+			}
+		};
+
 		if (isNativeApp) {
 			try {
 				unReady = await tauriListen("ops:ready", () => emitOpsSync());
@@ -513,9 +646,43 @@
 					clearTabSpring();
 					tabDropId = null;
 				});
+				if (!isSubWindow) {
+					unQs = await tauriListen("quickshare-event", (ev) => {
+						handleQsGlobalEvent(ev.payload);
+					});
+					tauriInvoke("quickshare_status")
+						.then((snap) => {
+							for (const tx of snap?.transfers || []) {
+								if (tx.status !== "receiving") continue;
+								const qid = `recv:${tx.id}`;
+								if (qsOps.has(qid)) continue;
+								const opId = startOperation("quickshare-receive", [], tx.sender || "Nearby device", {
+									totalBytes: tx.totalBytes > 0 ? tx.totalBytes : null,
+									totalItems: tx.totalItems || 1,
+								});
+								qsOps.set(qid, opId);
+								qsRecvProgress.set(qid, tx.fileProgress || {});
+								updateOperationProgress(opId, {
+									bytesTransferred: Number(tx.receivedBytes) || 0,
+									totalBytes: tx.totalBytes > 0 ? tx.totalBytes : null,
+								});
+							}
+							for (const job of snap?.outbound || []) {
+								handleQsGlobalEvent({ type: "send-update", job });
+							}
+						})
+						.catch(() => {});
+				}
 			} catch (err) {
 				console.error("Failed to subscribe ops events:", err);
 			}
+		} else if (!isSubWindow && typeof EventSource !== "undefined") {
+			qsSource = new EventSource(`${PUBLIC_APP_HOST || ""}/api/v1/quickshare/events`);
+			qsSource.addEventListener("update", (ev) => {
+				try {
+					handleQsGlobalEvent(JSON.parse(ev.data));
+				} catch {}
+			});
 		}
 
 		try {
@@ -566,6 +733,8 @@
 			unAction?.();
 			unPlaces?.();
 			unDrag?.();
+			unQs?.();
+			qsSource?.close();
 			unConfigSync?.();
 			window.removeEventListener("focus", onFocus);
 			document.removeEventListener("visibilitychange", onVis);
@@ -919,19 +1088,21 @@
 	<div
 		style:filter={brightness !== 100 ? `brightness(${brightness}%)` : undefined}
 		class="h-svh w-screen">
-		<DirPicker
-			standalone
-			value={pickerCfg.value}
-			title={pickerCfg.title}
-			subtitle={pickerCfg.subtitle}
-			confirmLabel={pickerCfg.confirmLabel}
-			onSelect={(chosen) => {
-				window.__TAURI__?.event?.emit("picker:select", { path: chosen }).catch(() => {});
-			}}
-			onClose={() => {
-				window.__TAURI__?.event?.emit("picker:close", {}).catch(() => {});
-				closeSubWin("dirpicker-window");
-			}} />
+		{#await loadDirPicker() then { default: DirPicker }}
+			<DirPicker
+				standalone
+				value={pickerCfg.value}
+				title={pickerCfg.title}
+				subtitle={pickerCfg.subtitle}
+				confirmLabel={pickerCfg.confirmLabel}
+				onSelect={(chosen) => {
+					window.__TAURI__?.event?.emit("picker:select", { path: chosen }).catch(() => {});
+				}}
+				onClose={() => {
+					window.__TAURI__?.event?.emit("picker:close", {}).catch(() => {});
+					closeSubWin("dirpicker-window");
+				}} />
+		{/await}
 	</div>
 {:else if isOpsWindow}
 	<div
@@ -981,6 +1152,7 @@
 						data-tab
 						data-tab-id={tab.id}
 						onpointerdown={(e) => tabPointerDown(e, tab.id)}
+						oncontextmenu={(e) => openTabMenu(e, tab.id)}
 						onclick={() => {
 							if (suppressTabClick) return;
 							hideTabPreview();
@@ -1183,16 +1355,19 @@
 	<Tooltip />
 	<main class="relative flex h-[calc(100svh-3rem)] w-screen pt-2.5">
 		{#if appConfig.values.appearance.sidebarStyle === "tree"}
-			<Aside1
-				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
-				onOpenDriveProperties={(id) => {
-					focusedDrive = id;
-					tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
-				}}
-				{tabManager}
-				{data}
-				{miscList}
-				{tabIcons} />
+			{#await loadAside1() then mod}
+				{@const Aside1 = mod.default}
+				<Aside1
+					onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+					onOpenDriveProperties={(id) => {
+						focusedDrive = id;
+						tabManager.openSidebarItem({}, { mode: "drives" }, data.user?.home || "/");
+					}}
+					{tabManager}
+					{data}
+					{miscList}
+					{tabIcons} />
+			{/await}
 		{:else}
 			<Aside0
 				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
@@ -1235,21 +1410,91 @@
 				<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} adbDevices={data.adb} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
 			{/if}
 		{:else if tabManager.currentMode === "analytics"}
-			<Analytics />
+			{#await loadAnalytics() then mod}
+				{@const Analytics = mod.default}
+				<Analytics />
+			{/await}
 		{:else if tabManager.currentMode === "manage"}
-			<Manage />
+			{#await loadManage() then mod}
+				{@const Manage = mod.default}
+				<Manage />
+			{/await}
 		{:else if tabManager.currentMode === "drives"}
-			<Drives
-				externalData={data}
-				highlightNode={focusedDrive}
-				onHighlightDone={() => (focusedDrive = null)}
-				onDrivesChanged={async () => { data = await apiPlacesGet(); }}
-				onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			{#await loadDrives() then mod}
+				{@const Drives = mod.default}
+				<Drives
+					externalData={data}
+					highlightNode={focusedDrive}
+					onHighlightDone={() => (focusedDrive = null)}
+					onDrivesChanged={async () => { data = await apiPlacesGet(); }}
+					onOpenPath={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			{/await}
 		{:else if tabManager.currentMode === "settings"}
-			<Settings />
+			{#await loadSettings() then mod}
+				{@const Settings = mod.default}
+				<Settings />
+			{/await}
 		{:else if tabManager.currentMode === "quickshare"}
-			<Quickshare />
+			{#await loadQuickshare() then mod}
+				{@const Quickshare = mod.default}
+				<Quickshare />
+			{/await}
 		{/if}
 	</main>
 </div>
+
+{#if tabMenu}
+	{@const menuIdx = tabManager.tabs.findIndex((t) => t.id === tabMenu.id)}
+	{@const totalTabs = tabManager.tabs.length}
+	<div
+		bind:this={tabMenuEl}
+		style:left="{tabMenu.x}px"
+		style:top="{tabMenu.y}px"
+		class="fixed z-[160] min-w-44 p-1.5 rounded-2xl bg-zinc-950/92 backdrop-blur-xl border border-white/10 shadow-2xl flex flex-col gap-0.5 text-xs select-none">
+		<Button
+			variant="menu"
+			size="xs"
+			disabled={totalTabs <= 1}
+			onclick={() => {
+				const id = tabMenu.id;
+				tabMenu = null;
+				tabManager.removeTab(null, id);
+			}}>
+			Close tab
+		</Button>
+		<Button
+			variant="menu"
+			size="xs"
+			disabled={menuIdx <= 0}
+			onclick={() => {
+				const id = tabMenu.id;
+				tabMenu = null;
+				tabManager.closeTabsLeft(id);
+			}}>
+			Close tabs to the left
+		</Button>
+		<Button
+			variant="menu"
+			size="xs"
+			disabled={menuIdx < 0 || menuIdx >= totalTabs - 1}
+			onclick={() => {
+				const id = tabMenu.id;
+				tabMenu = null;
+				tabManager.closeTabsRight(id);
+			}}>
+			Close tabs to the right
+		</Button>
+		<div class="my-1 h-px bg-white/10"></div>
+		<Button
+			variant="danger-ghost"
+			size="xs"
+			class="w-full text-left justify-start flex items-center"
+			onclick={() => {
+				tabMenu = null;
+				tabManager.closeAllTabs(data.user?.home || "/");
+			}}>
+			Close all tabs
+		</Button>
+	</div>
+{/if}
 {/if}

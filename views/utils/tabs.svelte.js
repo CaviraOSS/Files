@@ -103,16 +103,41 @@ class TabManager {
 	currentTabPath = $derived(this.activePanel?.path ?? this.activeTab?.path ?? "/");
 
 	constructor() {
+		let saveTimer = null;
+		let pendingPayload = null;
+		const flush = () => {
+			clearTimeout(saveTimer);
+			saveTimer = null;
+			if (pendingPayload !== null && this.tabsLoaded) {
+				try {
+					localStorage.setItem(STORAGE_KEY, pendingPayload);
+				} catch {}
+				pendingPayload = null;
+			}
+		};
+		if (typeof window !== "undefined") {
+			window.addEventListener("pagehide", flush);
+			window.addEventListener("beforeunload", flush);
+		}
 		$effect.root(() => {
 			$effect(() => {
-				const payload = JSON.stringify({
-					tabs: this.tabs,
-					currentTabId: this.currentTabId,
-				});
-
-				if (this.tabsLoaded) {
-					localStorage.setItem(STORAGE_KEY, payload);
+				const tabs = this.tabs;
+				const currentTabId = this.currentTabId;
+				for (const t of tabs) {
+					void t.path;
+					void t.mode;
+					void t.filePath;
+					void t.ui;
+					void t.layout;
+					void t.activePanelId;
+					void t.title;
 				}
+				if (!this.tabsLoaded) return;
+				clearTimeout(saveTimer);
+				saveTimer = setTimeout(() => {
+					pendingPayload = JSON.stringify({ tabs, currentTabId });
+					flush();
+				}, 250);
 			});
 		});
 	}
@@ -363,7 +388,7 @@ class TabManager {
 	}
 
 	removeTab(e, id) {
-		e.stopPropagation();
+		e?.stopPropagation?.();
 		if (this.tabs.length <= 1) return;
 
 		const idx = this.tabs.findIndex((t) => t.id === id);
@@ -373,6 +398,32 @@ class TabManager {
 			const nextTab = this.tabs[Math.min(idx, this.tabs.length - 1)];
 			this.currentTabId = nextTab.id;
 		}
+	}
+
+	closeTabsLeft(id) {
+		const idx = this.tabs.findIndex((t) => t.id === id);
+		if (idx <= 0) return;
+		const kept = this.tabs.slice(idx);
+		this.tabs = kept;
+		if (!kept.some((t) => t.id === this.currentTabId)) {
+			this.currentTabId = kept[0].id;
+		}
+	}
+
+	closeTabsRight(id) {
+		const idx = this.tabs.findIndex((t) => t.id === id);
+		if (idx < 0 || idx >= this.tabs.length - 1) return;
+		const kept = this.tabs.slice(0, idx + 1);
+		this.tabs = kept;
+		if (!kept.some((t) => t.id === this.currentTabId)) {
+			this.currentTabId = kept[kept.length - 1].id;
+		}
+	}
+
+	closeAllTabs(fallbackHome = "/") {
+		const newId = this.getNextId();
+		this.tabs = [{ id: newId, path: fallbackHome, filePath: null, mode: "files", ui: {}, layout: null, activePanelId: null }];
+		this.currentTabId = newId;
 	}
 
 	reorderTab(fromId, toId, side = "before") {

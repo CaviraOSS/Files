@@ -40,9 +40,12 @@
 		files = [],
 		canGoBack = false,
 		canGoForward = false,
+		history = [],
+		historyIndex = 0,
 		onBack = () => {},
 		onForward = () => {},
 		onUp = () => {},
+		onHistoryJump = () => {},
 		searchInputEl = $bindable(null),
 		pathInputEl = $bindable(null),
 		showSearch = $bindable(true),
@@ -85,6 +88,40 @@
 	let showFilterOptions = $state(false);
 	let showAdjustments = $state(false);
 	let currentTab = $state("General");
+	let historyMenu = $state(null);
+	let historyMenuEl = $state(null);
+
+	function openHistoryMenu(e) {
+		if (!Array.isArray(history) || !history.length) return;
+		e.preventDefault();
+		e.stopPropagation();
+		historyMenu = {
+			x: Math.min(window.innerWidth - 280, Math.max(8, e.clientX)),
+			y: Math.min(window.innerHeight - 280, Math.max(8, e.clientY + 6)),
+		};
+	}
+
+	function historyLabel(p) {
+		const clean = String(p || "/").replace(/\/+$/, "");
+		if (!clean) return "/";
+		return clean.split("/").filter(Boolean).at(-1) || "/";
+	}
+
+	$effect(() => {
+		if (!historyMenu) return;
+		const onDown = (ev) => {
+			if (!historyMenuEl?.contains(ev.target)) historyMenu = null;
+		};
+		const onKey = (ev) => {
+			if (ev.key === "Escape") historyMenu = null;
+		};
+		window.addEventListener("pointerdown", onDown, true);
+		window.addEventListener("keydown", onKey);
+		return () => {
+			window.removeEventListener("pointerdown", onDown, true);
+			window.removeEventListener("keydown", onKey);
+		};
+	});
 
 	const mtpLabel = (id) => mtpDevices.find((d) => d.id === id)?.display || id;
 	const adbLabel = (serial) => adbDevices.find((d) => d.serial === serial)?.display || serial;
@@ -205,7 +242,10 @@
 	});
 
 	$effect(() => {
-		if (showAsPills) return;
+		if (showAsPills) {
+			if (Object.keys(dirCache).length) dirCache = {};
+			return;
+		}
 		const { parent } = parsedDraft;
 		if (dirCache[parent]) return;
 		const controller = new AbortController();
@@ -312,16 +352,39 @@
 
 <div bind:this={pathBarEl} class="relative z-20 w-full flex items-center gap-1 text-sm">
 	<div class="flex items-center gap-0.5 bg-zinc-950/50 rounded-tl-2xl rounded-bl-sm rounded-r-sm p-1.5 shrink-0 h-fit">
-		<Button variant="icon-ghost" size="none" title="Back (Alt+←)" disabled={!canGoBack} onclick={onBack} class="p-2 disabled:opacity-30">
+		<Button variant="icon-ghost" size="none" title="Back (Alt+← · Right-click for history)" disabled={!canGoBack} onclick={onBack} oncontextmenu={openHistoryMenu} class="p-2 disabled:opacity-30">
 			{@html icons.get("arrowTop", "size-4 -rotate-90")}
 		</Button>
-		<Button variant="icon-ghost" size="none" title="Forward (Alt+→)" disabled={!canGoForward} onclick={onForward} class="p-2 disabled:opacity-30">
+		<Button variant="icon-ghost" size="none" title="Forward (Alt+→ · Right-click for history)" disabled={!canGoForward} onclick={onForward} oncontextmenu={openHistoryMenu} class="p-2 disabled:opacity-30">
 			{@html icons.get("arrowTop", "size-4 rotate-90")}
 		</Button>
-		<Button variant="icon-ghost" size="none" title="Up (Backspace)" disabled={directory === "/"} onclick={onUp} class="p-2 disabled:opacity-30">
+		<Button variant="icon-ghost" size="none" title="Up (Backspace · Right-click for history)" disabled={directory === "/"} onclick={onUp} oncontextmenu={openHistoryMenu} class="p-2 disabled:opacity-30">
 			{@html icons.get("arrowTop", "size-4")}
 		</Button>
 	</div>
+
+	{#if historyMenu}
+		<div
+			bind:this={historyMenuEl}
+			style:left="{historyMenu.x}px"
+			style:top="{historyMenu.y}px"
+			class="fixed z-[150] w-72 max-h-72 overflow-y-auto p-1.5 rounded-2xl bg-zinc-950/92 backdrop-blur-xl border border-white/10 shadow-2xl flex flex-col gap-0.5 text-xs select-none">
+			<div class="px-2.5 py-1 text-[11px] text-zinc-500 font-medium">Tab history</div>
+			{#each history.map((path, idx) => ({ path, idx })).reverse() as entry (`${entry.idx}:${entry.path}`)}
+				<Button
+					variant="raw"
+					size="none"
+					onclick={() => {
+						historyMenu = null;
+						onHistoryJump(entry.idx);
+					}}
+					class="w-full px-2.5 py-1.5 rounded-lg flex flex-col items-start text-left transition-colors cursor-pointer {entry.idx === historyIndex ? 'bg-white/15 text-white' : 'text-zinc-300 hover:bg-white/10'}">
+					<span class="truncate w-full font-medium">{historyLabel(entry.path)}</span>
+					<span class="truncate w-full text-[11px] text-zinc-500">{entry.path}</span>
+				</Button>
+			{/each}
+		</div>
+	{/if}
 
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->

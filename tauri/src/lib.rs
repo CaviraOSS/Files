@@ -1,7 +1,7 @@
 mod drag;
 
 use cavira_files_core::{
-    app_usage, compat, config, files, indexer, ops, packages, places, quickshare,
+    app_usage, compat, config, files, indexer, media_stream, ops, packages, places, quickshare,
     state::AppState,
     stats, updater, virtual_fs,
 };
@@ -473,6 +473,10 @@ async fn virtual_devices(state: tauri::State<'_, AppState>) -> Result<Value, Str
     virtual_fs::virtual_devices(compat::State::new(state.inner())).await
 }
 #[tauri::command]
+fn media_stream_info() -> Value {
+    media_stream::media_stream_info()
+}
+#[tauri::command]
 fn quickshare_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     quickshare::quickshare_get(compat::State::new(state.inner()))
 }
@@ -501,23 +505,54 @@ fn quickshare_decision(state: tauri::State<'_, AppState>, request_id: String, de
     quickshare::quickshare_decision(compat::State::new(state.inner()), request_id, decision)
 }
 
+#[cfg(target_os = "linux")]
+fn optimize_webview(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
+    let _ = window.with_webview(|wv| {
+        let webview = wv.inner();
+        if let Some(ctx) = webview.context() {
+            ctx.set_cache_model(CacheModel::DocumentViewer);
+            ctx.set_spell_checking_enabled(false);
+        }
+        if let Some(settings) = webview.settings() {
+            settings.set_enable_page_cache(false);
+            settings.set_enable_offline_web_application_cache(false);
+            settings.set_enable_dns_prefetching(false);
+            settings.set_enable_hyperlink_auditing(false);
+            settings.set_enable_media_stream(false);
+            settings.set_enable_webrtc(false);
+            settings.set_enable_webgl(false);
+            settings.set_enable_back_forward_navigation_gestures(false);
+            settings.set_enable_spatial_navigation(false);
+            settings.set_enable_site_specific_quirks(false);
+            settings.set_enable_write_console_messages_to_stdout(cfg!(debug_assertions));
+            settings.set_enable_developer_extras(cfg!(debug_assertions));
+            settings.set_enable_smooth_scrolling(true);
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn optimize_webview(_window: &tauri::WebviewWindow) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("files", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let state = app.state::<AppState>();
-                let method = req.method().as_str().to_string();
-                let uri = req.uri().to_string();
-                let mut headers = HashMap::new();
-                for (k, v) in req.headers() {
-                    if let Ok(vs) = v.to_str() {
-                        headers.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
-                    }
+            let method = req.method().as_str().to_string();
+            let uri = req.uri().to_string();
+            let mut headers = HashMap::new();
+            for (k, v) in req.headers() {
+                if let Ok(vs) = v.to_str() {
+                    headers.insert(k.as_str().to_ascii_lowercase(), vs.to_string());
                 }
-                let core_req = compat::http::Request::with_parts(method, uri, headers, req.body().clone());
-                let core_resp = files::handle_protocol(&state, core_req);
+            }
+            let body = req.body().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>().inner().clone();
+                let core_req = compat::http::Request::with_parts(method, uri, headers, body);
+                let core_resp = files::handle_protocol_async(state, core_req).await;
                 let mut builder = tauri::http::Response::builder().status(core_resp.status.0);
                 for (k, v) in core_resp.headers {
                     builder = builder.header(k.as_str(), v.as_str());
@@ -591,6 +626,7 @@ pub fn run() {
             apps_storage_usage,
             app_clear_data,
             virtual_devices,
+            media_stream_info,
             quickshare_get,
             quickshare_post,
             quickshare_status,
@@ -603,9 +639,8 @@ pub fn run() {
             let app_data = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let state = AppState::new(app_data, cache_dir)?;
+            let state_bg = state.clone();
             let core_handle = make_core_handle(app.handle());
-            quickshare::boot(core_handle.clone(), &state);
-            places::boot_watch(core_handle);
             app.manage(state);
 
             let win = app
@@ -616,7 +651,14 @@ pub fn run() {
                 .cloned()
                 .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Missing window config"))?;
             let built = tauri::WebviewWindowBuilder::from_config(app.handle(), &win)?.build()?;
+            optimize_webview(&built);
             drag::attach_native_file_drop(&built);
+
+            std::thread::spawn(move || {
+                media_stream::boot();
+                quickshare::boot(core_handle.clone(), &state_bg);
+                places::boot_watch(core_handle);
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

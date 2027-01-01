@@ -5,6 +5,7 @@ pub mod compat;
 pub mod config;
 pub mod files;
 pub mod indexer;
+pub mod media_stream;
 pub mod mtp;
 pub mod ops;
 pub mod packages;

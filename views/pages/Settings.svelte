@@ -29,9 +29,21 @@
 	const API_BASE = PUBLIC_APP_HOST || "";
 
 	let activeSection = $state(tabManager.getUi().section || "appearance");
+	let lastUiSection = tabManager.getUi().section || "appearance";
+	$effect(() => {
+		if (tabManager.currentMode !== "settings") return;
+		const req = tabManager.getUi().section;
+		if (req && req !== lastUiSection) {
+			lastUiSection = req;
+			activeSection = req;
+		}
+	});
 	$effect(() => {
 		const sec = activeSection;
-		if (tabManager.currentMode === "settings") untrack(() => tabManager.patchUi({ section: sec }));
+		if (tabManager.currentMode === "settings") {
+			lastUiSection = sec;
+			untrack(() => tabManager.patchUi({ section: sec }));
+		}
 	});
 	let settingsQuery = $state("");
 	let errorMsg = $state(null);
