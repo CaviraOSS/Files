@@ -73,7 +73,7 @@
 	const LIST_ROW_H = 37;
 	const COL_ROW_H = 32;
 	const HEADER_H = 30;
-	const OVERSCAN = 600;
+	const OVERSCAN = 300;
 	const IMG_OVERSCAN = 120;
 	const PAD_TOP = 16;
 
@@ -120,19 +120,13 @@
 		updateSize();
 		const ro = new ResizeObserver(updateSize);
 		ro.observe(el);
-		let raf = 0;
 		const onScroll = () => {
-			if (raf) return;
-			raf = requestAnimationFrame(() => {
-				raf = 0;
-				scrollTop = el.scrollTop;
-			});
+			scrollTop = el.scrollTop;
 		};
 		el.addEventListener("scroll", onScroll, { passive: true });
 		return () => {
 			ro.disconnect();
 			el.removeEventListener("scroll", onScroll);
-			if (raf) cancelAnimationFrame(raf);
 		};
 	});
 

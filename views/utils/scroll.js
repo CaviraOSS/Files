@@ -35,13 +35,13 @@ export function hoverScroll(node) {
 		const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
 		lastTs = ts;
 		const diff = targetTop - currentTop;
-		if (Math.abs(diff) < 0.6) {
+		if (Math.abs(diff) < 0.4) {
 			node.scrollTop = targetTop;
 			currentTop = targetTop;
 			stopAnim();
 			return;
 		}
-		const alpha = 1 - Math.exp(-15 * dt);
+		const alpha = 1 - Math.exp(-11 * dt);
 		currentTop += diff * alpha;
 		node.scrollTop = currentTop;
 		rafId = requestAnimationFrame(step);
@@ -58,17 +58,17 @@ export function hoverScroll(node) {
 		if (e.deltaMode === 1) dy *= 32;
 		else if (e.deltaMode === 2) dy *= node.clientHeight * 0.9;
 
-		if (Math.abs(dy) < 28) {
+		if (Math.abs(dy) < 16) {
 			stopAnim();
 			return;
 		}
 
 		const max = Math.max(0, node.scrollHeight - node.clientHeight);
-		if (rafId === null) {
+		if (rafId === null || Math.abs(node.scrollTop - currentTop) > 4) {
 			currentTop = node.scrollTop;
 			targetTop = currentTop;
 		}
-		const next = Math.max(0, Math.min(max, targetTop + dy));
+		const next = Math.max(0, Math.min(max, targetTop + dy * 1.1));
 		if (next === targetTop && ((dy < 0 && currentTop <= 0.5) || (dy > 0 && currentTop >= max - 0.5))) {
 			return;
 		}

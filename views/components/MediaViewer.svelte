@@ -48,7 +48,24 @@
 	let videoMeta = $state(null);
 	let videoNoTrack = $state(false);
 	let videoError = $state("");
+	let videoBuffering = $state(false);
+	let videoSlow = $state(false);
+	let slowTimer = null;
 	let streamReady = $state(isMediaStreamReady());
+
+	function setBuffering(active) {
+		videoBuffering = active;
+		clearTimeout(slowTimer);
+		slowTimer = null;
+		if (active) {
+			videoSlow = false;
+			slowTimer = setTimeout(() => {
+				if (videoBuffering) videoSlow = true;
+			}, 4000);
+		} else {
+			videoSlow = false;
+		}
+	}
 	let altHeld = $state(false);
 	let audioCoverErr = $state(false);
 	let showPanel = $state(false);
@@ -227,6 +244,7 @@
 		videoMeta = null;
 		videoNoTrack = false;
 		videoError = "";
+		setBuffering(false);
 		audioCoverErr = false;
 	}
 
@@ -483,6 +501,7 @@
 		window.addEventListener("blur", onBlur);
 		return () => {
 			revokeSubUrl();
+			clearTimeout(slowTimer);
 			if (videoEl) {
 				try {
 					videoEl.pause();
@@ -608,7 +627,12 @@
 								preload="metadata"
 								playsinline
 								aria-label={activePlaylistEntry?.title || item.name}
+								onloadstart={() => setBuffering(true)}
+								onwaiting={() => setBuffering(true)}
+								oncanplay={() => setBuffering(false)}
+								onplaying={() => setBuffering(false)}
 								onended={() => {
+									setBuffering(false);
 									if (canStepPlaylist) stepPlaylist(1);
 								}}
 								onloadedmetadata={(e) => {
@@ -621,12 +645,14 @@
 								onloadeddata={(e) => {
 									const v = e.currentTarget;
 									videoError = "";
+									setBuffering(false);
 									if (v.videoWidth > 0 && v.videoHeight > 0) {
 										videoNoTrack = false;
 										videoMeta = { w: v.videoWidth, h: v.videoHeight, duration: v.duration };
 									}
 								}}
 								onerror={(e) => {
+									setBuffering(false);
 									const err = e.currentTarget?.error;
 									const map = {
 										1: "Playback was aborted.",
@@ -646,6 +672,20 @@
 							</video>
 						{:else}
 							<div class="text-xs text-zinc-400">Preparing video stream…</div>
+						{/if}
+						{#if videoBuffering && !videoError && !videoNoTrack}
+							<div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+								<div class="pointer-events-auto rounded-2xl bg-zinc-950/80 backdrop-blur-xl px-4 py-3 flex flex-col items-center gap-2 text-xs text-zinc-200 shadow-2xl">
+									<div class="size-5 rounded-full border-2 border-white/20 border-t-white animate-spin"></div>
+									<span>{videoSlow ? "Taking a while to decode in WebKit…" : "Loading video…"}</span>
+									{#if videoSlow}
+										<Button variant="primary" size="xs" onclick={openExternally} class="mt-0.5 inline-flex items-center gap-1.5">
+											<span>Open in system player</span>
+											{@html icons.get("arrowTop", "size-3 rotate-45")}
+										</Button>
+									{/if}
+								</div>
+							</div>
 						{/if}
 						{#if videoNoTrack || videoError}
 							<div class="absolute inset-0 pointer-events-none flex items-center justify-center">

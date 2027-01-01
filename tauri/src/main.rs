@@ -12,6 +12,9 @@ fn main() {
         if std::env::var_os("WEBKIT_DISABLE_MEMORY_ATTRIBUTION").is_none() {
             std::env::set_var("WEBKIT_DISABLE_MEMORY_ATTRIBUTION", "1");
         }
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            std::env::set_var("MALLOC_ARENA_MAX", "2");
+        }
         std::env::set_var("GTK_OVERLAY_SCROLLING", "1");
         if std::env::var_os("WEBKIT_GST_DMABUF_SINK_DISABLED").is_none() {
             std::env::set_var("WEBKIT_GST_DMABUF_SINK_DISABLED", "1");

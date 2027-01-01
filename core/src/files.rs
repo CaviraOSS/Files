@@ -1565,8 +1565,10 @@ pub async fn video_preview_frames(
         let content_hash = cached_content_hash(&src, &meta)
             .unwrap_or_else(|_| sha256_hex(&format!("{}:{}", path, meta.len())));
         use base64::Engine;
-        let mut frames = Vec::with_capacity(positions.len());
-        for (idx, pos) in positions.iter().enumerate() {
+        let is_huge = meta.len() > 250 * 1024 * 1024;
+        let max_frames = if is_huge { positions.len().min(3) } else { positions.len() };
+        let mut frames = Vec::with_capacity(max_frames);
+        for (idx, pos) in positions.iter().take(max_frames).enumerate() {
             let clamped = pos.clamp(0.0, 0.98);
             let key = sha256_hex(&format!("preview:v3:{content_hash}:{idx}"));
             let out = thumbs_dir.join(format!("{key}.tmp"));
@@ -1592,7 +1594,7 @@ pub async fn video_preview_frames(
                             cmd.status().map(|s| s.success()).unwrap_or(false)
                                 && fs::metadata(&part).map(|m| m.len() > 0).unwrap_or(false)
                         };
-                        run(true) || run(false)
+                        if is_huge { run(true) } else { run(true) || run(false) }
                     });
                     if !ok {
                         let _ = fs::remove_file(&part);
@@ -2123,7 +2125,7 @@ fn cached_content_hash(path: &Path, meta: &fs::Metadata) -> Result<String, Strin
     }
     let hash = file_content_hash(path, len)?;
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 16384 {
+        if guard.len() >= 4096 {
             guard.clear();
         }
         guard.insert(key, hash.clone());

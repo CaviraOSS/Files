@@ -1204,14 +1204,14 @@
 				}
 				tabFilesCache.delete(tabId);
 				tabFilesCache.set(tabId, { dir: norm, files: next });
-				while (tabFilesCache.size > 12) {
+				while (tabFilesCache.size > 6) {
 					const oldest = tabFilesCache.keys().next().value;
 					if (oldest === undefined) break;
 					tabFilesCache.delete(oldest);
 				}
 				dirFilesCache.delete(norm);
 				dirFilesCache.set(norm, next);
-				while (dirFilesCache.size > 12) {
+				while (dirFilesCache.size > 6) {
 					const oldest = dirFilesCache.keys().next().value;
 					if (oldest === undefined) break;
 					dirFilesCache.delete(oldest);
@@ -2157,7 +2157,7 @@
 		{#if showDetails && (detailsOverrideItem || focusedItem)}
 			{@const dItem = detailsOverrideItem || focusedItem}
 			{@const dDir = detailsOverrideItem ? (detailsOverrideItem.path.split(/[\\/]/).slice(0, -1).join("/") || "/") : directory}
-			<DetailsSidebar bind:this={detailsRef} item={dItem} directory={dDir} {showApkIcons} bind:defaultAppsMap onClose={() => { showDetails = false; detailsOverrideItem = null; }} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
+			<DetailsSidebar bind:this={detailsRef} item={dItem} directory={dDir} {showApkIcons} viewerOpen={Boolean(viewerItem)} bind:defaultAppsMap onClose={() => { showDetails = false; detailsOverrideItem = null; }} onOpenAppModal={() => (showAppModal = true)} onOpenFile={openItem} />
 		{/if}
 	</div>
 

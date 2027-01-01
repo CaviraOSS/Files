@@ -350,6 +350,8 @@ fn handle_conn(mut stream: TcpStream, expected_token: &str) {
         "HTTP/1.1 {status_line}\r\n\
          Access-Control-Allow-Origin: *\r\n\
          X-Content-Type-Options: nosniff\r\n\
+         Cache-Control: no-store\r\n\
+         Content-Disposition: inline\r\n\
          Accept-Ranges: bytes\r\n\
          Content-Type: {mime}\r\n\
          Content-Length: {len}\r\n\

@@ -17,7 +17,7 @@ Files ships in two variants—a browser-based **web app** and a **desktop app**.
 ## Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CaviraOSS/Files/refs/heads/main/scripts/installer.sh | bash
+curl -fsSL [https://cavira.app/files.sh](https://cavira.app/files.sh) | bash
 ```
 
 Or manually download a prebuilt package from [Releases](https://github.com/CaviraOSS/Files/releases).
@@ -51,6 +51,10 @@ From the project root (Tauri configuration and source files live in `tauri/`):
 * **PWA in dev mode:** Progressive Web App features may not work as expected.
 * **ADB/MTP deletions:** Files deleted over ADB or MTP may still appear in the device's built-in file manager until refreshed.
 * **Scope:** Only the Tauri and web builds are currently supported; the native app remains WIP.
+
+## Bug reports
+
+Found a bug? Please [open an issue](https://github.com/CaviraOSS/Files/issues/new) with steps to reproduce it, your OS/variant (web or desktop), and any relevant logs or screenshots.
 
 ## Disclaimer
 

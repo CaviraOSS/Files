@@ -13,7 +13,7 @@
 	import { getItemFullPath, getRawFileUrl, getMediaUrl, getThumbnailUrl, getFileExtension, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, apiFetchOpenWithApps, apiSetDefaultApp, apiGetFileInfo, apiGetFileMetadata, apiDirSizeStart, apiDirSizeControl } from "#lib/utils/files.js";
 	import { copyText, formatDuration, formatRate, formatRatio } from "#lib/utils/format.js";
 
-	let { item = null, directory = "/", showApkIcons = true, defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
+	let { item = null, directory = "/", showApkIcons = true, viewerOpen = false, defaultAppsMap = $bindable({}), onClose = () => {}, onOpenAppModal = () => {}, onOpenFile = () => {} } = $props();
 	const inMtp = $derived(isRemotePath(directory));
 
 	const HASH_ALGORITHMS = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512"];
@@ -27,8 +27,24 @@
 	let apkIconError = $state(false);
 	let apkIconLoaded = $state(false);
 	let showExpandedPreview = $state(false);
+	let playPreview = $state(false);
+	let videoThumbErr = $state(false);
 	let imageZoom = $state(1);
 	let lastItemKey = "";
+
+	$effect(() => {
+		const k = item ? getItemFullPath(item, directory) : "";
+		if (k !== lastItemKey) {
+			playPreview = false;
+			videoThumbErr = false;
+		}
+	});
+
+	$effect(() => {
+		if (viewerOpen && playPreview) {
+			playPreview = false;
+		}
+	});
 
 	const DEF_W = 320;
 	const MIN_W = 220;
@@ -616,7 +632,7 @@
 					<Button variant="default" size="sm" onclick={() => onOpenFile(item)} class="bg-white/10 hover:bg-white/15 text-zinc-100">Copy to temp & open</Button>
 				</div>
 			{:else if !item.isDirectory && isVideoFile(item) && !showExpandedPreview}
-				{#if streamReady}
+				{#if playPreview && streamReady && !viewerOpen}
 					<video
 						bind:this={videoDetailsElement}
 						src={getMediaUrl(item, directory)}
@@ -632,11 +648,36 @@
 						ontimeupdate={(e) => updateVideoMetadata(e.currentTarget, videoMetadata?.fps ?? null)}
 						onpause={handleVideoPause}
 						onended={handleVideoPause}
-						class="max-h-56 w-full object-cover rounded-lg">
+						class="max-h-56 w-full object-cover rounded-lg bg-black">
 						<track kind="captions" />
 					</video>
+				{:else}
+					<Button
+						variant="raw"
+						size="none"
+						aria-label="Play video preview"
+						onclick={() => (playPreview = true)}
+						class="group relative w-full h-44 rounded-xl bg-zinc-900/80 overflow-hidden flex items-center justify-center cursor-pointer">
+						{#if !videoThumbErr}
+							<img
+								src={getThumbnailUrl(item, directory)}
+								alt={item.name}
+								loading="lazy"
+								decoding="async"
+								onerror={() => (videoThumbErr = true)}
+								class="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity" />
+						{:else}
+							<span class="text-zinc-500">{@html icons.get("videoPlay", "size-10")}</span>
+						{/if}
+						<span class="absolute size-11 rounded-full bg-black/65 backdrop-blur-md text-white flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
+							{@html icons.get("play", "size-5 fill-current ml-0.5")}
+						</span>
+					</Button>
 				{/if}
-				<Button variant="raw" size="none" onclick={() => (showExpandedPreview = true)} class="-mt-2 rounded-lg bg-zinc-900/80 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer">Expand</Button>
+				<div class="flex items-center gap-1.5 -mt-1">
+					<Button variant="raw" size="none" onclick={() => onOpenFile(item)} class="rounded-lg bg-white/8 hover:bg-white/15 px-2.5 py-1 text-xs text-zinc-200 cursor-pointer transition-colors">Open in viewer</Button>
+					<Button variant="raw" size="none" onclick={() => (showExpandedPreview = true)} class="rounded-lg bg-white/5 hover:bg-white/10 px-2.5 py-1 text-xs text-zinc-300 cursor-pointer transition-colors">Expand</Button>
+				</div>
 			{:else if !item.isDirectory && isAudioFile(item)}
 				{#if !audioCoverError}
 					<img src={getAudioCoverUrl(item, directory)} alt={item.name} onerror={() => (audioCoverError = true)} class="w-full max-h-52 object-cover rounded-lg" />
