@@ -2,46 +2,60 @@
 
 <img width="1278" height="627" alt="screenshot-2026-12-30_14 34 27" src="https://github.com/user-attachments/assets/94d617b2-a3cb-4d1d-aeb7-67feac7f57d0" />
 
-> **Alpha / experimental:** There are no stable releases yet — use at your own risk.
+Files ships in two variants—a browser-based **web app** and a **desktop app**. A fully native app is still a work in progress (WIP).
 
-Files ships in two variants: a browser-based **web app** and a **desktop app** (Tauri v2). Both share the `build` output directory.
+> **Testing status:** The Linux build works on most distributions. Other platforms are largely untested.
 
 ## Platform support
 
-* **Linux:** Supported.
-* **Windows:** Experimental — use at your own risk.
+| Platform | Status | Notes |
+| :--- | :--- | :--- |
+| **Linux** | Supported | Tested across most distros |
+| **Windows** | Experimental | Use at your own risk |
+| **Other OSes** | Untested | Tauri/web variants only for now |
 
-## Web app
+## Installation
 
 ```bash
-npm start
+curl -fsSL https://raw.githubusercontent.com/CaviraOSS/Files/refs/heads/main/scripts/installer.sh | bash
 ```
 
-## Desktop app
+Or manually download a prebuilt package from [Releases](https://github.com/CaviraOSS/Files/releases).
 
-1. Install the platform prerequisites for **Tauri v2**, **Rust**, and **Node.js**.
-2. Run a command from the project root (Tauri config and sources live in `tauri/`):
-   * Dev mode: `npm run tauri:dev`
-   * Release build: `npm run tauri:build`
+## Features
+
+See [features.txt](https://github.com/CaviraOSS/Files/blob/main/features.txt) or visit the [website](https://cavira.app/projects/files).
+
+## Building the desktop app
+
+Prerequisites: **Node.js** and **Rust**.
+
+From the project root (Tauri configuration and source files live in `tauri/`):
+
+* **Development:** `npm run tauri:dev`
+* **Release:** `npm run tauri:build`
 
 ## Custom themes
 
-1. Edit files in `./views` and run `npm run dev` for fast iteration.
-2. Build the frontend to `./build`:
+1. Edit source files in `./views` and run `npm run dev` for fast iteration.
+2. Compile the frontend to `./build`:
+
    ```bash
    npm run views:build
    ```
+
 3. Move `./build` to `./app/themes/<yourThemeName>`.
 
-## Notes
+## Known issues & notes
 
-* PWA features do not work properly in dev mode.
-* Deleted files in ADB/MTP doesn't show up in device's file manager.
+* **PWA in dev mode:** Progressive Web App features may not work as expected.
+* **ADB/MTP deletions:** Files deleted over ADB or MTP may still appear in the device's built-in file manager until refreshed.
+* **Scope:** Only the Tauri and web builds are currently supported; the native app remains WIP.
 
 ## Disclaimer
 
-This software is provided **as is**, without warranty of any kind. Use it at your own risk, we are not responsible for any damage, data loss, or unintended system changes resulting from its use (including but not limited to self-updates overwriting existing binaries such as `/usr/bin/files`).
+This software is provided **as is**, without warranty of any kind, express or implied.
 
 ## Acknowledgements
 
-* Icon inspiration/assets: [vscode-material-icon-theme](https://github.com/material-extensions/vscode-material-icon-theme)
+* Icons and visual inspiration: [vscode-material-icon-theme](https://github.com/material-extensions/vscode-material-icon-theme)

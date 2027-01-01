@@ -123,6 +123,9 @@ echo "Downloading ${ASSET_NAME}..."
 curl -fSL --retry 3 -o "$ARCHIVE_PATH" "$ASSET_URL"
 
 EXPECTED_HASH="$(printf '%s' "$META" | grep -oE "[0-9a-f]{64}[[:space:]]+${ASSET_NAME}" | awk '{print $1}' | head -n 1 || true)"
+if [ -z "$EXPECTED_HASH" ]; then
+	EXPECTED_HASH="$(printf '%s' "$META" | tr '\n' ' ' | sed 's/}[[:space:]]*,[[:space:]]*{/}\n{/g' | grep -E "\"name\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"" | grep -oE '"digest"[[:space:]]*:[[:space:]]*"sha256:[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}' | head -n 1 || true)"
+fi
 if [ -n "$EXPECTED_HASH" ] && command -v sha256sum >/dev/null 2>&1; then
 	ACTUAL_HASH="$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')"
 	if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
