@@ -282,7 +282,7 @@
 
 	function parentDirOf(p) {
 		const norm = normalizeDirPath(p);
-		const net = /^(sftp|ftps|ftp|scp):\/\/([^/]+)(\/.*)?$/i.exec(norm);
+		const net = /^(sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/\/([^/]+)(\/.*)?$/i.exec(norm);
 		if (net) {
 			const prefix = `${net[1].toLowerCase()}://${net[2]}`;
 			const rest = (net[3] || "/").replace(/\/+$/, "");
@@ -530,7 +530,7 @@
 
 	function parseNetHostId(dir) {
 		const s = String(dir || "").trim();
-		const uri = /^(?:sftp|ftps|ftp|scp):\/\/([^/]+)/i.exec(s);
+		const uri = /^(?:sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/\/([^/]+)/i.exec(s);
 		if (uri) return uri[1];
 		const legacy = /^\/net\/([^/]+)/.exec(s);
 		return legacy ? legacy[1] : null;

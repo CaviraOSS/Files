@@ -12,7 +12,7 @@ export const isMtpPath = (val) => typeof val === "string" && /^\/mtp(?:\/|$)/.te
 export const isAdbPath = (val) => typeof val === "string" && /^\/adb(?:\/|$)/.test(val);
 export const isDockerPath = (val) => typeof val === "string" && /^\/docker(?:\/|$)/.test(val);
 export const isVhdPath = (val) => typeof val === "string" && /^\/vhd(?:\/|$)/.test(val);
-export const isNetPath = (val) => typeof val === "string" && /^(?:(?:sftp|ftps|ftp|scp):\/\/|\/net(?:\/|$))/i.test(val.trim());
+export const isNetPath = (val) => typeof val === "string" && /^(?:(?:sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/\/|\/net(?:\/|$))/i.test(val.trim());
 export const isRemotePath = (val) => isMtpPath(val) || isAdbPath(val) || isDockerPath(val) || isVhdPath(val) || isNetPath(val);
 
 export async function apiOpenMtpFile(filePath, app = null) {
@@ -24,7 +24,7 @@ export const isWinPath = (val) => typeof val === "string" && /^[a-zA-Z]:(?:[\\/]
 
 export function normalizeDirPath(raw) {
 	let clean = (raw || "/").trim().replace(/\\/g, "/");
-	const netMatch = /^(sftp|ftps|ftp|scp):\/{0,2}([^/]+)(\/.*)?$/i.exec(clean);
+	const netMatch = /^(sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/{0,2}([^/]+)(\/.*)?$/i.exec(clean);
 	if (netMatch) {
 		const proto = netMatch[1].toLowerCase();
 		const hostId = netMatch[2];

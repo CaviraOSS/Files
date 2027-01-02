@@ -11,6 +11,7 @@ pub mod indexer;
 pub mod media_stream;
 pub mod mtp;
 pub mod network;
+pub mod network_ext;
 pub mod ops;
 pub mod packages;
 pub mod places;

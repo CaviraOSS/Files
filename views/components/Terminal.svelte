@@ -219,6 +219,12 @@
 					<div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-xs text-white truncate">
 						{#if currentSession.kind === "ssh"}
 							<span class="size-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+						{:else if currentSession.kind === "smb"}
+							<span class="size-1.5 rounded-full bg-amber-400 shrink-0"></span>
+						{:else if currentSession.kind === "s3"}
+							<span class="size-1.5 rounded-full bg-purple-400 shrink-0"></span>
+						{:else if currentSession.kind === "webdav"}
+							<span class="size-1.5 rounded-full bg-cyan-400 shrink-0"></span>
 						{:else if currentSession.kind === "adb"}
 							<span class="size-1.5 rounded-full bg-sky-400 shrink-0"></span>
 						{/if}
@@ -247,6 +253,12 @@
 							class="flex items-center gap-1.5 cursor-pointer max-w-44 truncate">
 							{#if s.kind === "ssh"}
 								<span class="size-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+							{:else if s.kind === "smb"}
+								<span class="size-1.5 rounded-full bg-amber-400 shrink-0"></span>
+							{:else if s.kind === "s3"}
+								<span class="size-1.5 rounded-full bg-purple-400 shrink-0"></span>
+							{:else if s.kind === "webdav"}
+								<span class="size-1.5 rounded-full bg-cyan-400 shrink-0"></span>
 							{:else if s.kind === "adb"}
 								<span class="size-1.5 rounded-full bg-sky-400 shrink-0"></span>
 							{/if}

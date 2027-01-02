@@ -1,7 +1,10 @@
 use crate::{
     adb::is_adb_path,
     compat::{AppHandle, Emitter},
-    network::{is_net_path, is_ssh_net_path, parse_net_path, ssh_shell_spec},
+    network::{
+        host_summary_for_terminal, is_net_path, is_smb_net_path, is_ssh_net_path, parse_net_path,
+        smb_shell_spec, ssh_shell_spec,
+    },
     state::home_dir,
 };
 use serde_json::{Value, json};
@@ -30,6 +33,7 @@ mod unix_pty {
         master_fd: RawFd,
         child: Arc<Mutex<Child>>,
         _askpass: Option<crate::network::AskPassGuard>,
+        _smb_auth: Option<crate::network_ext::SmbAuthGuard>,
     }
 
     fn sessions() -> &'static Mutex<HashMap<String, TermSession>> {
@@ -112,6 +116,7 @@ mod unix_pty {
         let title: String;
         let kind: String;
         let mut askpass_guard = None;
+        let mut smb_auth_guard = None;
 
         if is_ssh_net_path(&cwd) {
             let spec = ssh_shell_spec(&cwd)?;
@@ -123,6 +128,13 @@ mod unix_pty {
             askpass_guard = spec._askpass;
             title = spec.title;
             kind = "ssh".to_string();
+        } else if is_smb_net_path(&cwd) {
+            let (args, guard, label) = smb_shell_spec(&cwd)?;
+            cmd = Command::new("smbclient");
+            cmd.args(&args);
+            smb_auth_guard = Some(guard);
+            title = label;
+            kind = "smb".to_string();
         } else if is_adb_path(&cwd) {
             let trimmed = cwd.strip_prefix("/adb").unwrap_or("").trim_start_matches('/');
             let serial = trimmed.split('/').next().unwrap_or("");
@@ -135,19 +147,24 @@ mod unix_pty {
             kind = "adb".to_string();
         } else if is_net_path(&cwd) {
             let sh = default_shell();
-            let host_label = parse_net_path(&cwd).map(|(h, _)| h).unwrap_or_else(|| "remote".to_string());
+            let (proto, host_label, display_url) = host_summary_for_terminal(&cwd)
+                .unwrap_or_else(|| {
+                    let h = parse_net_path(&cwd).map(|(id, _)| id).unwrap_or_else(|| "remote".to_string());
+                    ("remote".to_string(), h, cwd.clone())
+                });
             let dir = home_dir().to_string_lossy().into_owned();
             cmd = Command::new(&sh);
             cmd.current_dir(&dir);
             cmd.args([
                 "-c",
                 &format!(
-                    "printf '\\033[90m# Connected directory is %s (no interactive shell — using local shell)\\033[0m\\n'; exec {}",
+                    "printf '\\033[90m# %s (no interactive shell — using local shell)\\033[0m\\n' '{}'; exec {}",
+                    display_url.replace('\'', ""),
                     sh
                 ),
             ]);
             title = host_label;
-            kind = "local".to_string();
+            kind = proto;
         } else {
             let sh = default_shell();
             let dir = local_dir_or_home(&cwd);
@@ -198,6 +215,7 @@ mod unix_pty {
                     master_fd,
                     child: Arc::clone(&child_arc),
                     _askpass: askpass_guard,
+                    _smb_auth: smb_auth_guard,
                 },
             );
         }

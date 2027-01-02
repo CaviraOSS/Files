@@ -126,7 +126,7 @@
 
 	const crumbs = $derived.by(() => {
 		const clean = normalizeDirPath(directory);
-		const netMatch = /^(sftp|ftps|ftp|scp):\/\/([^/]+)(\/.*)?$/i.exec(clean);
+		const netMatch = /^(sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/\/([^/]+)(\/.*)?$/i.exec(clean);
 		if (netMatch) {
 			const proto = netMatch[1].toLowerCase();
 			const hostId = netMatch[2];
@@ -183,7 +183,7 @@
 
 	function toDisplayPath(dir) {
 		const clean = normalizeDirPath(dir);
-		if (/^(sftp|ftps|ftp|scp):\/\//i.test(clean)) {
+		if (/^(sftp|ftps|ftp|scp|smb|s3|webdavs|webdav):\/\//i.test(clean)) {
 			return clean.endsWith("/") ? clean : `${clean}/`;
 		}
 		if (isAdbPath(clean)) {

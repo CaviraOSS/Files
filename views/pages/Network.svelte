@@ -36,6 +36,13 @@
 	let formKeyPath = $state("");
 	let formInitialPath = $state("/");
 	let formInsecureTls = $state(false);
+	let formShare = $state("");
+	let formDomain = $state("");
+	let formBucket = $state("");
+	let formRegion = $state("us-east-1");
+	let formPathStyle = $state(false);
+	let formUseTls = $state(true);
+	let formEndpointPath = $state("");
 	let formError = $state("");
 	let formBusy = $state(false);
 	let showKeyPicker = $state(false);
@@ -54,6 +61,9 @@
 		{ id: "ftp", label: "FTP" },
 		{ id: "ftps", label: "FTPS (TLS)" },
 		{ id: "scp", label: "SCP (SSH)" },
+		{ id: "smb", label: "SMB / Samba" },
+		{ id: "s3", label: "S3 / Compatible" },
+		{ id: "webdav", label: "WebDAV" },
 	];
 
 	const AUTH_OPTIONS = [
@@ -62,25 +72,59 @@
 		{ id: "agent", label: "SSH Agent" },
 	];
 
-	const PROTO_FILTERS = [
-		{ id: "all", label: "All" },
-		{ id: "sftp", label: "SFTP" },
-		{ id: "ftp", label: "FTP" },
-		{ id: "ftps", label: "FTPS" },
-		{ id: "scp", label: "SCP" },
-	];
+	const PROTO_LABELS = {
+		sftp: "SFTP",
+		ftp: "FTP",
+		ftps: "FTPS",
+		scp: "SCP",
+		smb: "SMB",
+		s3: "S3",
+		webdav: "WebDAV",
+	};
+
+	const PROTO_ORDER = ["sftp", "scp", "smb", "s3", "webdav", "ftps", "ftp"];
 
 	const isSshProto = $derived(formProtocol === "sftp" || formProtocol === "scp");
+	const isSmbProto = $derived(formProtocol === "smb");
+	const isS3Proto = $derived(formProtocol === "s3");
+	const isDavProto = $derived(formProtocol === "webdav");
 
-	function defaultPortFor(proto) {
-		return proto === "ftp" || proto === "ftps" ? 21 : 22;
+	function defaultPortFor(proto, useTls = true) {
+		if (proto === "ftp" || proto === "ftps") return 21;
+		if (proto === "smb") return 445;
+		if (proto === "s3") return useTls ? 443 : 9000;
+		if (proto === "webdav") return useTls ? 443 : 80;
+		return 22;
 	}
 
 	function protoBadgeCls(proto) {
 		if (proto === "sftp") return "bg-emerald-500/12 text-emerald-300";
 		if (proto === "ftps") return "bg-sky-500/12 text-sky-300";
 		if (proto === "scp") return "bg-amber-500/12 text-amber-300";
+		if (proto === "smb") return "bg-orange-500/12 text-orange-300";
+		if (proto === "s3") return "bg-purple-500/12 text-purple-300";
+		if (proto === "webdav") return "bg-cyan-500/12 text-cyan-300";
 		return "bg-white/8 text-zinc-300";
+	}
+
+	function protoIcon(proto) {
+		if (proto === "s3") return "drive";
+		if (proto === "smb") return "folder";
+		if (proto === "webdav") return "urlLink";
+		if (proto === "ftp") return "wifi";
+		return "lock";
+	}
+
+	function hostSubtitle(h) {
+		if (h.protocol === "s3") {
+			return `${h.bucket ? `${h.bucket} · ` : ""}${h.host}`;
+		}
+		if (h.protocol === "smb") {
+			const user = h.username ? `${h.username}@` : "";
+			const sh = h.share ? `/${h.share}` : "";
+			return `${user}${h.host}${sh}`;
+		}
+		return `${h.username ? `${h.username}@` : ""}${h.host}:${h.port}`;
 	}
 
 	function hostPath(h) {
@@ -89,8 +133,25 @@
 		return `${h.protocol}://${h.id}${init}`;
 	}
 
+	// Only show protocol filter pills for protocols that actually exist in saved hosts.
+	const availableProtoFilters = $derived.by(() => {
+		const present = new Set(hosts.map((h) => h.protocol));
+		const list = PROTO_ORDER.filter((p) => present.has(p)).map((id) => ({
+			id,
+			label: PROTO_LABELS[id] || id.toUpperCase(),
+		}));
+		return list.length > 0 ? [{ id: "all", label: "All" }, ...list] : [];
+	});
+
+	$effect(() => {
+		if (protoFilter !== "all" && !hosts.some((h) => h.protocol === protoFilter)) {
+			protoFilter = "all";
+		}
+	});
+
 	const sshCount = $derived(hosts.filter((h) => h.protocol === "sftp" || h.protocol === "scp").length);
-	const ftpCount = $derived(hosts.filter((h) => h.protocol === "ftp" || h.protocol === "ftps").length);
+	const shareCount = $derived(hosts.filter((h) => h.protocol === "smb" || h.protocol === "webdav" || h.protocol === "ftp" || h.protocol === "ftps").length);
+	const s3Count = $derived(hosts.filter((h) => h.protocol === "s3").length);
 	const lastUsedHost = $derived.by(() => {
 		const withTs = hosts.filter((h) => h.lastConnectedAt);
 		if (!withTs.length) return null;
@@ -107,6 +168,8 @@
 				(h.host || "").toLowerCase().includes(q) ||
 				(h.username || "").toLowerCase().includes(q) ||
 				(h.group || "").toLowerCase().includes(q) ||
+				(h.bucket || "").toLowerCase().includes(q) ||
+				(h.share || "").toLowerCase().includes(q) ||
 				(h.protocol || "").toLowerCase().includes(q)
 			);
 		});
@@ -157,6 +220,13 @@
 		formKeyPath = "";
 		formInitialPath = "/";
 		formInsecureTls = false;
+		formShare = "";
+		formDomain = "";
+		formBucket = "";
+		formRegion = "us-east-1";
+		formPathStyle = false;
+		formUseTls = true;
+		formEndpointPath = "";
 		formError = "";
 		showEditor = true;
 	}
@@ -167,7 +237,7 @@
 		formGroup = h.group || "";
 		formProtocol = h.protocol || "sftp";
 		formHost = h.host || "";
-		formPort = h.port || defaultPortFor(h.protocol);
+		formPort = h.port || defaultPortFor(h.protocol, h.useTls ?? true);
 		formUsername = h.username || "";
 		formAuthType = h.authType || "password";
 		formPassword = "";
@@ -175,6 +245,13 @@
 		formKeyPath = h.keyPath || "";
 		formInitialPath = h.initialPath || "/";
 		formInsecureTls = Boolean(h.insecureTls);
+		formShare = h.share || "";
+		formDomain = h.domain || "";
+		formBucket = h.bucket || "";
+		formRegion = h.region || "us-east-1";
+		formPathStyle = Boolean(h.pathStyle);
+		formUseTls = h.useTls ?? true;
+		formEndpointPath = h.endpointPath || "";
 		formError = "";
 		showEditor = true;
 	}
@@ -186,20 +263,31 @@
 			group: formGroup.trim(),
 			protocol: formProtocol,
 			host: formHost.trim(),
-			port: Number(formPort) || defaultPortFor(formProtocol),
+			port: Number(formPort) || defaultPortFor(formProtocol, formUseTls),
 			username: formUsername.trim(),
 			authType: isSshProto ? formAuthType : "password",
 			password: formPassword || undefined,
 			savePassword: formSavePassword,
 			keyPath: isSshProto && formAuthType === "key" ? formKeyPath.trim() : "",
 			initialPath: formInitialPath.trim() || "/",
-			insecureTls: formProtocol === "ftps" ? formInsecureTls : false,
+			insecureTls: formProtocol === "ftps" || formProtocol === "webdav" || formProtocol === "s3" ? formInsecureTls : false,
+			share: isSmbProto ? formShare.trim() : "",
+			domain: isSmbProto ? formDomain.trim() : "",
+			bucket: isS3Proto ? formBucket.trim() : "",
+			region: isS3Proto ? formRegion.trim() || "us-east-1" : "",
+			pathStyle: isS3Proto ? formPathStyle : false,
+			useTls: isS3Proto || isDavProto ? formUseTls : true,
+			endpointPath: isDavProto ? formEndpointPath.trim() : "",
 		};
 	}
 
 	async function saveHost(testAfter = false) {
 		if (!formHost.trim()) {
-			formError = "Hostname or IP address is required.";
+			formError = isS3Proto ? "S3 endpoint host is required." : "Hostname or IP address is required.";
+			return;
+		}
+		if (isS3Proto && !formBucket.trim()) {
+			formError = "Bucket name is required for S3.";
 			return;
 		}
 		formBusy = true;
@@ -219,7 +307,7 @@
 				} catch (err) {
 					const msg = String(err?.message || err || "");
 					formError = msg.includes("AUTH_REQUIRED")
-						? "Authentication failed. Check username, password, or SSH key."
+						? "Authentication failed. Check your credentials."
 						: msg || "Connection test failed.";
 				}
 			} else {
@@ -327,67 +415,23 @@
 			<ErrorBanner error={error} onDismiss={() => (error = "")} class="shrink-0" />
 		{/if}
 
-		{#if hosts.length > 0}
-			<div class="grid grid-cols-2 lg:grid-cols-4 gap-1 rounded-2xl overflow-hidden shrink-0">
-				<div class="px-4 py-3 rounded-sm bg-white/3 flex items-center gap-3 min-w-0">
-					<span class="size-8 rounded-xl bg-white/5 flex items-center justify-center text-zinc-300 shrink-0">
-						{@html icons.get("wifi", "size-4")}
-					</span>
-					<div class="flex flex-col min-w-0">
-						<span class="text-[11px] text-zinc-500">Total hosts</span>
-						<span class="text-sm font-medium text-zinc-100 tabular-nums">{hosts.length}</span>
-					</div>
-				</div>
-				<div class="px-4 py-3 rounded-sm bg-white/3 flex items-center gap-3 min-w-0">
-					<span class="size-8 rounded-xl bg-white/5 flex items-center justify-center text-emerald-300 shrink-0">
-						{@html icons.get("lock", "size-4")}
-					</span>
-					<div class="flex flex-col min-w-0">
-						<span class="text-[11px] text-zinc-500">SFTP / SCP</span>
-						<span class="text-sm font-medium text-zinc-100 tabular-nums">{sshCount}</span>
-					</div>
-				</div>
-				<div class="px-4 py-3 rounded-sm bg-white/3 flex items-center gap-3 min-w-0">
-					<span class="size-8 rounded-xl bg-white/5 flex items-center justify-center text-sky-300 shrink-0">
-						{@html icons.get("drive", "size-4")}
-					</span>
-					<div class="flex flex-col min-w-0">
-						<span class="text-[11px] text-zinc-500">FTP / FTPS</span>
-						<span class="text-sm font-medium text-zinc-100 tabular-nums">{ftpCount}</span>
-					</div>
-				</div>
-				<Button
-					variant="raw"
-					size="none"
-					disabled={!lastUsedHost}
-					onclick={() => lastUsedHost && connectHost(lastUsedHost)}
-					class="px-4 py-3 rounded-sm bg-white/3 hover:bg-white/10 disabled:opacity-50 disabled:hover:bg-white/3 flex items-center gap-3 min-w-0 text-left transition-colors cursor-pointer">
-					<span class="size-8 rounded-xl bg-white/5 flex items-center justify-center text-zinc-300 shrink-0">
-						{@html icons.get("play", "size-3.5")}
-					</span>
-					<div class="flex flex-col min-w-0">
-						<span class="text-[11px] text-zinc-500">Quick connect</span>
-						<span class="text-sm font-medium text-zinc-100 truncate">{lastUsedHost ? lastUsedHost.label : "None yet"}</span>
-					</div>
-				</Button>
-			</div>
-		{/if}
-
 		<div class="flex flex-wrap items-center justify-between gap-2 px-1 shrink-0">
 			<span class="text-xs font-medium uppercase tracking-wider text-zinc-400">
 				Hosts <span class="text-zinc-500 font-normal">({filteredHosts.length})</span>
 			</span>
-			<div class="flex items-center gap-1 flex-wrap">
-				{#each PROTO_FILTERS as p (p.id)}
-					<Button
-						variant="raw"
-						size="none"
-						onclick={() => (protoFilter = p.id)}
-						class="px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer {protoFilter === p.id ? 'bg-white/15 text-white font-medium' : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100'}">
-						{p.label}
-					</Button>
-				{/each}
-			</div>
+			{#if availableProtoFilters.length > 2}
+				<div class="flex items-center gap-1 flex-wrap">
+					{#each availableProtoFilters as p (p.id)}
+						<Button
+							variant="raw"
+							size="none"
+							onclick={() => (protoFilter = p.id)}
+							class="px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer {protoFilter === p.id ? 'bg-white/15 text-white font-medium' : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100'}">
+							{p.label}
+						</Button>
+					{/each}
+				</div>
+			{/if}
 		</div>
 
 		{#if loading}
@@ -407,7 +451,7 @@
 					</span>
 					<span class="text-xs text-zinc-500">
 						{hosts.length === 0
-							? "Add SFTP, FTP, FTPS, or SCP servers to browse, transfer, and open remote projects directly in VS Code or Terminal."
+							? "Add SFTP, FTP, FTPS, SCP, SMB, S3, or WebDAV servers to browse, transfer, and open remote files directly inside Cavira Files."
 							: "Try a different search query or protocol filter."}
 					</span>
 				</div>
@@ -437,21 +481,19 @@
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
 								<div
 									ondblclick={() => connectHost(h)}
-									class="group flex flex-col gap-3 px-4 py-3.5 rounded-sm bg-white/3 hover:bg-white/8 transition-colors min-w-0">
+									class="group flex flex-col gap-3 px-4 py-3.5 rounded-sm {list.length < 3 ? 'last:rounded-r-2xl' : ''} bg-white/3 hover:bg-white/8 transition-colors min-w-0">
 									<div class="flex items-start justify-between gap-3">
 										<div class="flex items-center gap-3 min-w-0">
 											<span class="size-9 rounded-xl bg-white/5 flex items-center justify-center text-zinc-300 shrink-0">
-												{@html icons.get(h.protocol === "ftp" ? "wifi" : "lock", "size-4")}
+												{@html icons.get(protoIcon(h.protocol), "size-4")}
 											</span>
 											<div class="flex flex-col min-w-0">
 												<span class="text-sm text-zinc-100 truncate">{h.label}</span>
-												<span class="text-xs text-zinc-400 truncate">
-													{h.username ? `${h.username}@` : ""}{h.host}:{h.port}
-												</span>
+												<span class="text-xs text-zinc-400 truncate">{hostSubtitle(h)}</span>
 											</div>
 										</div>
 										<span class="px-2 py-0.5 rounded-full text-[10px] font-medium uppercase tracking-wide shrink-0 {protoBadgeCls(h.protocol)}">
-											{h.protocol}
+											{PROTO_LABELS[h.protocol] || h.protocol}
 										</span>
 									</div>
 
@@ -464,9 +506,9 @@
 											{:else if h.authType === "agent" && (h.protocol === "sftp" || h.protocol === "scp")}
 												SSH agent
 											{:else if h.savedPassword}
-												Password saved
+												Credentials saved
 											{:else}
-												Prompt password
+												Prompt credentials
 											{/if}
 										</span>
 										<div class="flex items-center gap-1.5 shrink-0">
@@ -512,7 +554,7 @@
 		z="z-130"
 		icon="wifi"
 		title={editingId ? "Edit host" : "Add host"}
-		subtitle="Connect over SFTP, FTP, FTPS, or SCP"
+		subtitle="Connect over SFTP, FTP, FTPS, SCP, SMB, S3, or WebDAV"
 		closeOnEsc={!showKeyPicker}
 		footerClass="justify-between gap-3"
 		onClose={() => (showEditor = false)}>
@@ -523,7 +565,7 @@
 					<input
 						type="text"
 						bind:value={formLabel}
-						placeholder="Production Web"
+						placeholder={isS3Proto ? "Backups Bucket" : isSmbProto ? "Home NAS" : "Production Web"}
 						class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
 				</label>
 				<label class="flex flex-col gap-1.5">
@@ -531,12 +573,12 @@
 					<input
 						type="text"
 						bind:value={formGroup}
-						placeholder="Homelab, Work…"
+						placeholder="Homelab, Cloud, Work…"
 						class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
 				</label>
 			</div>
 
-			<div class="grid grid-cols-[10rem_1fr_5.5rem] gap-2.5 items-end">
+			<div class="grid grid-cols-[11rem_1fr_5.5rem] gap-2.5 items-end">
 				<div class="flex flex-col gap-1.5">
 					<span class="text-zinc-200 font-medium">Protocol</span>
 					<Dropdown
@@ -544,16 +586,15 @@
 						options={PROTOCOL_OPTIONS}
 						innerClass="py-2 rounded-xl bg-white/5 border-white/10"
 						onSelect={(val) => {
-							const prevDefault = formPort === 21 || formPort === 22;
-							if (prevDefault) formPort = defaultPortFor(val);
+							formPort = defaultPortFor(val, formUseTls);
 						}} />
 				</div>
 				<label class="flex flex-col gap-1.5">
-					<span class="text-zinc-200 font-medium">Host / IP</span>
+					<span class="text-zinc-200 font-medium">{isS3Proto ? "Endpoint host" : "Host / IP"}</span>
 					<input
 						type="text"
 						bind:value={formHost}
-						placeholder="192.168.1.20 or example.com"
+						placeholder={isS3Proto ? "s3.amazonaws.com" : "192.168.1.20 or example.com"}
 						class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
 				</label>
 				<label class="flex flex-col gap-1.5">
@@ -567,13 +608,66 @@
 				</label>
 			</div>
 
+			{#if isSmbProto}
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<label class="flex flex-col gap-1.5">
+						<span class="text-zinc-200 font-medium">Share name</span>
+						<input
+							type="text"
+							bind:value={formShare}
+							placeholder="Leave blank to list shares"
+							class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+					</label>
+					<label class="flex flex-col gap-1.5">
+						<span class="text-zinc-200 font-medium">Domain / Workgroup</span>
+						<input
+							type="text"
+							bind:value={formDomain}
+							placeholder="Optional (e.g. WORKGROUP)"
+							class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+					</label>
+				</div>
+			{/if}
+
+			{#if isS3Proto}
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<label class="flex flex-col gap-1.5">
+						<span class="text-zinc-200 font-medium">Bucket</span>
+						<input
+							type="text"
+							bind:value={formBucket}
+							placeholder="my-bucket"
+							class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+					</label>
+					<label class="flex flex-col gap-1.5">
+						<span class="text-zinc-200 font-medium">Region</span>
+						<input
+							type="text"
+							bind:value={formRegion}
+							placeholder="us-east-1"
+							class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+					</label>
+				</div>
+			{/if}
+
+			{#if isDavProto}
+				<label class="flex flex-col gap-1.5">
+					<span class="text-zinc-200 font-medium">Base path</span>
+					<input
+						type="text"
+						bind:value={formEndpointPath}
+						placeholder="/remote.php/dav/files/user"
+						class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+				</label>
+			{/if}
+
 			<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 				<label class="flex flex-col gap-1.5">
-					<span class="text-zinc-200 font-medium">Username</span>
+					<span class="text-zinc-200 font-medium">{isS3Proto ? "Access Key ID" : "Username"}</span>
 					<input
 						type="text"
 						bind:value={formUsername}
-						placeholder={isSshProto ? "root" : "anonymous"}
+						placeholder={isS3Proto ? "AKIA…" : isSshProto ? "root" : isSmbProto ? "guest" : "user"}
 						class="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
 				</label>
 				{#if isSshProto}
@@ -598,7 +692,7 @@
 
 			{#if !isSshProto || formAuthType === "password"}
 				<label class="flex flex-col gap-1.5">
-					<span class="text-zinc-200 font-medium">Password</span>
+					<span class="text-zinc-200 font-medium">{isS3Proto ? "Secret Access Key" : "Password"}</span>
 					<input
 						type="password"
 						bind:value={formPassword}
@@ -607,7 +701,7 @@
 				</label>
 				<div class="flex items-center justify-between pt-0.5">
 					<div class="flex flex-col">
-						<span class="text-zinc-200">Save password</span>
+						<span class="text-zinc-200">{isS3Proto ? "Save secret key" : "Save password"}</span>
 						<span class="text-[11px] text-zinc-500">Store in local app database for one-click connect</span>
 					</div>
 					<Switch bind:checked={formSavePassword} />
@@ -641,11 +735,31 @@
 				</label>
 			{/if}
 
-			{#if formProtocol === "ftps"}
+			{#if isS3Proto || isDavProto}
+				<div class="flex items-center justify-between pt-0.5">
+					<div class="flex flex-col">
+						<span class="text-zinc-200">Use HTTPS / TLS</span>
+						<span class="text-[11px] text-zinc-500">Disable only for plain HTTP local servers</span>
+					</div>
+					<Switch bind:checked={formUseTls} />
+				</div>
+			{/if}
+
+			{#if isS3Proto}
+				<div class="flex items-center justify-between pt-0.5">
+					<div class="flex flex-col">
+						<span class="text-zinc-200">Path-style URLs</span>
+						<span class="text-[11px] text-zinc-500">Enable for MinIO, self-hosted S3, and IP endpoints</span>
+					</div>
+					<Switch bind:checked={formPathStyle} />
+				</div>
+			{/if}
+
+			{#if formProtocol === "ftps" || isDavProto || isS3Proto}
 				<div class="flex items-center justify-between pt-0.5">
 					<div class="flex flex-col">
 						<span class="text-zinc-200">Allow self-signed TLS certificate</span>
-						<span class="text-[11px] text-zinc-500">Skip certificate authority verification for homelab FTPS</span>
+						<span class="text-[11px] text-zinc-500">Skip certificate authority verification for homelab servers</span>
 					</div>
 					<Switch bind:checked={formInsecureTls} />
 				</div>
@@ -706,7 +820,7 @@
 		z="z-130"
 		icon="lock"
 		title="Connect to {connectPrompt.label}"
-		subtitle="{connectPrompt.protocol.toUpperCase()} · {connectPrompt.username ? `${connectPrompt.username}@` : ''}{connectPrompt.host}:{connectPrompt.port}"
+		subtitle="{(PROTO_LABELS[connectPrompt.protocol] || connectPrompt.protocol).toUpperCase()} · {hostSubtitle(connectPrompt)}"
 		footerClass="justify-end gap-2"
 		onClose={() => (connectPrompt = null)}>
 		<form
@@ -717,11 +831,11 @@
 			}}
 			class="px-6 pb-5 flex flex-col gap-3 text-xs select-none">
 			<label class="flex flex-col gap-1.5">
-				<span class="text-zinc-400">Password</span>
+				<span class="text-zinc-400">{connectPrompt.protocol === "s3" ? "Secret Access Key" : "Password"}</span>
 				<input
 					type="password"
 					bind:value={connectPw}
-					placeholder="Enter password"
+					placeholder={connectPrompt.protocol === "s3" ? "Enter secret key" : "Enter password"}
 					class="w-full px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
 			</label>
 			{#if connectErr}

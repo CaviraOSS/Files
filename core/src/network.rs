@@ -52,8 +52,34 @@ pub fn is_net_path(val: &str) -> bool {
         || lower.starts_with("ftp://")
         || lower.starts_with("ftps://")
         || lower.starts_with("scp://")
+        || lower.starts_with("smb://")
+        || lower.starts_with("s3://")
+        || lower.starts_with("webdav://")
+        || lower.starts_with("webdavs://")
         || val == "/net"
         || val.starts_with("/net/")
+}
+
+pub fn is_smb_net_path(val: &str) -> bool {
+    let Some((host_id, _)) = parse_net_path(val) else {
+        return false;
+    };
+    get_host(&host_id).map(|h| h.protocol == "smb").unwrap_or(false)
+}
+
+pub fn smb_shell_spec(val: &str) -> Result<(Vec<String>, crate::network_ext::SmbAuthGuard, String), String> {
+    let (host_id, remote) = parse_net_path(val).ok_or_else(|| format!("Invalid SMB path: {val}"))?;
+    let host = get_host(&host_id)?;
+    let pw = resolve_password(&host, None);
+    crate::network_ext::smb_shell_args(&host, &remote, pw.as_deref())
+}
+
+pub fn host_summary_for_terminal(val: &str) -> Option<(String, String, String)> {
+    let (host_id, remote) = parse_net_path(val)?;
+    let host = get_host(&host_id).ok()?;
+    let label = if host.label.is_empty() { host.host.clone() } else { host.label.clone() };
+    let display = format!("{}://{}{}", host.protocol, host.host, remote);
+    Some((host.protocol, label, display))
 }
 
 pub fn is_ssh_net_path(val: &str) -> bool {
@@ -81,7 +107,16 @@ pub fn net_uri(proto: &str, host_id: &str, remote: &str) -> String {
 pub fn parse_net_path(val: &str) -> Option<(String, String)> {
     let trimmed = val.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let rest = if let Some(s) = ["sftp://", "ftps://", "ftp://", "scp://"]
+    let rest = if let Some(s) = [
+        "sftp://",
+        "ftps://",
+        "ftp://",
+        "scp://",
+        "smb://",
+        "s3://",
+        "webdavs://",
+        "webdav://",
+    ]
         .iter()
         .find_map(|p| lower.starts_with(p).then(|| &trimmed[p.len()..]))
     {
@@ -146,7 +181,25 @@ pub struct NetworkHost {
     #[serde(default)]
     pub insecure_tls: bool,
     #[serde(default)]
+    pub share: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub path_style: bool,
+    #[serde(default = "default_tls")]
+    pub use_tls: bool,
+    #[serde(default)]
+    pub endpoint_path: String,
+    #[serde(default)]
     pub last_connected_at: Option<u64>,
+}
+
+fn default_tls() -> bool {
+    true
 }
 
 fn default_auth() -> String {
@@ -175,6 +228,13 @@ impl NetworkHost {
             "keyPath": self.key_path.clone().unwrap_or_default(),
             "initialPath": if self.initial_path.is_empty() { "/" } else { &self.initial_path },
             "insecureTls": self.insecure_tls,
+            "share": self.share,
+            "domain": self.domain,
+            "bucket": self.bucket,
+            "region": if self.region.is_empty() { "us-east-1" } else { &self.region },
+            "pathStyle": self.path_style,
+            "useTls": self.use_tls,
+            "endpointPath": self.endpoint_path,
             "lastConnectedAt": self.last_connected_at,
         })
     }
@@ -183,6 +243,8 @@ impl NetworkHost {
 fn default_port(proto: &str) -> u16 {
     match proto {
         "ftp" | "ftps" => 21,
+        "smb" => 445,
+        "s3" | "webdav" => 443,
         _ => 22,
     }
 }
@@ -190,7 +252,8 @@ fn default_port(proto: &str) -> u16 {
 fn valid_proto(p: &str) -> Result<String, String> {
     let lower = p.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "sftp" | "ftp" | "ftps" | "scp" => Ok(lower),
+        "sftp" | "ftp" | "ftps" | "scp" | "smb" | "s3" | "webdav" => Ok(lower),
+        "webdavs" => Ok("webdav".to_string()),
         _ => Err(format!("Unsupported protocol: {p}")),
     }
 }
@@ -313,6 +376,45 @@ pub fn host_save(_state: &AppState, input: Value) -> Result<Value, String> {
         .get("insecureTls")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let share = input
+        .get("share")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    let domain = input
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let bucket = input
+        .get("bucket")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let region = input
+        .get("region")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "us-east-1".to_string());
+    let path_style = input
+        .get("pathStyle")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let use_tls = input
+        .get("useTls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let endpoint_path = input
+        .get("endpointPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     let mut hosts = load_hosts_raw();
     let existing_id = input
@@ -368,6 +470,13 @@ pub fn host_save(_state: &AppState, input: Value) -> Result<Value, String> {
             format!("/{initial_path}")
         },
         insecure_tls,
+        share,
+        domain,
+        bucket,
+        region,
+        path_style,
+        use_tls,
+        endpoint_path,
         last_connected_at: prev.and_then(|h| h.last_connected_at),
     };
 
@@ -709,6 +818,15 @@ fn run_curl_ftp(host: &NetworkHost, password: Option<&str>, args: &[String]) -> 
 
 fn list_host_dir(host: &NetworkHost, remote_path: &str, password: Option<&str>) -> Result<Vec<Value>, String> {
     let clean = if remote_path.is_empty() { "/" } else { remote_path };
+    if host.protocol == "smb" {
+        return crate::network_ext::smb_list_dir(host, clean, password);
+    }
+    if host.protocol == "s3" {
+        return crate::network_ext::s3_list_dir(host, clean, password);
+    }
+    if host.protocol == "webdav" {
+        return crate::network_ext::webdav_list_dir(host, clean, password);
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(host, clean, true);
         let out = run_curl_ftp(host, password, &[url])?;
@@ -897,10 +1015,18 @@ pub fn copy_net_same_host(src: &str, dst: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let host = get_host(&sh)?;
+    let pw = resolve_password(&host, None);
+    if host.protocol == "s3" {
+        crate::network_ext::s3_copy(&host, &sr, &dr, pw.as_deref())?;
+        return Ok(true);
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_copy(&host, &sr, &dr, pw.as_deref())?;
+        return Ok(true);
+    }
     if host.protocol != "sftp" && host.protocol != "scp" {
         return Ok(false);
     }
-    let pw = resolve_password(&host, None);
     let mut cmd = Command::new("ssh");
     cmd.arg("-p").arg(host.port.to_string());
     let _guard = apply_ssh_auth(&mut cmd, &host, pw.as_deref())?;
@@ -922,6 +1048,19 @@ pub fn move_net_same_host(src: &str, dst: &str) -> Result<bool, String> {
     }
     let host = get_host(&sh)?;
     let pw = resolve_password(&host, None);
+    if host.protocol == "smb" {
+        crate::network_ext::smb_rename(&host, &sr, &dr, pw.as_deref())?;
+        return Ok(true);
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_move(&host, &sr, &dr, pw.as_deref())?;
+        return Ok(true);
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_copy(&host, &sr, &dr, pw.as_deref())?;
+        crate::network_ext::s3_delete(&host, &sr, pw.as_deref())?;
+        return Ok(true);
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, "/", true);
         run_curl_ftp(
@@ -965,6 +1104,18 @@ where
     fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
     let dst = cache_dir.join(fname);
 
+    if host.protocol == "smb" {
+        crate::network_ext::smb_fetch(&host, &remote, &dst, pw.as_deref())?;
+        return Ok(dst);
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_fetch(&host, &remote, &dst, pw.as_deref())?;
+        return Ok(dst);
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_fetch(&host, &remote, &dst, pw.as_deref())?;
+        return Ok(dst);
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, &remote, false);
         run_curl_ftp(&host, pw.as_deref(), &["-o".to_string(), dst.to_string_lossy().into_owned(), url])?;
@@ -990,6 +1141,18 @@ where
     let host = get_host(&host_id)?;
     let pw = resolve_password(&host, None);
 
+    if host.protocol == "smb" {
+        crate::network_ext::smb_send(&host, local, &remote, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_send(&host, local, &remote, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_send(&host, local, &remote, pw.as_deref())?;
+        return Ok(());
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, &remote, false);
         run_curl_ftp(&host, pw.as_deref(), &["-T".to_string(), local.to_string_lossy().into_owned(), url])?;
@@ -1022,6 +1185,18 @@ pub fn mkdir_net(parent: &str, name: &str) -> Result<(), String> {
     let pw = resolve_password(&host, None);
     let target = join_remote(&remote_parent, name);
 
+    if host.protocol == "smb" {
+        crate::network_ext::smb_mkdir(&host, &target, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_mkdir(&host, &target, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_mkdir(&host, &target, pw.as_deref())?;
+        return Ok(());
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, "/", true);
         run_curl_ftp(&host, pw.as_deref(), &["--quote".to_string(), format!("MKD {target}"), url])?;
@@ -1045,11 +1220,18 @@ pub fn new_file_net(parent: &str, name: &str) -> Result<(), String> {
     let pw = resolve_password(&host, None);
     let target = join_remote(&remote_parent, name);
 
-    if host.protocol == "ftp" || host.protocol == "ftps" {
+    if host.protocol == "smb" || host.protocol == "s3" || host.protocol == "webdav" || host.protocol == "ftp" || host.protocol == "ftps" {
         let tmp = std::env::temp_dir().join(format!("cavira-empty-{}", uuid::Uuid::new_v4().simple()));
         fs::write(&tmp, []).map_err(|e| e.to_string())?;
-        let url = curl_ftp_url(&host, &target, false);
-        let res = run_curl_ftp(&host, pw.as_deref(), &["-T".to_string(), tmp.to_string_lossy().into_owned(), url]);
+        let res = match host.protocol.as_str() {
+            "smb" => crate::network_ext::smb_send(&host, &tmp, &target, pw.as_deref()),
+            "s3" => crate::network_ext::s3_send(&host, &tmp, &target, pw.as_deref()),
+            "webdav" => crate::network_ext::webdav_send(&host, &tmp, &target, pw.as_deref()),
+            _ => {
+                let url = curl_ftp_url(&host, &target, false);
+                run_curl_ftp(&host, pw.as_deref(), &["-T".to_string(), tmp.to_string_lossy().into_owned(), url]).map(|_| ())
+            }
+        };
         let _ = fs::remove_file(&tmp);
         res?;
         return Ok(());
@@ -1076,6 +1258,19 @@ pub fn rename_net(target: &str, new_name: &str) -> Result<(), String> {
         .unwrap_or_else(|| "/".to_string());
     let dest = join_remote(&parent, new_name);
 
+    if host.protocol == "smb" {
+        crate::network_ext::smb_rename(&host, &remote, &dest, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_move(&host, &remote, &dest, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_copy(&host, &remote, &dest, pw.as_deref())?;
+        crate::network_ext::s3_delete(&host, &remote, pw.as_deref())?;
+        return Ok(());
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, "/", true);
         run_curl_ftp(
@@ -1108,6 +1303,18 @@ pub fn delete_net(target: &str) -> Result<(), String> {
     let host = get_host(&host_id)?;
     let pw = resolve_password(&host, None);
 
+    if host.protocol == "smb" {
+        crate::network_ext::smb_delete(&host, &remote, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "s3" {
+        crate::network_ext::s3_delete(&host, &remote, pw.as_deref())?;
+        return Ok(());
+    }
+    if host.protocol == "webdav" {
+        crate::network_ext::webdav_delete(&host, &remote, pw.as_deref())?;
+        return Ok(());
+    }
     if host.protocol == "ftp" || host.protocol == "ftps" {
         let url = curl_ftp_url(&host, "/", true);
         let res = run_curl_ftp(&host, pw.as_deref(), &["--quote".to_string(), format!("DELE {remote}"), url.clone()]);
