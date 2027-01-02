@@ -17,7 +17,7 @@ Files ships in two variants—a browser-based **web app** and a **desktop app**.
 ## Installation
 
 ```bash
-curl -fsSL [https://cavira.app/files.sh](https://cavira.app/files.sh) | bash
+curl -fsSL https://cavira.app/files.sh | bash
 ```
 
 Or manually download a prebuilt package from [Releases](https://github.com/CaviraOSS/Files/releases).
