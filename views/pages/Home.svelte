@@ -1,14 +1,16 @@
 <script>
 	import icons from "#lib/icons";
-	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
+	import { apiPlacesPost, isTauri, tauriInvoke } from "#lib/utils/api.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
-	import { formatBytes, formatDate } from "#lib/utils/format.js";
+	import { formatBytes, formatDate, formatDriveError } from "#lib/utils/format.js";
 	import { apiOpenWithApp, getThumbnailUrl, isSupportedImage } from "#lib/utils/files.js";
 	import { isVideoFile } from "#lib/utils/media.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
+	import NtfsModal from "#lib/components/NtfsModal.svelte";
 
 	let {
 		data = { places: {}, user: { home: "/", name: "User" }, drives: [], adb: [], mtp: [] },
@@ -16,6 +18,7 @@
 		onOpenPath = () => {},
 		onOpenFile = () => {},
 		onOpenMode = () => {},
+		onDrivesChanged = async () => {},
 	} = $props();
 
 	let recent = $state([]);
@@ -24,6 +27,46 @@
 	let query = $state("");
 	let category = $state("all");
 	let thumbErrors = $state(new Set());
+	let busyDrive = $state(null);
+	let driveError = $state(null);
+	let ntfsPrompt = $state(null);
+
+	async function mountOrOpenDrive(e, drive, ntfsMode = "") {
+		if (busyDrive) return;
+		if (drive.isMounted && drive.path) {
+			handlePlaceClick(e, drive.path);
+			return;
+		}
+		if (!isTauri || !drive.deviceNode) {
+			onOpenMode("drives");
+			return;
+		}
+		busyDrive = drive.deviceNode;
+		driveError = null;
+		try {
+			const json = await apiPlacesPost({
+				action: "mount-block",
+				device: drive.deviceNode,
+				...(ntfsMode ? { ntfsMode } : {}),
+			});
+			if (json?.ntfsBlocked) {
+				ntfsPrompt = { ...json, drive };
+				return;
+			}
+			ntfsPrompt = null;
+			onDrivesChanged().catch(() => {});
+			const mounted = json.drives?.find((d) => d.deviceNode === drive.deviceNode);
+			const target = json.mountedPath || mounted?.path;
+			if (target) handlePlaceClick({}, target);
+		} catch (err) {
+			ntfsPrompt = null;
+			const info = formatDriveError(err, true);
+			driveError = { id: drive.deviceNode, ...info };
+			showAlert(info.message || "Failed to mount drive", 4000, "error");
+		} finally {
+			busyDrive = null;
+		}
+	}
 
 	const showRecentFiles = $derived(Boolean(appConfig.values.general?.showRecentFiles));
 
@@ -329,11 +372,13 @@
 					{#each visibleDrives as drive (drive.deviceNode)}
 						{@const mounted = Boolean(drive.isMounted && drive.path)}
 						{@const st = driveStats(drive)}
+						{@const isBusy = busyDrive === drive.deviceNode}
 						<Button
 							variant="raw"
 							size="none"
-							onclick={(e) => (mounted ? handlePlaceClick(e, drive.path) : onOpenMode("drives"))}
-							class="group relative overflow-hidden flex items-center justify-between gap-4 px-4 py-3.5 rounded-sm bg-white/3 hover:bg-white/10 transition-colors text-left cursor-pointer min-w-0">
+							disabled={busyDrive !== null}
+							onclick={(e) => mountOrOpenDrive(e, drive)}
+							class="group relative overflow-hidden flex items-center justify-between gap-4 px-4 py-3.5 rounded-sm bg-white/3 hover:bg-white/10 transition-colors text-left cursor-pointer min-w-0 disabled:opacity-60">
 							{#if st.hasUsage && st.pct !== null}
 								<div
 									class="pointer-events-none absolute inset-y-0 left-0 transition-all duration-500"
@@ -350,7 +395,7 @@
 									{@html icons.material(drive?.detectedOS === "Windows" ? "windows" : "storage", "size-5", true) || icons.get(drive?.detectedOS === "Windows" ? "windows" : "drive", "size-5")}
 								</span>
 								<div class="flex flex-col min-w-0">
-									<span class="text-sm {mounted ? 'text-zinc-100' : 'text-zinc-400'} truncate">{drive.display || drive.deviceNode}</span>
+									<span class="text-sm {mounted ? 'text-zinc-100' : 'text-zinc-400'} truncate">{isBusy ? "Mounting…" : drive.display || drive.deviceNode}</span>
 									<div class="flex items-center gap-2 flex-wrap min-w-0">
 										{#if mounted}
 											<span class="text-xs text-zinc-400 truncate max-w-28">{drive.path}</span>
@@ -418,6 +463,9 @@
 						</Button>
 					{/each}
 				</div>
+				{#if driveError}
+					<ErrorBanner compact title="" error={driveError.message} raw={driveError.raw} onDismiss={() => (driveError = null)} class="rounded-xl py-2 bg-red-500/8" />
+				{/if}
 			</div>
 		{/if}
 
@@ -514,3 +562,12 @@
 		{/if}
 	</div>
 </main>
+
+<NtfsModal
+	info={ntfsPrompt}
+	busy={busyDrive !== null}
+	onChoose={(mode) => {
+		const drive = ntfsPrompt?.drive;
+		if (drive) mountOrOpenDrive({}, drive, mode);
+	}}
+	onClose={() => (ntfsPrompt = null)} />

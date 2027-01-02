@@ -513,8 +513,31 @@ fn quickshare_decision(state: tauri::State<'_, AppState>, request_id: String, de
 }
 
 #[cfg(target_os = "linux")]
+fn trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trim_heap() {}
+
+#[cfg(target_os = "linux")]
 fn optimize_webview(window: &tauri::WebviewWindow) {
-    use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
+    use webkit2gtk::{
+        CacheModel, MemoryPressureSettings, SettingsExt, WebContextExt, WebViewExt,
+        WebsiteDataManager,
+    };
+    let mut mps = MemoryPressureSettings::new();
+    mps.set_memory_limit(220);
+    mps.set_poll_interval(15.0);
+    mps.set_conservative_threshold(0.6);
+    mps.set_strict_threshold(0.85);
+    mps.set_kill_threshold(0.0);
+    WebsiteDataManager::set_memory_pressure_settings(&mut mps);
     let _ = window.with_webview(|wv| {
         let webview = wv.inner();
         if let Some(ctx) = webview.context() {
@@ -544,6 +567,14 @@ fn optimize_webview(_window: &tauri::WebviewWindow) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("files-rt")
+        .enable_all()
+        .build()
+        .ok()
+        .inspect(|rt| tauri::async_runtime::set(rt.handle().clone()));
+
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("files", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -663,9 +694,12 @@ pub fn run() {
             drag::attach_native_file_drop(&built);
 
             std::thread::spawn(move || {
-                media_stream::boot();
                 quickshare::boot(core_handle.clone(), &state_bg);
                 places::boot_watch(core_handle);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    trim_heap();
+                }
             });
             Ok(())
         })

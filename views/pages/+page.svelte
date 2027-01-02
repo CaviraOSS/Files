@@ -1417,6 +1417,7 @@
 							tabManager.activeTab.filePath = item.path;
 						}
 					}}
+					onDrivesChanged={async () => { data = await apiPlacesGet(); }}
 					onOpenMode={(mode) => tabManager.openSidebarItem({}, { mode }, data.user?.home || "/")} />
 			{/await}
 		{:else if tabManager.currentMode === "files"}
