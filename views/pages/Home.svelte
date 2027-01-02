@@ -9,6 +9,9 @@
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import Button from "#lib/components/Button.svelte";
+	import SearchBar from "#lib/components/SearchBar.svelte";
+	import { tagsStore } from "#lib/utils/tags.svelte.js";
+	import { parseSearchQuery, matchesSearchItem } from "#lib/utils/searchFilter.js";
 	import ErrorBanner from "#lib/components/ErrorBanner.svelte";
 	import NtfsModal from "#lib/components/NtfsModal.svelte";
 
@@ -175,11 +178,12 @@
 	}
 
 	const filteredRecent = $derived.by(() => {
-		const q = query.trim().toLowerCase();
+		const raw = query.trim();
+		const parsed = raw ? parseSearchQuery(raw) : null;
 		return recent.filter((item) => {
 			if (category !== "all" && fileCategory(item) !== category) return false;
-			if (!q) return true;
-			return item.name.toLowerCase().includes(q) || (item.parentDir || "").toLowerCase().includes(q);
+			if (!parsed) return true;
+			return matchesSearchItem(item, parsed, { tagsForPath: (p) => tagsStore.forPath(p) });
 		});
 	});
 
@@ -282,24 +286,12 @@
 <main class="grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none overflow-hidden">
 	<PageHeader title="Home" icon="home">
 		<div class="flex items-center gap-1.5">
-			<div class="relative flex items-center">
-				<span class="pointer-events-none absolute left-3 text-zinc-500">{@html icons.get("search", "size-3.5")}</span>
-				<input
-					type="text"
-					bind:value={query}
-					placeholder={showRecentFiles ? "Search places & recents…" : "Search places…"}
-					class="w-48 sm:w-60 pl-8 pr-7 py-1.5 rounded-full bg-white/5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 transition-colors" />
-				{#if query}
-					<Button
-						variant="raw"
-						size="none"
-						aria-label="Clear filter"
-						onclick={() => (query = "")}
-						class="absolute right-2.5 text-zinc-500 hover:text-zinc-200 cursor-pointer">
-						{@html icons.get("x", "size-3.5")}
-					</Button>
-				{/if}
-			</div>
+			<SearchBar
+				bind:value={query}
+				placeholder={showRecentFiles ? "Search places & recents…" : "Search places…"}
+				showFilters={showRecentFiles}
+				compact
+				class="w-56 sm:w-72" />
 			{#if showRecentFiles}
 				<Button variant="icon" size="icon-sm" aria-label="Refresh" title="Refresh recent files" onclick={loadRecent}>
 					{@html icons.get("rotate", "size-3.5")}

@@ -51,12 +51,15 @@ fn meta_time_ms(t: std::io::Result<std::time::SystemTime>) -> u64 {
         .unwrap_or(0)
 }
 
-fn pack_meta(meta: &fs::Metadata) -> Value {
+fn pack_meta_with_hash(meta: &fs::Metadata, hash: Option<&str>) -> Value {
     let mut obj = Map::new();
     obj.insert("size".into(), json!(meta.len()));
     obj.insert("mtimeMs".into(), json!(meta_time_ms(meta.modified())));
     obj.insert("ctimeMs".into(), json!(meta_time_ms(meta.modified())));
     obj.insert("birthtimeMs".into(), json!(meta_time_ms(meta.created())));
+    if let Some(h) = hash {
+        obj.insert("h".into(), json!(h));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -73,6 +76,27 @@ fn pack_meta(meta: &fs::Metadata) -> Value {
         obj.insert("ino".into(), json!(0));
     }
     Value::Object(obj)
+}
+
+fn fast_partial_hash(path: &Path, size: u64) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: usize = 64 * 1024;
+    if size < 1024 {
+        return None;
+    }
+    let mut f = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(size.to_le_bytes());
+    let mut buf = [0u8; CHUNK];
+    let n1 = f.read(&mut buf).ok()?;
+    hasher.update(&buf[..n1]);
+    if size > CHUNK as u64 {
+        f.seek(SeekFrom::Start(size.saturating_sub(CHUNK as u64))).ok()?;
+        let n2 = f.read(&mut buf).ok()?;
+        hasher.update(&buf[..n2]);
+    }
+    Some(format!("{:x}", hasher.finalize()))
 }
 
 fn load_dir_summaries(path: &Path) -> HashMap<String, DirSummary> {
@@ -433,10 +457,13 @@ pub async fn indexer_start(
                                 new_dirs.push(path);
                             } else if let Ok(meta) = fs::symlink_metadata(&path) {
                                 dir_files += 1;
-                                if !ft.is_symlink() {
+                                let h = if !ft.is_symlink() && meta.is_file() {
                                     dir_bytes += meta.len();
-                                }
-                                files_map.insert(name, pack_meta(&meta));
+                                    fast_partial_hash(&path, meta.len())
+                                } else {
+                                    None
+                                };
+                                files_map.insert(name, pack_meta_with_hash(&meta, h.as_deref()));
                             } else {
                                 e_c.fetch_add(1, Ordering::Relaxed);
                             }

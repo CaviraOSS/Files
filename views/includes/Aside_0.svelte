@@ -4,6 +4,7 @@
 	import { hoverScroll } from "#lib/utils/scroll.js";
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { tagsStore } from "#lib/utils/tags.svelte.js";
 	import { normalizeDirPath, canAcceptDrop, dropToPath } from "#lib/utils/files.js";
 	import { formatDriveError } from "#lib/utils/format.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -658,6 +659,28 @@
 			{/each}
 		</div>
 	</div>
+
+	{#if tagsStore.usedTags().length > 0}
+		<div class="flex flex-col">
+			<span class="text-zinc-400 pl-1">Tags</span>
+			<div class="flex flex-col gap-1 w-full mt-2">
+				{#each tagsStore.usedTags() as tag (tag.id)}
+					{@const active = tagsStore.activeFilter === tag.id}
+					<Button
+						variant="raw"
+						size="none"
+						onclick={() => tagsStore.setFilter(tag.id)}
+						class="{active ? 'rounded-full bg-white/10 text-white' : 'rounded-sm first:rounded-t-xl last:rounded-b-xl bg-white/5 hover:bg-white/10 text-zinc-300'} px-4 py-2 flex items-center justify-between gap-3 min-w-0 cursor-pointer transition-colors">
+						<div class="flex items-center gap-3 min-w-0">
+							<span class="size-2.5 rounded-full shrink-0" style:background-color={tag.color}></span>
+							<span class="truncate">{tag.label}</span>
+						</div>
+						<span class="text-xs text-zinc-500 tabular-nums shrink-0">{tag.count}</span>
+					</Button>
+				{/each}
+			</div>
+		</div>
+	{/if}
 
 	<div class="flex flex-col">
 		<span class="text-zinc-400 pl-1">Misc</span>

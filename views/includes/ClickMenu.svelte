@@ -4,6 +4,7 @@
 	import Modal from "#lib/components/Modal.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import { appConfig } from "#lib/utils/config.svelte.js";
+	import { tagsStore } from "#lib/utils/tags.svelte.js";
 	import { DEFAULT_KEYBINDS } from "#lib/utils/keybinds.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
@@ -32,6 +33,11 @@
 		onSelectAll = () => {},
 		onDefaultsChanged = () => {},
 		onShare = () => {},
+		onQuickLook = () => {},
+		onBatchRename = () => {},
+		onCompressAdvanced = () => {},
+		onExtractAuto = () => {},
+		onCompare = () => {},
 		onError = () => {},
 	} = $props();
 
@@ -142,7 +148,13 @@
 			if (selectedItems.every(isArchiveFile)) {
 				groups.push([{ id: "extract", label: `Extract ${count} archives`, icon: "archive" }]);
 			} else if (selectedItems.every((item) => !isArchiveFile(item))) {
-				groups.push([{ id: "compress", label: "Compress to ZIP", icon: "archive" }]);
+				groups.push([
+					{ id: "compress", label: "Compress to ZIP", icon: "archive" },
+					{ id: "compress-advanced", label: "Compress with options…", icon: "archive" },
+				]);
+			}
+			if (!inTrash && !archiveDirectory) {
+				groups.push([{ id: "batch-rename", label: `Batch rename ${count} items…`, icon: "edit", shortcut: renameShortcut }]);
 			}
 			if (inTrashRoot) {
 				groups.push([
@@ -165,7 +177,12 @@
 					{ id: "delete-permanent", label: "Delete permanently", icon: "trash", shortcut: "Shift+Del", isDelete: true },
 				);
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
-			if (canClosePanel) footer.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
+			if (canClosePanel) {
+				footer.push(
+					{ id: "compare", label: "Compare with other panel", icon: "columns" },
+					{ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" },
+				);
+			}
 			const actions = [
 				{ id: "copy", label: "Copy", icon: "copy", shortcut: "Ctrl+C" },
 				{ id: "cut", label: "Cut", icon: "scissors", shortcut: "Ctrl+X" },
@@ -184,6 +201,7 @@
 				[
 					{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut },
 					{ id: "compress", label: "Compress to ZIP", icon: "archive" },
+					{ id: "compress-advanced", label: "Compress with options…", icon: "archive" },
 				],
 				footer,
 			];
@@ -199,12 +217,18 @@
 					{ id: "delete-permanent", label: "Delete permanently", icon: "trash", shortcut: "Shift+Del", isDelete: true },
 				);
 			} else if (!inTrash) footer.push({ id: "delete", label: "Move to Trash", icon: "trash", shortcut: "Del", isDelete: true });
-			if (canClosePanel) footer.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
+			if (canClosePanel) {
+				footer.push(
+					{ id: "compare", label: "Compare with other panel", icon: "columns" },
+					{ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" },
+				);
+			}
 			const openGroup = [];
 			if (executable && !inTrash && !isRemotePath(getItemFullPath(menu.item, directory))) {
 				openGroup.push({ id: "run-executable", label: "Execute", icon: "play" });
 			}
 			openGroup.push(
+				{ id: "quick-look", label: "Quick Look", icon: "search", shortcut: "Space" },
 				{ id: "open", label: openLabel, icon: "urlLink", shortcut: "Enter" },
 				{ id: "open-with", label: "Open with", icon: "monitor", hasSubmenu: true },
 				{ id: "share", label: "Share", icon: "send" },
@@ -217,7 +241,13 @@
 					{ id: "duplicate", label: "Duplicate", icon: "squareStack3" },
 					{ id: "copy-path", label: "Copy path", icon: "urlLink" },
 				],
-				[{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut }, archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" }, ...(!inTrash && !archiveDirectory && !isRemotePath(getItemFullPath(menu.item, directory)) ? [{ id: "clean-metadata", label: "Clean metadata", icon: "shieldKey" }] : []), { id: "checksum", label: "Calculate checksums", icon: "shieldKey" }],
+				[
+					{ id: "rename", label: "Rename", icon: "edit", shortcut: renameShortcut },
+					archived ? { id: "extract", label: "Extract to folder", icon: "archive" } : { id: "compress", label: "Compress to ZIP", icon: "archive" },
+					...(!archived ? [{ id: "compress-advanced", label: "Compress with options…", icon: "archive" }] : []),
+					...(!inTrash && !archiveDirectory && !isRemotePath(getItemFullPath(menu.item, directory)) ? [{ id: "clean-metadata", label: "Clean metadata", icon: "shieldKey" }] : []),
+					{ id: "checksum", label: "Calculate checksums", icon: "shieldKey" },
+				],
 				footer,
 			];
 		}
@@ -231,7 +261,12 @@
 			emptyExtras.push({ id: "toggle-place", label: dirPinned ? "Remove from Places" : "Add to Places", icon: "folder" });
 		}
 		emptyExtras.push({ id: "dir-details", label: "Directory details", icon: "info", shortcut: "Alt+Enter" });
-		if (canClosePanel) emptyExtras.push({ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" });
+		if (canClosePanel) {
+			emptyExtras.push(
+				{ id: "compare", label: "Compare with other panel", icon: "columns" },
+				{ id: "close-panel", label: "Close panel", icon: "x", shortcut: "Ctrl+Shift+W" },
+			);
+		}
 		return [
 			[
 				{ id: "new-folder", label: "New folder", icon: "folder", shortcut: newFolderShortcut },
@@ -535,8 +570,11 @@
 
 				case "extract":
 					if (targetPaths.length) {
-						await apiFsAction({ action: "extract", paths: targetPaths });
-						onRefresh();
+						const handled = await onExtractAuto(targetPaths, "folder");
+						if (!handled) {
+							await apiFsAction({ action: "extract", paths: targetPaths });
+							onRefresh();
+						}
 					}
 					break;
 
@@ -604,6 +642,18 @@
 					if (item) await openPrompt("rename", `Rename "${item.name}"`, "New name", item.name, item);
 					break;
 
+				case "batch-rename":
+					onBatchRename(selectedItems);
+					break;
+
+				case "compress-advanced":
+					if (targetPaths.length) onCompressAdvanced(targetPaths);
+					break;
+
+				case "quick-look":
+					if (item) onQuickLook(item);
+					break;
+
 				case "upload":
 					uploadInputEl?.click();
 					break;
@@ -622,6 +672,10 @@
 
 				case "dir-details":
 					onOpenDirDetails();
+					break;
+
+				case "compare":
+					onCompare();
 					break;
 
 				case "close-panel":
@@ -742,6 +796,38 @@
 				{/each}
 			</div>
 		{/each}
+		{#if !inTrash && !archiveDirectory && (menu.targetType === "file" || menu.targetType === "folder" || isBulk)}
+			{@const tagTargets = isBulk ? selectedItems.map((i) => getItemFullPath(i, directory)) : menu.item ? [getItemFullPath(menu.item, directory)] : []}
+			{@const activeTags = tagTargets.length === 1 ? tagsStore.forPath(tagTargets[0]) : []}
+			{#if tagTargets.length > 0}
+				<div class="my-1 border-t border-white/10"></div>
+				<div class="px-2.5 py-1.5 flex items-center justify-between gap-1.5">
+					<div class="flex items-center gap-1.5 flex-wrap">
+						{#each tagsStore.palette as tag (tag.id)}
+							{@const has = activeTags.includes(tag.id)}
+							<button
+								type="button"
+								title={tag.label}
+								aria-label={`Tag ${tag.label}`}
+								onclick={() => {
+									tagsStore.toggle(tagTargets, tag.id).catch(() => {});
+								}}
+								class="size-4 rounded-full transition-transform hover:scale-115 cursor-pointer {has ? 'ring-2 ring-white/80 ring-offset-1 ring-offset-zinc-950' : ''}"
+								style:background-color={tag.color}></button>
+						{/each}
+					</div>
+					{#if activeTags.length > 0}
+						<button
+							type="button"
+							title="Clear tags"
+							onclick={() => tagsStore.clear(tagTargets).catch(() => {})}
+							class="text-[10px] text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0">
+							Clear
+						</button>
+					{/if}
+				</div>
+			{/if}
+		{/if}
 	</div>
 {/if}
 

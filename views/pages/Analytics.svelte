@@ -61,6 +61,7 @@
 			? [
 					{ value: "overview", label: "Overview" },
 					{ value: "cleanup", label: "Cleanup" },
+					{ value: "duplicates", label: "Duplicates" },
 					{ value: "apps", label: "Apps" },
 				]
 			: [
@@ -68,6 +69,65 @@
 					{ value: "cleanup", label: "Cleanup" },
 				],
 	);
+
+	let dupRoot = $state("");
+	let dupMinKb = $state(10);
+	let dupLoading = $state(false);
+	let dupError = $state("");
+	let dupData = $state(null);
+	let dupSelected = $state(new Set());
+
+	async function scanDuplicates() {
+		if (!isTauri || dupLoading) return;
+		dupLoading = true;
+		dupError = "";
+		dupSelected = new Set();
+		try {
+			dupData = await tauriInvoke("find_duplicates", {
+				root: dupRoot.trim() || null,
+				minSize: Math.max(1, Number(dupMinKb) || 10) * 1024,
+				maxGroups: 200,
+			});
+		} catch (err) {
+			dupError = err?.message || "Duplicate scan failed";
+		} finally {
+			dupLoading = false;
+		}
+	}
+
+	function toggleDupSelect(path) {
+		const next = new Set(dupSelected);
+		if (next.has(path)) next.delete(path);
+		else next.add(path);
+		dupSelected = next;
+	}
+
+	function smartSelectDuplicates(strategy) {
+		if (!dupData?.groups?.length) return;
+		const next = new Set();
+		for (const g of dupData.groups) {
+			const files = [...(g.files || [])];
+			if (files.length < 2) continue;
+			if (strategy === "oldest") files.sort((a, b) => (a.modifiedAt || 0) - (b.modifiedAt || 0));
+			else if (strategy === "newest") files.sort((a, b) => (b.modifiedAt || 0) - (a.modifiedAt || 0));
+			else files.sort((a, b) => a.path.length - b.path.length);
+			for (let i = 1; i < files.length; i++) next.add(files[i].path);
+		}
+		dupSelected = next;
+	}
+
+	function deleteSelectedDuplicates(permanent = false) {
+		if (!dupData?.groups?.length || dupSelected.size === 0) return;
+		const targets = [];
+		for (const g of dupData.groups) {
+			for (const f of g.files || []) {
+				if (dupSelected.has(f.path)) targets.push({ path: f.path, size: f.size || g.size || 0 });
+			}
+		}
+		if (!targets.length) return;
+		pendingDeleteItems = targets;
+		pendingDeletePermanent = permanent;
+	}
 
 	let activeTab = $state("overview");
 
@@ -448,6 +508,23 @@
 			const freedBytes = items.filter((i) => deletedSet.has(i.path)).reduce((sum, i) => sum + i.size, 0);
 
 			items = items.filter((i) => !deletedSet.has(i.path));
+			if (dupData?.groups?.length) {
+				const groups = dupData.groups
+					.map((g) => {
+						const files = g.files.filter((f) => !deletedSet.has(f.path));
+						return { ...g, files, wastedBytes: files.length > 1 ? g.size * (files.length - 1) : 0 };
+					})
+					.filter((g) => g.files.length > 1);
+				dupData = {
+					...dupData,
+					groups,
+					totalGroups: groups.length,
+					totalWastedBytes: groups.reduce((s, g) => s + g.wastedBytes, 0),
+				};
+				const nextDup = new Set(dupSelected);
+				for (const p of deletedSet) nextDup.delete(p);
+				dupSelected = nextDup;
+			}
 
 			const nextSelected = new Set(selectedPaths);
 			for (const p of deletedSet) nextSelected.delete(p);
@@ -868,6 +945,101 @@
 					</div>
 				{/if}
 			</section>
+		</div>
+	{:else if activeTab === "duplicates" && isTauri}
+		<div use:hoverScroll class="grow min-h-0 flex flex-col gap-3 bg-zinc-950/50 rounded-sm p-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2 grow min-w-0">
+					<input
+						type="text"
+						bind:value={dupRoot}
+						placeholder="Folder to scan (default: home)"
+						class="grow max-w-sm px-3 py-1.5 rounded-full bg-white/5 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10" />
+					<div class="flex items-center gap-1 text-xs text-zinc-400">
+						<span>Min KB</span>
+						<input type="number" min="1" bind:value={dupMinKb} class="w-16 px-2.5 py-1.5 rounded-full bg-white/5 text-zinc-100 outline-none focus:bg-white/10 tabular-nums" />
+					</div>
+					<Button variant="primary" size="xs" disabled={dupLoading} onclick={scanDuplicates}>
+						{dupLoading ? "Scanning…" : "Scan duplicates"}
+					</Button>
+				</div>
+				{#if dupData?.groups?.length}
+					<div class="flex items-center gap-1.5 flex-wrap text-xs">
+						<Button variant="ghost" size="xs" onclick={() => smartSelectDuplicates("oldest")}>Keep oldest</Button>
+						<Button variant="ghost" size="xs" onclick={() => smartSelectDuplicates("newest")}>Keep newest</Button>
+						<Button variant="ghost" size="xs" onclick={() => smartSelectDuplicates("shortest")}>Keep shortest</Button>
+						<Button
+							variant={shiftHeld ? "danger" : "default"}
+							size="xs"
+							disabled={dupSelected.size === 0}
+							onclick={(e) => deleteSelectedDuplicates(e.shiftKey)}>
+							{shiftHeld ? `Delete ${dupSelected.size} forever` : `Trash ${dupSelected.size}`}
+						</Button>
+					</div>
+				{/if}
+			</div>
+
+			{#if dupError}
+				<div class="px-3.5 py-2 rounded-xl bg-rose-500/12 border border-rose-500/20 text-xs text-rose-200">{dupError}</div>
+			{/if}
+
+			{#if dupLoading}
+				<div class="flex flex-col gap-1">
+					{#each Array(5) as _, i (i)}
+						<div class="h-16 rounded-xl bg-white/3 animate-pulse"></div>
+					{/each}
+				</div>
+			{:else if !dupData}
+				<div class="grow flex flex-col items-center justify-center gap-2 py-14 text-center text-zinc-500 text-xs">
+					<span class="size-10 rounded-full bg-white/5 flex items-center justify-center">{@html icons.get("copy", "size-5")}</span>
+					<span class="text-zinc-300">Find exact duplicate files using SHA-256 hashing</span>
+					<span class="text-zinc-500">Click "Scan duplicates" to analyze your folder safely in 3 stages (size → partial hash → full SHA-256).</span>
+				</div>
+			{:else if dupData.groups.length === 0}
+				<div class="grow flex flex-col items-center justify-center gap-2 py-14 text-center text-zinc-500 text-xs">
+					<span class="size-10 rounded-full bg-white/5 flex items-center justify-center">{@html icons.get("check", "size-5")}</span>
+					<span class="text-zinc-200">No duplicate files found</span>
+					<span class="tabular-nums">Scanned {dupData.scannedFiles.toLocaleString("en-US")} files</span>
+				</div>
+			{:else}
+				<div class="flex items-center justify-between text-xs text-zinc-400 px-1 tabular-nums">
+					<span>
+						{dupData.totalGroups} duplicate groups · {dupData.scannedFiles.toLocaleString("en-US")} files
+						<span class="text-zinc-500">({dupData.source === "index" ? "from index hashes" : "live scan — re-run indexer to cache hashes"})</span>
+					</span>
+					<span class="text-amber-300">{formatBytes(dupData.totalWastedBytes)} reclaimable</span>
+				</div>
+				<div class="flex flex-col gap-2">
+					{#each dupData.groups as g (g.hash)}
+						<div class="rounded-2xl bg-white/3 p-3 flex flex-col gap-1.5">
+							<div class="flex items-center justify-between text-xs px-1 tabular-nums">
+								<span class="text-zinc-200 font-medium">{g.files.length} copies · {formatBytes(g.size)} each</span>
+								<span class="text-zinc-500">{formatBytes(g.wastedBytes)} wasted</span>
+							</div>
+							<div class="flex flex-col gap-0.5 rounded-xl overflow-hidden">
+								{#each g.files as f (f.path)}
+									{@const checked = dupSelected.has(f.path)}
+									<div
+										role="button"
+										tabindex="0"
+										onclick={() => toggleDupSelect(f.path)}
+										onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDupSelect(f.path); } }}
+										class="px-3 py-2 bg-white/3 hover:bg-white/8 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors {checked ? 'bg-white/10' : ''}">
+										<div class="flex items-center gap-2.5 min-w-0">
+											<Checkbox checked={checked} />
+											<div class="flex flex-col min-w-0">
+												<span class="text-zinc-100 truncate">{f.name}</span>
+												<span class="text-[11px] text-zinc-500 truncate">{f.parentDir}</span>
+											</div>
+										</div>
+										<span class="text-[11px] text-zinc-500 tabular-nums shrink-0">{f.modifiedAt ? formatDate(f.modifiedAt, true) : ""}</span>
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{:else if activeTab === "apps" && isTauri}
 		<div class="grow bg-zinc-950/50 rounded-sm overflow-hidden p-3 flex flex-col gap-3 min-w-0 min-h-0">

@@ -1,7 +1,10 @@
 use crate::{
     adb::{fetch_adb_file, is_adb_path, list_adb_dir, read_adb_trash_info, stat_adb, summarize_adb},
     virtual_fs::{is_docker_path, is_vhd_path, list_docker_dir, list_vhd_dir},
-    archive::{extract_archive_entries, is_archive_path, list_archive, parse_archive_path},
+    archive::{
+        extract_archive_entries, extract_archive_entries_with_password, is_archive_path,
+        list_archive_with_password, parse_archive_path,
+    },
     mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, stat_mtp, summarize_mtp},
     state::{
         AppState, OpGate, hex_encode, is_audio_ext, is_image_ext, is_video_ext, mime_from_ext, now_ms,
@@ -128,7 +131,12 @@ pub async fn files_list(state: State<'_, AppState>, dir: String) -> Result<Value
             if !is_archive_path(orig_src) || !st.is_file() {
                 return Err("Provided path is not a supported archive file".to_string());
             }
-            let (entries, sizes) = list_archive(&local_str)?;
+            let cached_pw = app_st
+                .archive_passwords
+                .lock()
+                .ok()
+                .and_then(|m| m.get(orig_src).cloned());
+            let (entries, sizes) = list_archive_with_password(&local_str, cached_pw.as_deref())?;
             let prefix = if arch.entry_path.is_empty() {
                 String::new()
             } else {
@@ -321,10 +329,12 @@ pub async fn files_hash(path: String, algo: Option<String>) -> Result<Value, Str
     .map_err(|e| e.to_string())?
 }
 pub async fn files_export(
+    state: State<'_, AppState>,
     archive_path: String,
     entries: Option<Vec<String>>,
     dest_path: String,
 ) -> Result<Value, String> {
+    let app_st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         if !is_archive_path(&archive_path) || dest_path.trim().is_empty() {
             return Err("Invalid archive export request".to_string());
@@ -345,7 +355,21 @@ pub async fn files_export(
         if !to.is_dir() {
             return Err("Export destination is not a directory".to_string());
         }
-        let list = extract_archive_entries(&local_arc.to_string_lossy(), entries.as_deref(), Path::new(&target))?;
+        let cached_pw = app_st
+            .archive_passwords
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&archive_path).cloned());
+        let list = if let Some(pw) = cached_pw {
+            extract_archive_entries_with_password(
+                &local_arc.to_string_lossy(),
+                entries.as_deref(),
+                Path::new(&target),
+                &pw,
+            )?
+        } else {
+            extract_archive_entries(&local_arc.to_string_lossy(), entries.as_deref(), Path::new(&target))?
+        };
         Ok(json!({ "exported": list.len() }))
     })
     .await
@@ -2727,4 +2751,30 @@ pub fn handle_protocol(state: &AppState, req: Request<Vec<u8>>) -> Response<Vec<
         builder = builder.header("Content-Range", format!("bytes {start}-{end}/{size}"));
     }
     builder.body(buf).unwrap()
+}
+
+pub fn quick_look_text(path: String, max_bytes: Option<usize>) -> Result<Value, String> {
+    let local = PathBuf::from(&path);
+    let meta = fs::metadata(&local).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a regular file".to_string());
+    }
+    let size = meta.len();
+    let cap = max_bytes.unwrap_or(256 * 1024).clamp(1024, 1024 * 1024);
+    let f = File::open(&local).map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity(cap.min(size as usize));
+    f.take(cap as u64).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let check_len = buf.len().min(8192);
+    if buf[..check_len].contains(&0) {
+        return Ok(json!({ "binary": true, "text": "", "size": size, "truncated": false, "lines": 0 }));
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let lines = text.lines().count();
+    Ok(json!({
+        "binary": false,
+        "text": text,
+        "size": size,
+        "truncated": size > buf.len() as u64,
+        "lines": lines,
+    }))
 }

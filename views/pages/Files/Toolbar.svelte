@@ -9,6 +9,7 @@
 	import Tabs from "#lib/components/Tabs.svelte";
 	import Button from "#lib/components/Button.svelte";
 	import SplitButton from "#lib/components/SplitButton.svelte";
+	import SearchBar from "#lib/components/SearchBar.svelte";
 	import { VIEW_OPTIONS, SORT_OPTIONS, GROUP_OPTIONS } from "#lib/utils/options.js";
 
 	let {
@@ -81,11 +82,8 @@
 	});
 	let adjustmentsEl = $state(null);
 	let adjustmentsBtnEl = $state(null);
-	let filterEl = $state(null);
-	let filterBtnEl = $state(null);
 	let suggestionIndex = $state(0);
 	let dirCache = $state({});
-	let showFilterOptions = $state(false);
 	let showAdjustments = $state(false);
 	let currentTab = $state("General");
 	let historyMenu = $state(null);
@@ -264,16 +262,14 @@
 	});
 
 	$effect(() => {
-		if (showAsPills && !showAdjustments && !showFilterOptions) return;
+		if (showAsPills && !showAdjustments) return;
 		const onDown = (e) => {
 			if (!showAsPills && pathBarEl && !pathBarEl.contains(e.target)) showAsPills = true;
 			if (showAdjustments && !adjustmentsEl?.contains(e.target) && !adjustmentsBtnEl?.contains(e.target)) showAdjustments = false;
-			if (showFilterOptions && !filterEl?.contains(e.target) && !filterBtnEl?.contains(e.target)) showFilterOptions = false;
 		};
 		const onKey = (e) => {
 			if (e.key !== "Escape") return;
 			if (showAdjustments) showAdjustments = false;
-			if (showFilterOptions) showFilterOptions = false;
 		};
 		document.addEventListener("pointerdown", onDown);
 		document.addEventListener("keydown", onKey);
@@ -548,31 +544,14 @@
 				Search subfolders
 			{/if}
 		</Button>
-		<input
-			bind:this={searchInputEl}
-			type="text"
-			placeholder="Search (Ctrl+F)"
+		<SearchBar
 			bind:value={searchQuery}
-			onkeydown={(e) => e.key === "Escape" && ((searchQuery = ""), e.currentTarget.blur())}
-			class="px-2.5 py-2 w-full transition-all bg-white/5 rounded-lg text-xs text-zinc-200 placeholder:text-zinc-500 outline-none" />
-		<Button variant="icon-ghost" size="none" bind:ref={filterBtnEl} active={showFilterOptions} title="Toggle Filter Options" aria-expanded={showFilterOptions} onclick={() => (showFilterOptions = !showFilterOptions)} class="p-2 text-xs">
-			{@html icons.get("funnel", "size-4")}
-		</Button>
-
-		{#if showFilterOptions}
-			<div bind:this={filterEl} class="absolute rounded-xl right-0 top-full max-w-56 w-full mt-1 p-3 text-sm bg-zinc-950/80 backdrop-blur-xl border border-white/5 shadow-xl shadow-black z-40">
-				<div class="flex flex-col gap-2">
-					<div class="flex items-center w-full justify-between">
-						<span>File names</span>
-						<Switch bind:checked={searchInNames} />
-					</div>
-					<div class="flex items-center w-full justify-between">
-						<span>File content</span>
-						<Switch bind:checked={searchInContent} />
-					</div>
-				</div>
-			</div>
-		{/if}
+			bind:inputEl={searchInputEl}
+			bind:searchInNames
+			bind:searchInContent
+			showScopeSwitches
+			placeholder="Search files… (type:, ext:, size:>, tag:)"
+			class="w-full" />
 	</div>
 {/if}
 
@@ -674,6 +653,15 @@
 					{@html icons.get("archive", "size-4")}
 				</Button>
 			{/if}
+
+			<Button
+				variant="icon-ghost"
+				size="none"
+				title="Compare folders"
+				onclick={() => onCommand("compare")}
+				class="h-8 w-8 inline-flex items-center justify-center">
+				{@html icons.get("columns", "size-4")}
+			</Button>
 
 			<Button
 				variant="icon-ghost"

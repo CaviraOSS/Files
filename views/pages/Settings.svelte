@@ -12,6 +12,7 @@
 	import { isTauri, tauriInvoke, tauriListen } from "#lib/utils/api.js";
 	import { KEYBIND_DEFS, DEFAULT_KEYBINDS, eventToCombo, formatKeybindTokens, findKeybindConflicts } from "#lib/utils/keybinds.js";
 	import { THEME_DEFAULTS, THEME_FIELDS, BLUR_DEFAULTS, BLUR_FIELDS, ANIM_DEFAULTS, ANIM_FIELDS } from "#lib/utils/theme.js";
+	import { SYNTAX_THEMES, SYNTAX_SAMPLE, readSavedSyntaxTheme, saveSyntaxTheme, highlightCode } from "#lib/utils/highlight.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
 	import PageHeader from "#lib/components/PageHeader.svelte";
 	import Switch from "#lib/components/Switch.svelte";
@@ -117,6 +118,7 @@
 			label: "Preferences",
 			items: [
 				{ id: "appearance", label: "Appearance", icon: "sun" },
+				{ id: "themes", label: "Themes", icon: "picture" },
 				{ id: "colors", label: "Colors", icon: "starWand" },
 				{ id: "effects", label: "Blur & motion", icon: "adjustments" },
 				{ id: "files", label: "Files & view", icon: "folder" },
@@ -139,6 +141,7 @@
 
 	const sectionMeta = {
 		appearance: { title: "Appearance", desc: "Interface scale, sidebar width, and window opacity." },
+		themes: { title: "Themes", desc: "Manage installed themes, import theme packages, and choose syntax highlighting styles." },
 		colors: { title: "Colors", desc: "Customize background, text, and status colors with opacity and transparency." },
 		effects: { title: "Blur & motion", desc: "Control window blur, glass blur strengths, and transition speeds." },
 		files: { title: "Files & view", desc: "Layout, sorting, grouping, visibility, and click behavior." },
@@ -682,10 +685,83 @@
 		}
 	}
 
+	let themesState = $state({ active: "default", themesDir: "", themes: [] });
+	let themesLoaded = $state(false);
+	let themeBusy = $state(false);
+	let themePickerMode = $state(null);
+	let syntaxThemeId = $state(readSavedSyntaxTheme());
+
+	function chooseSyntaxTheme(id) {
+		syntaxThemeId = id;
+		saveSyntaxTheme(id);
+	}
+
+	async function loadThemesList() {
+		if (!isTauri) {
+			themesLoaded = true;
+			return;
+		}
+		try {
+			const res = await tauriInvoke("themes_list");
+			if (res && typeof res === "object") themesState = res;
+		} catch {}
+		finally {
+			themesLoaded = true;
+		}
+	}
+
+	async function selectTheme(theme) {
+		if (!isTauri || themeBusy) return;
+		themeBusy = true;
+		try {
+			const res = await tauriInvoke("themes_set", { name: theme.id });
+			if (res && typeof res === "object") themesState = res;
+			if (theme.colors && typeof theme.colors === "object") {
+				appConfig.set("theme", theme.colors, { debounce: 0, bumpVersion: true });
+			} else if (theme.id === "default") {
+				appConfig.reset("theme");
+			}
+			showAlert(`Switched theme to ${theme.name || theme.id}`, 2200);
+		} catch (err) {
+			notifyError(err, "Failed to switch theme");
+		} finally {
+			themeBusy = false;
+		}
+	}
+
+	async function importThemeFromPath(src) {
+		if (!isTauri || !src || themeBusy) return;
+		themeBusy = true;
+		try {
+			const res = await tauriInvoke("themes_import", { sourcePath: src });
+			if (res && typeof res === "object") themesState = res;
+			showAlert("Theme imported", 2400);
+		} catch (err) {
+			notifyError(err, "Failed to import theme");
+		} finally {
+			themeBusy = false;
+		}
+	}
+
+	async function removeTheme(name) {
+		if (!isTauri || themeBusy) return;
+		themeBusy = true;
+		try {
+			const res = await tauriInvoke("themes_delete", { name });
+			if (res && typeof res === "object") themesState = res;
+			showAlert(`Removed theme "${name}"`, 2200);
+		} catch (err) {
+			notifyError(err, "Failed to remove theme");
+		} finally {
+			themeBusy = false;
+		}
+	}
+
 	onMount(() => {
 		homeDraft = appConfig.values.general.defaultHome || "";
 		refreshConfig();
 		loadTerminals();
+		loadThemesList();
 	});
 </script>
 
@@ -1532,6 +1608,80 @@
 					</div>
 				{/if}
 
+				{#if activeSection === "themes" || (isSearching && hit("themes", "theme import syntax highlighting colors code palette"))}
+					<div class="flex flex-col gap-3">
+						{#if isSearching}<span class="text-xs text-zinc-400">Themes</span>{/if}
+
+						<div class="flex flex-col gap-2">
+							<div class="flex items-center justify-between px-1">
+								<span class="text-xs font-medium uppercase tracking-wider text-zinc-400">Installed themes</span>
+								<div class="flex items-center gap-1.5">
+									{#if isTauri}
+										<Button variant="default" size="xs" onclick={() => (themePickerMode = "dir")} class="inline-flex items-center gap-1.5">
+											{@html icons.get("folder", "size-3.5")}
+											<span>Import folder</span>
+										</Button>
+										<Button variant="default" size="xs" onclick={() => (themePickerMode = "file")} class="inline-flex items-center gap-1.5">
+											{@html icons.get("upload", "size-3.5")}
+											<span>Import .zip / .json</span>
+										</Button>
+										<Button variant="icon-ghost" size="icon-xs" title="Refresh themes" onclick={loadThemesList}>
+											{@html icons.get("rotate", "size-3.5")}
+										</Button>
+									{/if}
+								</div>
+							</div>
+
+							<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 rounded-2xl overflow-hidden">
+								{#each themesState.themes as th (th.id)}
+									{@const isAct = themesState.active === th.id}
+									<div class="px-4 py-3 rounded-sm flex items-center justify-between gap-3 transition-colors {isAct ? 'bg-white/12 text-white' : 'bg-white/3 hover:bg-white/10 text-zinc-300'}">
+										<Button variant="raw" size="none" onclick={() => selectTheme(th)} class="grow min-w-0 text-left flex items-center gap-3 cursor-pointer">
+											<span class="size-7 rounded-lg bg-white/5 flex items-center justify-center shrink-0">
+												{@html icons.get("picture", "size-4 text-zinc-300")}
+											</span>
+											<div class="flex flex-col min-w-0">
+												<span class="text-sm font-medium truncate">{th.name || th.id}</span>
+												<span class="text-xs text-zinc-500 truncate">{th.description || (th.builtin ? "Built-in" : "Imported")}</span>
+											</div>
+										</Button>
+										<div class="flex items-center gap-1 shrink-0">
+											{#if isAct}
+												<span class="text-emerald-300">{@html icons.get("check", "size-4")}</span>
+											{/if}
+											{#if !th.builtin}
+												<Button variant="icon-ghost" size="icon-xs" title="Remove theme" onclick={() => removeTheme(th.id)}>
+													{@html icons.get("trash", "size-3.5")}
+												</Button>
+											{/if}
+										</div>
+									</div>
+								{/each}
+							</div>
+						</div>
+
+						<div class="flex flex-col gap-2">
+							<span class="text-xs font-medium uppercase tracking-wider text-zinc-400 px-1">Syntax highlighting</span>
+							<div class={colRowCls}>
+								<div class="flex flex-wrap gap-1.5">
+									{#each SYNTAX_THEMES as st (st.id)}
+										<Button
+											variant="raw"
+											size="none"
+											onclick={() => chooseSyntaxTheme(st.id)}
+											class="px-3 py-1.5 rounded-full text-xs transition-colors cursor-pointer {syntaxThemeId === st.id ? 'bg-white/15 text-white' : 'bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200'}">
+											{st.label}
+										</Button>
+									{/each}
+								</div>
+								<div class="mt-2 rounded-xl bg-black/40 p-3.5 overflow-x-auto">
+									<pre class="text-xs leading-relaxed whitespace-pre">{@html highlightCode(SYNTAX_SAMPLE, "js", syntaxThemeId)}</pre>
+								</div>
+							</div>
+						</div>
+					</div>
+				{/if}
+
 				{#if activeSection === "associations" || (isSearching && associationEntries.length > 0)}
 					<div class="flex flex-col gap-2">
 						{#if isSearching}<span class="text-xs text-zinc-400">Default apps</span>{/if}
@@ -2328,6 +2478,20 @@
 			</div>
 		</section>
 	</div>
+	{#if themePickerMode}
+		<DirPicker
+			mode={themePickerMode}
+			value={appConfig.values.general?.defaultHome || "/"}
+			title={themePickerMode === "dir" ? "Import theme folder" : "Import theme package"}
+			subtitle={themePickerMode === "dir" ? "Select a folder containing theme files." : "Select a .zip archive or .json color palette."}
+			confirmLabel="Import theme"
+			z="z-140"
+			onSelect={(chosen) => {
+				themePickerMode = null;
+				importThemeFromPath(chosen);
+			}}
+			onClose={() => (themePickerMode = null)} />
+	{/if}
 </main>
 
 {#if showHomePicker}

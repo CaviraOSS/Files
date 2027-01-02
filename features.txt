@@ -1,17 +1,24 @@
 Core
-	Tabbed browsing with draggable tab reordering, spring-open drag hover, tab context menu (close, close left/right, close all), and session restore
-	BSP tiling split panels with Ctrl+Left-drag move preview, Ctrl+Right-drag resize HUD, hover-to-focus, and panel keybinds
+	Tabbed browsing with draggable tab reordering, spring-open drag hover, tab context menu (close, close left/right, close all), restore closed tabs (Ctrl+Shift+T), and session restore
+	Home page with quick access links, ring-gauge drives with direct mounting, and toggleable recent files
+	BSP tiling split panels with Ctrl+Left-drag move preview, Ctrl+Right-drag resize HUD, hover-to-focus, side-by-side folder comparison, and panel keybinds
 	List, grid, and column views with adjustable grid size, windowed virtualization, and visible-first thumbnail loading
 	Breadcrumb bar with auto-scrolling path pills, editable path input, directory autocomplete, and right-click scrollable tab history
+	Command bar with create new, extract split buttons (Smart extract, Extract here, Extract to), rename, copy, paste, and toggleable visibility
 	Sorting (name, modified, created, accessed, size, type, extension, permissions, owner)
 	Natural sort, folders first, hidden last, and grouping
 	Type-to-jump: press a letter to jump straight to matching files (scoped to the focused panel)
-	Live folder updates and custom search (current folder or recursive, by name or content), auto-clearing filter on close
-	Resizable Places and Details sidebars
-	Draggable Places list with custom pinned folders and right-click menu (open, new tab, details, remove)
+	Live folder updates and structured search chips (type:, ext:, size:, before:, after:, tag:, is:, in:) with filter popover, themed calendar date picker, and search history
+	Resizable Places and Details sidebars (two selectable sidebar layouts)
+	Draggable Places list with custom pinned folders, color tags, and right-click menu (open, new tab, details, remove)
+	Per-directory view settings (optional)
 
 File operations
-	Copy, move, link, rename, duplicate, compress to ZIP, and extract
+	Copy, move, link, rename (with pre-selected stem and extension-change warning), batch rename (sequences, regex, live preview, variable guide, Ctrl+Z/Ctrl+Y undo/redo), duplicate, compress, and extract
+	Undo/redo history (Ctrl+Z / Ctrl+Y) including batch rename
+	File tags and color labels with sidebar filtering and search integration
+	Side-by-side directory comparison with one-click sync (also in panel right-click menu)
+	Metadata cleaner producing filename.cleaned.ext
 	Execute executable files directly (.AppImage, .sh, .run, .bin, .exe, and +x files)
 	Conflict dialog with skip, rename, replace, and merge options (same-dir safe)
 	Pause, resume, and cancel controls with expandable operation details, speed, progress, and ETA
@@ -26,12 +33,15 @@ File operations
 
 Archives & disk images
 	Browse inside ZIP, TAR, GZ, XZ, BZ2, 7Z, RAR, ISO, APK, JAR, VHD, VHDX, VMDK, VDI, QCOW2, OVA, OVF, IMG, and RAW files
+	Password-protected archive support: automatic encryption detection on extract and session-cached password unlock for browsing and exporting
+	Advanced archive creation with format selection, compression levels, split volumes, and optional password encryption
 	Content-sniffed .img detection (filesystem/disk image vs raster image)
 	Open archived files directly via temp staging, including from ADB and MTP devices
 	Export selected entries to any folder with a directory picker
 	Open with menu support inside archives
 
 Media & details
+	Quick Look preview (Space bar) for images, videos, audio, PDFs, and text/code files with syntax highlighting, copy button, and in-file search (Ctrl+F + search button)
 	In-app media viewer with cursor-centered zoom, rotate, flip, presets, adjustments, and inline metadata
 	Fast range-streamed video playback across MP4, MKV, WebM, MOV, AVI, FLV, WMV, TS/M2TS, VOB, MXF, and more, with GStreamer/FFmpeg support
 	M3U8/HLS playlist viewer with track list, search filter, previous/next, loop, and shuffle controls
@@ -70,8 +80,9 @@ Quick Share (LAN)
 	Encryption handshake, incoming approval prompt, and configurable receive folder
 
 Storage analytics & app usage
-	Rust background filesystem indexer with incremental directory caching, live core/throttle tuning, pause/cancel, and configurable interval
-	Tabbed Analytics page (Overview, Cleanup, Apps) with live disk usage bar, shimmer skeletons, and caching
+	Rust background filesystem indexer with incremental directory caching, partial SHA-256 content hashes, live core/throttle tuning, pause/cancel, and configurable interval
+	Tabbed Analytics page (Overview, Cleanup, Duplicates, Apps) with live disk usage bar, shimmer skeletons, and caching
+	Duplicate file finder powered by indexed content hashes
 	Cleanup manager for node_modules (with project path), caches, build artifacts, GGUF models, large files, and old files with Shift-click permanent delete
 	Installed app storage usage with publisher/repo detection (pacman, yay, paru), copyable package names, and Clear cache/data actions
 
@@ -82,6 +93,7 @@ Updates & packaging
 	Cross-platform builds for Linux (AppImage, pacman .zst) and Windows (NSIS .exe)
 
 Customization & desktop
+	Dedicated Themes section with importable folder/.zip/.json themes (via file browser) and customizable syntax highlighting palettes with live preview
 	Customizable theme colors, opacity, brightness, animations, squircle corners (with fallback), and blur (window, modal, canvas, md, lg, xl)
 	Configurable size unit display (IEC, SI, bit-IEC, bit-SI)
 	Window blur support (including Hyprland) and optional detached floating modal windows

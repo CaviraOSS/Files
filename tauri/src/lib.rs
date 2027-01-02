@@ -1,10 +1,10 @@
 mod drag;
 
 use cavira_files_core::{
-    app_usage, compat, config, files, indexer, media_stream, ops, packages, places, quickshare,
-    recent,
+    app_usage, archive, batch, compare, compat, config, duplicates, files, indexer, media_stream,
+    ops, packages, places, quickshare, recent,
     state::AppState,
-    stats, updater, virtual_fs,
+    stats, tags, themes, updater, virtual_fs,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -270,8 +270,13 @@ async fn files_hash(path: String, algo: Option<String>) -> Result<Value, String>
     files::files_hash(path, algo).await
 }
 #[tauri::command]
-async fn files_export(archive_path: String, entries: Option<Vec<String>>, dest_path: String) -> Result<Value, String> {
-    files::files_export(archive_path, entries, dest_path).await
+async fn files_export(
+    state: tauri::State<'_, AppState>,
+    archive_path: String,
+    entries: Option<Vec<String>>,
+    dest_path: String,
+) -> Result<Value, String> {
+    files::files_export(compat::State::new(state.inner()), archive_path, entries, dest_path).await
 }
 #[tauri::command]
 async fn files_info(state: tauri::State<'_, AppState>, path: String, calc_size: Option<bool>) -> Result<Value, String> {
@@ -484,6 +489,130 @@ async fn recent_files(limit: Option<usize>) -> Value {
         .unwrap_or_else(|_| serde_json::json!({ "items": [] }))
 }
 #[tauri::command]
+async fn batch_rename(items: Vec<batch::RenamePair>) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || batch::batch_rename(items))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn find_duplicates(
+    state: tauri::State<'_, AppState>,
+    root: Option<String>,
+    min_size: Option<u64>,
+    max_groups: Option<usize>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || duplicates::find_duplicates(&st, root, min_size, max_groups))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn archive_extract_password(
+    file: String,
+    dest: String,
+    password: Option<String>,
+) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || archive::archive_extract_password(file, dest, password))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn archive_is_encrypted(file: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || archive::archive_is_encrypted(file))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn archive_unlock(
+    state: tauri::State<'_, AppState>,
+    file: String,
+    password: String,
+) -> Result<bool, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        archive::list_archive_with_password(&file, Some(&password))?;
+        if let Ok(mut map) = st.archive_passwords.lock() {
+            map.insert(file, password);
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn themes_list(state: tauri::State<'_, AppState>) -> Value {
+    themes::themes_list(state.inner())
+}
+#[tauri::command]
+fn themes_set(state: tauri::State<'_, AppState>, name: String) -> Result<Value, String> {
+    themes::themes_set(state.inner(), name)
+}
+#[tauri::command]
+async fn themes_import(
+    state: tauri::State<'_, AppState>,
+    source_path: String,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || themes::themes_import(&st, source_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn themes_delete(state: tauri::State<'_, AppState>, name: String) -> Result<Value, String> {
+    themes::themes_delete(state.inner(), name)
+}
+#[tauri::command]
+fn tags_get(state: tauri::State<'_, AppState>) -> Value {
+    tags::tags_get(state.inner())
+}
+#[tauri::command]
+fn tags_set(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+    tags_list: Vec<String>,
+) -> Result<Value, String> {
+    tags::tags_set(state.inner(), paths, tags_list)
+}
+#[tauri::command]
+fn tags_toggle(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+    tag: String,
+) -> Result<Value, String> {
+    tags::tags_toggle(state.inner(), paths, tag)
+}
+#[tauri::command]
+fn tags_palette_set(state: tauri::State<'_, AppState>, palette: Value) -> Result<Value, String> {
+    tags::tags_palette_set(state.inner(), palette)
+}
+#[tauri::command]
+async fn archive_create(
+    paths: Vec<String>,
+    dest: String,
+    format: String,
+    level: Option<u8>,
+    split_mb: Option<u64>,
+    password: Option<String>,
+) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        archive::archive_create(paths, dest, format, level, split_mb, password)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn compare_dirs(left: String, right: String, include_hidden: bool) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || compare::compare_dirs(left, right, include_hidden))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn quick_look_text(path: String, max_bytes: Option<usize>) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || files::quick_look_text(path, max_bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 fn quickshare_get(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     quickshare::quickshare_get(compat::State::new(state.inner()))
 }
@@ -534,8 +663,8 @@ fn optimize_webview(window: &tauri::WebviewWindow) {
     let mut mps = MemoryPressureSettings::new();
     mps.set_memory_limit(220);
     mps.set_poll_interval(15.0);
-    mps.set_conservative_threshold(0.6);
     mps.set_strict_threshold(0.85);
+    mps.set_conservative_threshold(0.6);
     mps.set_kill_threshold(0.0);
     WebsiteDataManager::set_memory_pressure_settings(&mut mps);
     let _ = window.with_webview(|wv| {
@@ -548,7 +677,6 @@ fn optimize_webview(window: &tauri::WebviewWindow) {
             settings.set_enable_page_cache(false);
             settings.set_enable_offline_web_application_cache(false);
             settings.set_enable_dns_prefetching(false);
-            settings.set_enable_hyperlink_auditing(false);
             settings.set_enable_media_stream(false);
             settings.set_enable_webrtc(false);
             settings.set_enable_webgl(false);
@@ -666,6 +794,22 @@ pub fn run() {
             virtual_devices,
             media_stream_info,
             recent_files,
+            batch_rename,
+            find_duplicates,
+            archive_extract_password,
+            archive_is_encrypted,
+            archive_unlock,
+            themes_list,
+            themes_set,
+            themes_import,
+            themes_delete,
+            tags_get,
+            tags_set,
+            tags_toggle,
+            tags_palette_set,
+            archive_create,
+            compare_dirs,
+            quick_look_text,
             quickshare_get,
             quickshare_post,
             quickshare_status,

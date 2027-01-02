@@ -7,6 +7,7 @@
 	import { isTauri, tauriInvoke } from "#lib/utils/api.js";
 	import { getItemFullPath, getRawFileUrl, getThumbnailUrl, isSupportedImage, isAudioFile, isApkFile, isRemotePath, getAudioCoverUrl, getFileType, formatSize, formatDate, INTERNAL_DRAG_TYPE, extractDropPaths, extractDropUrls, setActiveDrag, getActiveDrag, clearActiveDrag } from "#lib/utils/files.js";
 	import { hoverScroll } from "#lib/utils/scroll.js";
+	import { tagsStore } from "#lib/utils/tags.svelte.js";
 
 	let {
 		directory = "/",
@@ -1215,7 +1216,12 @@
 										<span class="absolute top-1.5 right-1.5 text-[11px] px-1.5 py-0.5 rounded bg-zinc-950/80 text-zinc-400">Hidden</span>
 									{/if}
 								</div>
-								<span class="w-full truncate text-xs font-medium" title={item.name}>{displayName(item)}</span>
+								<div class="w-full flex items-center justify-center gap-1 min-w-0">
+									{#each tagsStore.dotsForPath(getItemFullPath(item, directory)).slice(0, 4) as dot (dot.id)}
+										<span class="size-2 rounded-full shrink-0" style:background-color={dot.color} title={dot.label}></span>
+									{/each}
+									<span class="truncate text-xs font-medium" title={item.name}>{displayName(item)}</span>
+								</div>
 							</Button>
 						{/each}
 					</div>
@@ -1285,6 +1291,9 @@
 									{/if}
 								</span>
 								<span class="truncate font-medium min-w-0 grow" title={item.name}>{displayName(item)}</span>
+								{#each tagsStore.dotsForPath(getItemFullPath(item, directory)).slice(0, 3) as dot (dot.id)}
+									<span class="size-2 rounded-full shrink-0" style:background-color={dot.color} title={dot.label}></span>
+								{/each}
 								{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
 									<span class="text-[11px] px-1 py-0.5 rounded bg-white/5 text-zinc-500 shrink-0">Hidden</span>
 								{/if}
@@ -1374,6 +1383,9 @@
 										{/if}
 									</span>
 									<span class="truncate font-medium" title={item.name}>{displayName(item)}</span>
+									{#each tagsStore.dotsForPath(getItemFullPath(item, directory)).slice(0, 4) as dot (dot.id)}
+										<span class="size-2 rounded-full shrink-0" style:background-color={dot.color} title={dot.label}></span>
+									{/each}
 									{#if showHiddenBadges && (item.isHidden || item.name?.startsWith("."))}
 										<span class="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-zinc-500 shrink-0">Hidden</span>
 									{/if}

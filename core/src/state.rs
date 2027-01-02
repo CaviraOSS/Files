@@ -23,6 +23,7 @@ pub struct AppState {
     pub watchers: Arc<Mutex<HashMap<String, (String, Arc<AtomicBool>)>>>,
     pub dirsize_jobs: Arc<Mutex<HashMap<String, Arc<OpGate>>>>,
     pub stats_cache: Arc<Mutex<Option<Value>>>,
+    pub archive_passwords: Arc<Mutex<HashMap<String, String>>>,
     pub quickshare: crate::quickshare::SharedQuickShare,
 }
 
@@ -44,6 +45,7 @@ impl AppState {
             watchers: Arc::new(Mutex::new(HashMap::new())),
             dirsize_jobs: Arc::new(Mutex::new(HashMap::new())),
             stats_cache: Arc::new(Mutex::new(None)),
+            archive_passwords: Arc::new(Mutex::new(HashMap::new())),
             quickshare: Arc::new(Mutex::new(crate::quickshare::QuickShareState::default())),
         })
     }
@@ -97,6 +99,22 @@ impl JsonDb {
             .ok()?
             .get(table)
             .and_then(|t| t.get(key).cloned())
+    }
+
+    pub fn get_table(&self, table: &str) -> Map<String, Value> {
+        self.tables
+            .lock()
+            .ok()
+            .and_then(|t| t.get(table).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn remove(&self, table: &str, key: &str) {
+        if let Ok(mut tables) = self.tables.lock() {
+            if let Some(t) = tables.get_mut(table) {
+                t.remove(key);
+            }
+        }
     }
 
     pub fn set(&self, table: &str, key: &str, value: Value) {

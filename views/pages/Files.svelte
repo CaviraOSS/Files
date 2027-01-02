@@ -26,6 +26,12 @@
 	const loadAppAssociationsModal = () => import("#lib/includes/Apps.svelte");
 	const loadMediaViewer = () => import("#lib/components/MediaViewer.svelte");
 	const loadQuickshareModal = () => import("#lib/includes/Quickshare.svelte");
+	const loadBatchRenameModal = () => import("#lib/components/BatchRenameModal.svelte");
+	const loadCreateArchiveModal = () => import("#lib/components/CreateArchiveModal.svelte");
+	const loadCompareModal = () => import("#lib/components/CompareModal.svelte");
+	const loadQuickLookModal = () => import("#lib/components/QuickLookModal.svelte");
+	import { tagsStore } from "#lib/utils/tags.svelte.js";
+	import { parseSearchQuery, matchesSearchItem } from "#lib/utils/searchFilter.js";
 	import { isVideoFile, isPlaylistFile } from "#lib/utils/media.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
 	import { getRecentApps, recordRecentApp } from "#lib/utils/recentApps.js";
@@ -301,6 +307,14 @@
 					revealKeys([entry.oldPath]);
 				}
 				showAlert(`Undid rename to "${entry.oldName}"`, 2000);
+			} else if (entry.type === "batch-rename") {
+				const rev = entry.pairs.map((p) => ({ from: p.to, to: p.from }));
+				await tauriInvoke("batch_rename", { items: rev });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys(entry.pairs.map((p) => p.from));
+				}
+				showAlert(`Undid batch rename of ${entry.pairs.length} item${entry.pairs.length === 1 ? "" : "s"}`, 2200);
 			} else if (entry.type === "create") {
 				await apiFsAction({ action: "trash", paths: [entry.path] });
 				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) patchRemovePaths([entry.path]);
@@ -354,6 +368,13 @@
 					revealKeys([entry.newPath]);
 				}
 				showAlert(`Redid rename to "${entry.newName}"`, 2000);
+			} else if (entry.type === "batch-rename") {
+				await tauriInvoke("batch_rename", { items: entry.pairs });
+				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
+					await loadDirectory(directory);
+					revealKeys(entry.pairs.map((p) => p.to));
+				}
+				showAlert(`Redid batch rename of ${entry.pairs.length} item${entry.pairs.length === 1 ? "" : "s"}`, 2200);
 			} else if (entry.type === "create") {
 				await apiFsAction({ action: entry.isDir ? "new-folder" : "new-file", path: entry.dir, name: entry.name });
 				if (normalizeDirPath(directory) === normalizeDirPath(entry.dir)) {
@@ -481,6 +502,122 @@
 	let contextMenu = $state(null);
 	let defaultAppsMap = $state({});
 	let showAppModal = $state(false);
+	let batchRenameItems = $state(null);
+	let createArchivePaths = $state(null);
+	let showCompareModal = $state(false);
+	let quickLookItem = $state(null);
+	let extractPasswordPrompt = $state(null);
+	let extractPasswordValue = $state("");
+	let extractPasswordError = $state("");
+	let extractPasswordBusy = $state(false);
+	let archiveUnlockPrompt = $state(null);
+	let archiveUnlockValue = $state("");
+	let archiveUnlockError = $state("");
+	let archiveUnlockBusy = $state(false);
+
+	function parseArchiveTarget(dir) {
+		const m = String(dir || "").match(/^(.*?(?:\.tar\.gz|\.tgz|\.tar\.xz|\.txz|\.tar\.bz2|\.tbz2|\.tar|\.gz|\.gzip|\.iso|\.zip|\.apk|\.jar|\.7z|\.rar))!(?:\/(.*))?$/i);
+		return m ? { archivePath: m[1], entryPath: m[2] || "" } : null;
+	}
+
+	async function runArchiveUnlock() {
+		if (!isTauri || !archiveUnlockPrompt || archiveUnlockBusy) return;
+		archiveUnlockBusy = true;
+		archiveUnlockError = "";
+		const { archivePath, targetDir } = archiveUnlockPrompt;
+		try {
+			await tauriInvoke("archive_unlock", {
+				file: archivePath,
+				password: archiveUnlockValue,
+			});
+			archiveUnlockPrompt = null;
+			archiveUnlockValue = "";
+			await loadDirectory(targetDir);
+		} catch (err) {
+			const msg = String(err?.message || err || "");
+			if (msg.includes("WRONG_PASSWORD")) {
+				archiveUnlockError = "Incorrect password. Please try again.";
+			} else {
+				archiveUnlockError = msg || "Failed to unlock archive.";
+			}
+		} finally {
+			archiveUnlockBusy = false;
+		}
+	}
+
+	async function maybePromptEncryptedExtract(targetPaths, mode = "folder", destOverride = null) {
+		if (!isTauri || !targetPaths?.length) return false;
+		if (targetPaths.length === 1) {
+			const file = targetPaths[0];
+			try {
+				const enc = await tauriInvoke("archive_is_encrypted", { file });
+				if (enc) {
+					const name = file.split(/[\\/]/).filter(Boolean).at(-1) || file;
+					const stem = name.replace(/\.(zip|7z|rar|tar\.gz|tgz|tar\.xz|txz|tar\.zst|tar\.bz2|tar)$/i, "") || "Extracted";
+					const dest = destOverride || (mode === "here" ? parentDirOf(file) : joinDirPath(parentDirOf(file), stem));
+					extractPasswordValue = "";
+					extractPasswordError = "";
+					extractPasswordPrompt = { file, name, dest };
+					return true;
+				}
+			} catch {}
+		}
+		return false;
+	}
+
+	async function runExtractFlow(targetPaths, mode = "smart", destOverride = null) {
+		if (!targetPaths?.length) return;
+		const prompted = await maybePromptEncryptedExtract(targetPaths, mode, destOverride);
+		if (prompted) return;
+		try {
+			await apiFsAction({ action: "extract", paths: targetPaths, mode, ...(destOverride ? { destPath: destOverride } : {}) });
+			loadDirectory(directory);
+		} catch (err) {
+			const msg = String(err?.message || "");
+			if (/password|encrypt/i.test(msg) && targetPaths.length === 1) {
+				const file = targetPaths[0];
+				const name = file.split(/[\\/]/).filter(Boolean).at(-1) || file;
+				const stem = name.replace(/\.(zip|7z|rar|tar\.gz|tgz|tar\.xz|txz|tar\.zst|tar\.bz2|tar)$/i, "") || "Extracted";
+				extractPasswordValue = "";
+				extractPasswordError = "This archive is encrypted. Enter the password to extract.";
+				extractPasswordPrompt = { file, name, dest: destOverride || joinDirPath(parentDirOf(file), stem) };
+				return;
+			}
+			reportError(msg);
+		}
+	}
+
+	async function runPasswordExtract(file, destDir, pw = "") {
+		if (!isTauri || extractPasswordBusy) return;
+		extractPasswordBusy = true;
+		extractPasswordError = "";
+		try {
+			await tauriInvoke("archive_extract_password", {
+				file,
+				dest: destDir,
+				password: pw || null,
+			});
+			showAlert(`Extracted ${baseNameOf(file)}`, 2400);
+			extractPasswordPrompt = null;
+			extractPasswordValue = "";
+			loadDirectory(directory);
+		} catch (err) {
+			const msg = String(err?.message || err || "");
+			if (msg.includes("WRONG_PASSWORD")) {
+				extractPasswordError = "Incorrect password. Please try again.";
+			} else if (msg.includes("PASSWORD_REQUIRED")) {
+				extractPasswordError = "This archive is encrypted. Enter the password to extract.";
+			} else {
+				extractPasswordError = msg || "Extraction failed.";
+			}
+		} finally {
+			extractPasswordBusy = false;
+		}
+	}
+
+	$effect(() => {
+		if (!tagsStore.loaded) tagsStore.load();
+	});
 	let pasteDialog = $state(null);
 	let transferConflict = $state(null);
 	let conflictName = $state("");
@@ -602,7 +739,13 @@
 	const BACK_NAV_KEYS = new Set(["BrowserBack", "XF86Back", "GoBack"]);
 	const FORWARD_NAV_KEYS = new Set(["BrowserForward", "XF86Forward", "GoForward"]);
 
-	const useRemoteSearch = $derived(Boolean(searchQuery.trim()) && !archiveDirectory && (findWhere === "all" || searchInContent));
+	const parsedSearch = $derived(searchQuery.trim() ? parseSearchQuery(searchQuery.trim()) : null);
+	const useRemoteSearch = $derived(
+		Boolean(searchQuery.trim()) &&
+			!parsedSearch?.hasFilters &&
+			!archiveDirectory &&
+			(findWhere === "all" || searchInContent),
+	);
 
 	const PER_DIR_KEY = "files:perDirConfig";
 	const VALID_VIEWS = ["list", "grid", "columns"];
@@ -752,7 +895,7 @@
 	});
 
 	const visibleFiles = $derived.by(() => {
-		const q = searchQuery.trim().toLowerCase();
+		const q = searchQuery.trim();
 		const source = useRemoteSearch ? (searchResults ?? []) : files;
 		return source.filter((f) => {
 			const isDot = f.name?.startsWith(".");
@@ -760,8 +903,8 @@
 			if (!showHidden && (f.isHidden || isDot)) return false;
 			if (!showFolders && f.isDirectory) return false;
 			if (!useRemoteSearch && q) {
-				if (!searchInNames) return false;
-				if (!f.name.toLowerCase().includes(q)) return false;
+				if (!searchInNames && !parsedSearch?.hasFilters) return false;
+				if (!matchesSearchItem(f, parsedSearch, { tagsForPath: (p) => tagsStore.forPath(p || getItemFullPath(f, directory)) })) return false;
 			}
 			return true;
 		});
@@ -816,7 +959,12 @@
 		}
 		return result;
 	});
-	const allItems = $derived(viewResult.items);
+	const allItems = $derived.by(() => {
+		const base = viewResult.items;
+		const tf = tagsStore.activeFilter;
+		if (!tf) return base;
+		return base.filter((i) => tagsStore.forPath(getItemFullPath(i, directory)).includes(tf));
+	});
 	const stats = $derived(viewResult.stats);
 	const selectedItems = $derived(allItems.filter((i) => selectedKeys.has(i.path || i.name)));
 	const focusedItem = $derived(focusedKey ? (allItems.find((f) => (f.path || f.name) === focusedKey) ?? null) : null);
@@ -1223,8 +1371,21 @@
 			}
 		} catch (err) {
 			if (err.name !== "AbortError") {
-				reportError(err.message);
-				if (!hasCache) files = [];
+				const msg = String(err?.message || err || "");
+				const parsedArch = parseArchiveTarget(dir);
+				if (parsedArch && (msg.includes("PASSWORD_REQUIRED") || msg.includes("WRONG_PASSWORD"))) {
+					archiveUnlockValue = "";
+					archiveUnlockError = msg.includes("WRONG_PASSWORD") ? "Incorrect password. Please try again." : "";
+					archiveUnlockPrompt = {
+						archivePath: parsedArch.archivePath,
+						targetDir: dir,
+						name: baseNameOf(parsedArch.archivePath),
+					};
+					if (!hasCache) files = [];
+				} else {
+					reportError(err.message);
+					if (!hasCache) files = [];
+				}
 			}
 		} finally {
 			if (!signal?.aborted) isLoading = false;
@@ -1712,10 +1873,29 @@
 			contextMenuRef?.runPrompt("new-folder");
 			return;
 		}
-		if (hit("rename") && selectedItems.length === 1 && !archiveDirectory && !inTrash) {
-			e.preventDefault();
-			contextMenuRef?.runPrompt("rename", selectedItems[0]);
-			return;
+		if (hit("rename") && !archiveDirectory && !inTrash) {
+			if (selectedItems.length > 1) {
+				e.preventDefault();
+				batchRenameItems = selectedItems;
+				return;
+			}
+			if (selectedItems.length === 1) {
+				e.preventDefault();
+				contextMenuRef?.runPrompt("rename", selectedItems[0]);
+				return;
+			}
+		}
+		if (e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !viewerItem && !batchRenameItems && !createArchivePaths && !showCompareModal) {
+			if (quickLookItem) {
+				e.preventDefault();
+				quickLookItem = null;
+				return;
+			}
+			if (focusedItem) {
+				e.preventDefault();
+				quickLookItem = focusedItem;
+				return;
+			}
 		}
 		if (hit("undo")) {
 			e.preventDefault();
@@ -1852,7 +2032,8 @@
 				contextMenuRef?.runPrompt("new-file");
 				break;
 			case "rename":
-				if (selectedItems.length === 1) contextMenuRef?.runPrompt("rename", selectedItems[0]);
+				if (selectedItems.length > 1) batchRenameItems = selectedItems;
+				else if (selectedItems.length === 1) contextMenuRef?.runPrompt("rename", selectedItems[0]);
 				break;
 			case "copy":
 				if (paths.length) copySelected("copy");
@@ -1886,12 +2067,18 @@
 			case "compress":
 				if (paths.length) apiFsAction({ action: "compress", paths }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
 				break;
+			case "compress-advanced":
+				if (paths.length) createArchivePaths = paths;
+				break;
+			case "compare":
+				showCompareModal = true;
+				break;
 			case "extract":
 			case "extract-smart":
-				if (paths.length) apiFsAction({ action: "extract", paths, mode: "smart" }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
+				if (paths.length) runExtractFlow(paths, "smart");
 				break;
 			case "extract-here":
-				if (paths.length) apiFsAction({ action: "extract", paths, mode: "here" }).then(() => loadDirectory(directory)).catch((err) => reportError(err.message));
+				if (paths.length) runExtractFlow(paths, "here");
 				break;
 			case "extract-to":
 				if (paths.length) extractToPaths = paths;
@@ -1952,6 +2139,11 @@
 	onSelectAll={() => (selectedKeys = new Set(allItems.map((i) => i.path || i.name)))}
 	onDefaultsChanged={(updated) => (defaultAppsMap = updated)}
 	onShare={handleShare}
+	onQuickLook={(item) => (quickLookItem = item)}
+	onBatchRename={(items) => (batchRenameItems = items)}
+	onCompressAdvanced={(paths) => (createArchivePaths = paths)}
+	onExtractAuto={(paths, mode) => maybePromptEncryptedExtract(paths, mode)}
+	onCompare={() => (showCompareModal = true)}
 	onError={reportError} />
 
 <main class="relative grow flex flex-col gap-1 pb-2 pr-2 min-w-0 select-none">
@@ -2108,6 +2300,14 @@
 		{/if}
 	{/if}
 
+	{#if tagsStore.activeFilter}
+		<div class="shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-sm bg-zinc-950/50 text-xs">
+			<span class="size-2.5 rounded-full" style:background-color={tagsStore.colorOf(tagsStore.activeFilter)}></span>
+			<span class="text-zinc-300">Filtering by tag: <span class="text-white font-medium">{tagsStore.labelOf(tagsStore.activeFilter)}</span></span>
+			<Button variant="ghost" size="xs" onclick={() => (tagsStore.activeFilter = null)}>Clear filter</Button>
+		</div>
+	{/if}
+
 	<div class="grow flex gap-2 min-h-0 overflow-hidden">
 		<ExplorerViewport
 			bind:this={viewportRef}
@@ -2169,6 +2369,147 @@
 				{directory}
 				onClose={() => (viewerItem = null)}
 				onNavigate={(next) => selectSingle(next.path || next.name)} />
+		{/await}
+	{/if}
+
+	{#if quickLookItem}
+		{#await loadQuickLookModal() then { default: QuickLookModal }}
+			<QuickLookModal
+				bind:item={quickLookItem}
+				items={allItems}
+				{directory}
+				onClose={() => (quickLookItem = null)}
+				onNavigate={(next) => selectSingle(next.path || next.name)}
+				onOpenFull={(target) => openItem(target)} />
+		{/await}
+	{/if}
+
+	{#if batchRenameItems?.length}
+		{#await loadBatchRenameModal() then { default: BatchRenameModal }}
+			<BatchRenameModal
+				items={batchRenameItems}
+				{directory}
+				onClose={() => (batchRenameItems = null)}
+				onRenamed={(pairs) => {
+					if (Array.isArray(pairs) && pairs.length) {
+						pushUndo({ type: "batch-rename", dir: directory, pairs });
+					}
+					loadDirectory(directory);
+					if (Array.isArray(pairs) && pairs.length) {
+						revealKeys(pairs.map((p) => p.to));
+					}
+				}} />
+		{/await}
+	{/if}
+
+	{#if extractPasswordPrompt}
+		<Modal
+			size="md"
+			z="z-130"
+			icon="lock"
+			title="Extract encrypted archive"
+			subtitle={extractPasswordPrompt.name}
+			footerClass="justify-end gap-2"
+			onClose={() => (extractPasswordPrompt = null)}>
+			<form
+				id="extract-pw-form"
+				onsubmit={(e) => {
+					e.preventDefault();
+					runPasswordExtract(extractPasswordPrompt.file, extractPasswordPrompt.dest, extractPasswordValue);
+				}}
+				class="px-6 pb-5 flex flex-col gap-3 text-xs select-none">
+				<label class="flex flex-col gap-1.5">
+					<span class="text-zinc-400">Archive password</span>
+					<input
+						type="password"
+						bind:value={extractPasswordValue}
+						placeholder="Enter password"
+						class="w-full px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+				</label>
+				{#if extractPasswordError}
+					<div class="px-3.5 py-2 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-200">{extractPasswordError}</div>
+				{/if}
+			</form>
+			{#snippet footer()}
+				<Button variant="pill" size="none" disabled={extractPasswordBusy} onclick={() => (extractPasswordPrompt = null)} class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">Cancel</Button>
+				<Button variant="pill-primary" size="none" type="submit" form="extract-pw-form" disabled={extractPasswordBusy} class="px-5 py-2 border border-white/15 text-xs">
+					{extractPasswordBusy ? "Extracting…" : "Extract"}
+				</Button>
+			{/snippet}
+		</Modal>
+	{/if}
+
+	{#if archiveUnlockPrompt}
+		<Modal
+			size="md"
+			z="z-130"
+			icon="lock"
+			title="Unlock encrypted archive"
+			subtitle={archiveUnlockPrompt.name}
+			footerClass="justify-end gap-2"
+			onClose={() => {
+				archiveUnlockPrompt = null;
+				archiveUnlockValue = "";
+				archiveUnlockError = "";
+			}}>
+			<form
+				id="archive-unlock-form"
+				onsubmit={(e) => {
+					e.preventDefault();
+					runArchiveUnlock();
+				}}
+				class="px-6 pb-5 flex flex-col gap-3 text-xs select-none">
+				<label class="flex flex-col gap-1.5">
+					<span class="text-zinc-400">Archive password</span>
+					<input
+						type="password"
+						bind:value={archiveUnlockValue}
+						placeholder="Enter password to browse"
+						class="w-full px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+				</label>
+				{#if archiveUnlockError}
+					<div class="px-3.5 py-2 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-200">{archiveUnlockError}</div>
+				{/if}
+			</form>
+			{#snippet footer()}
+				<Button
+					variant="pill"
+					size="none"
+					disabled={archiveUnlockBusy}
+					onclick={() => {
+						archiveUnlockPrompt = null;
+						archiveUnlockValue = "";
+						archiveUnlockError = "";
+					}}
+					class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">
+					Cancel
+				</Button>
+				<Button variant="pill-primary" size="none" type="submit" form="archive-unlock-form" disabled={archiveUnlockBusy || !archiveUnlockValue} class="px-5 py-2 border border-white/15 text-xs">
+					{archiveUnlockBusy ? "Unlocking…" : "Unlock"}
+				</Button>
+			{/snippet}
+		</Modal>
+	{/if}
+
+	{#if createArchivePaths?.length}
+		{#await loadCreateArchiveModal() then { default: CreateArchiveModal }}
+			<CreateArchiveModal
+				paths={createArchivePaths}
+				{directory}
+				onClose={() => (createArchivePaths = null)}
+				onCreated={() => loadDirectory(directory)} />
+		{/await}
+	{/if}
+
+	{#if showCompareModal}
+		{@const panels = tabManager.activePanels}
+		{@const otherPanel = panels.length > 1 ? panels.find((p) => normalizeDirPath(p.path) !== normalizeDirPath(directory)) : null}
+		{#await loadCompareModal() then { default: CompareModal }}
+			<CompareModal
+				initialLeft={directory}
+				initialRight={otherPanel?.path || directory}
+				onClose={() => (showCompareModal = false)}
+				onChanged={() => loadDirectory(directory)} />
 		{/await}
 	{/if}
 
@@ -2398,12 +2739,7 @@
 					const targets = extractToPaths;
 					extractToPaths = null;
 					if (chosen && targets?.length) {
-						apiFsAction({ action: "extract", paths: targets, destPath: chosen, mode: "smart" })
-							.then(() => {
-								showAlert("Extracted archive(s)", 2500);
-								if (normalizeDirPath(chosen) === normalizeDirPath(directory)) loadDirectory(directory);
-							})
-							.catch((err) => reportError(err.message));
+						runExtractFlow(targets, "smart", chosen);
 					}
 				}}
 				onClose={() => (extractToPaths = null)} />

@@ -43,46 +43,72 @@
 		return options.filter((opt) => String(getOptionLabel(opt)).toLowerCase().includes(q));
 	});
 
-	function reposition(node) {
+	function portal(node) {
+		document.body.appendChild(node);
+		return {
+			destroy() {
+				node.remove();
+			},
+		};
+	}
+
+	function positionMenu(node) {
 		function update() {
 			if (!buttonRef) return;
-			const buttonRect = buttonRef.getBoundingClientRect();
-			const dropdownRect = node.getBoundingClientRect();
+			const rect = buttonRef.getBoundingClientRect();
+			const pad = 8;
+			const gap = 6;
+			const minW = Math.max(Math.round(rect.width), 96);
+			node.style.minWidth = `${minW}px`;
+			node.style.maxWidth = `${Math.max(160, window.innerWidth - pad * 2)}px`;
 
-			const spaceBelow = window.innerHeight - buttonRect.bottom;
-			const spaceAbove = buttonRect.top;
+			const menuRect = node.getBoundingClientRect();
+			const spaceBelow = window.innerHeight - rect.bottom - pad - gap;
+			const spaceAbove = rect.top - pad - gap;
 
-			if (spaceBelow < dropdownRect.height + 10 && spaceAbove > spaceBelow) {
-				node.style.top = "auto";
-				node.style.bottom = "100%";
-				node.style.marginTop = "0";
-				node.style.marginBottom = "0.35rem";
+			let top;
+			let maxH;
+			if (spaceBelow < Math.min(menuRect.height, 260) && spaceAbove > spaceBelow) {
+				maxH = Math.max(120, Math.min(288, spaceAbove));
+				const actualH = Math.min(menuRect.height, maxH);
+				top = Math.max(pad, rect.top - gap - actualH);
 			} else {
-				node.style.bottom = "auto";
-				node.style.top = "100%";
-				node.style.marginTop = "0.35rem";
-				node.style.marginBottom = "0";
+				maxH = Math.max(120, Math.min(288, spaceBelow));
+				top = Math.min(window.innerHeight - pad - 40, rect.bottom + gap);
 			}
 
-			if (buttonRect.right - dropdownRect.width < 0) {
-				node.style.right = "auto";
-				node.style.left = "0";
-			} else {
-				node.style.left = "auto";
-				node.style.right = "0";
+			let left = rect.left;
+			const w = Math.max(menuRect.width, minW);
+			if (left + w > window.innerWidth - pad) {
+				left = rect.right - w;
 			}
+			left = Math.max(pad, Math.min(left, window.innerWidth - pad - w));
+
+			node.style.left = `${Math.round(left)}px`;
+			node.style.top = `${Math.round(top)}px`;
+			node.style.maxHeight = `${Math.round(maxH)}px`;
 		}
 
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				isOpen = false;
+				searchQuery = "";
+			}
+		};
+
 		requestAnimationFrame(update);
-		if (searchable && searchInputRef) setTimeout(() => searchInputRef?.focus(), 50);
+		if (searchable && searchInputRef) setTimeout(() => searchInputRef?.focus(), 40);
 
 		window.addEventListener("scroll", update, true);
 		window.addEventListener("resize", update);
+		window.addEventListener("keydown", onKey, true);
 
 		return {
 			destroy() {
 				window.removeEventListener("scroll", update, true);
 				window.removeEventListener("resize", update);
+				window.removeEventListener("keydown", onKey, true);
 			},
 		};
 	}
@@ -98,18 +124,16 @@
 </script>
 
 <div class="relative inline-flex items-center w-full {classes}">
-	{#if isOpen}
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="fixed inset-0 z-30" onclick={() => { isOpen = false; searchQuery = ""; }}></div>
-	{/if}
-
 	<Button
 		variant="default"
 		size="none"
 		bind:ref={buttonRef}
-		onclick={() => { isOpen = !isOpen; if (!isOpen) searchQuery = ""; }}
-		class="w-full flex items-center justify-between gap-2 border border-white/10 text-zinc-200 px-3 py-1.5 rounded-lg text-xs relative z-20 {innerClass}">
+		onclick={(e) => {
+			e.stopPropagation();
+			isOpen = !isOpen;
+			if (!isOpen) searchQuery = "";
+		}}
+		class="w-full flex items-center justify-between gap-2 border border-white/10 text-zinc-200 px-3 py-1.5 rounded-lg text-xs {innerClass}">
 		<span class="truncate">
 			{#if selectedLabel}
 				{selectedLabel}
@@ -121,12 +145,23 @@
 	</Button>
 
 	{#if isOpen}
+		<!-- svelte-ignore a11y_click_events_have_key_events -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			use:reposition
+			use:portal
+			class="fixed inset-0 z-[190]"
+			onclick={(e) => {
+				e.stopPropagation();
+				isOpen = false;
+				searchQuery = "";
+			}}></div>
+		<div
+			use:portal
+			use:positionMenu
 			transition:fly={{ y: 4, duration: 120 }}
-			class="absolute w-full min-w-[13rem] bg-zinc-950/95 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl z-40 p-1.5 max-h-72 flex flex-col text-xs {containerClass}">
+			class="fixed bg-zinc-950/95 backdrop-blur-xl border border-white/10 rounded-xl shadow-2xl z-[195] p-1.5 flex flex-col text-xs select-none {containerClass}">
 			{#if searchable}
-				<div class="p-1 pb-1.5 border-b border-white/10 sticky top-0 z-10">
+				<div class="p-1 pb-1.5 border-b border-white/10 shrink-0">
 					<input
 						type="text"
 						bind:this={searchInputRef}
@@ -137,7 +172,7 @@
 				</div>
 			{/if}
 
-			<div class="overflow-y-auto space-y-0.5 mt-1">
+			<div class="overflow-y-auto space-y-0.5 {searchable ? 'mt-1' : ''}">
 				{#if filteredOptions.length === 0}
 					<div class="px-3 py-2 text-zinc-500 text-center">No matches found</div>
 				{/if}
@@ -149,19 +184,19 @@
 						variant="raw"
 						size="none"
 						onclick={(e) => handleSelect(e, option)}
-						class="w-full text-left px-2.5 py-1.5 rounded-lg transition-colors flex items-center justify-between cursor-pointer {isSelected
+						class="w-full text-left px-2.5 py-1.5 rounded-lg transition-colors flex items-center justify-between gap-2 cursor-pointer {isSelected
 							? 'bg-white/15 text-white font-medium'
 							: 'text-zinc-300 hover:bg-white/10 hover:text-white'}">
 						<span class="truncate">{optLabel}</span>
 						{#if isSelected}
-							{@html icons.get("check", "size-3.5 text-white shrink-0 ml-2")}
+							{@html icons.get("check", "size-3.5 text-white shrink-0")}
 						{/if}
 					</Button>
 				{/each}
 			</div>
 
 			{#if footerLabel}
-				<div class="mt-1 pt-1 border-t border-white/10">
+				<div class="mt-1 pt-1 border-t border-white/10 shrink-0">
 					<Button
 						variant="ghost"
 						size="none"
