@@ -61,7 +61,7 @@ export const SYNTAX_THEMES = [
 	},
 ];
 
-export const SYNTAX_SAMPLE = `// Cavira Files preview
+export const SYNTAX_SAMPLE = `// Code preview
 export async function greet(name) {
   const count = 3;
   return { ok: true, msg: \`Hello, \${name}!\`, count };

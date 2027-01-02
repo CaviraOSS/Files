@@ -30,6 +30,8 @@
 	const loadCreateArchiveModal = () => import("#lib/components/CreateArchiveModal.svelte");
 	const loadCompareModal = () => import("#lib/components/CompareModal.svelte");
 	const loadQuickLookModal = () => import("#lib/components/QuickLookModal.svelte");
+	import { terminalStore } from "#lib/utils/terminalStore.svelte.js";
+	import Terminal from "#lib/components/Terminal.svelte";
 	import { tagsStore } from "#lib/utils/tags.svelte.js";
 	import { parseSearchQuery, matchesSearchItem } from "#lib/utils/searchFilter.js";
 	import { isVideoFile, isPlaylistFile } from "#lib/utils/media.js";
@@ -280,6 +282,13 @@
 
 	function parentDirOf(p) {
 		const norm = normalizeDirPath(p);
+		const net = /^(sftp|ftps|ftp|scp):\/\/([^/]+)(\/.*)?$/i.exec(norm);
+		if (net) {
+			const prefix = `${net[1].toLowerCase()}://${net[2]}`;
+			const rest = (net[3] || "/").replace(/\/+$/, "");
+			const idx = rest.lastIndexOf("/");
+			return idx <= 0 ? `${prefix}/` : `${prefix}${rest.slice(0, idx)}`;
+		}
 		if (norm === "/" || /^[A-Za-z]:\/$/.test(norm)) return norm;
 		const idx = norm.lastIndexOf("/");
 		if (idx <= 0) return "/";
@@ -514,6 +523,39 @@
 	let archiveUnlockValue = $state("");
 	let archiveUnlockError = $state("");
 	let archiveUnlockBusy = $state(false);
+	let netUnlockPrompt = $state(null);
+	let netUnlockValue = $state("");
+	let netUnlockError = $state("");
+	let netUnlockBusy = $state(false);
+
+	function parseNetHostId(dir) {
+		const s = String(dir || "").trim();
+		const uri = /^(?:sftp|ftps|ftp|scp):\/\/([^/]+)/i.exec(s);
+		if (uri) return uri[1];
+		const legacy = /^\/net\/([^/]+)/.exec(s);
+		return legacy ? legacy[1] : null;
+	}
+
+	async function runNetUnlock() {
+		if (!isTauri || !netUnlockPrompt || netUnlockBusy) return;
+		netUnlockBusy = true;
+		netUnlockError = "";
+		const { hostId, targetDir } = netUnlockPrompt;
+		try {
+			await tauriInvoke("network_hosts_unlock", {
+				id: hostId,
+				password: netUnlockValue,
+			});
+			netUnlockPrompt = null;
+			netUnlockValue = "";
+			await loadDirectory(targetDir);
+		} catch (err) {
+			const msg = String(err?.message || err || "");
+			netUnlockError = msg.includes("AUTH_REQUIRED") ? "Incorrect credentials. Please try again." : msg || "Failed to connect.";
+		} finally {
+			netUnlockBusy = false;
+		}
+	}
 
 	function parseArchiveTarget(dir) {
 		const m = String(dir || "").match(/^(.*?(?:\.tar\.gz|\.tgz|\.tar\.xz|\.txz|\.tar\.bz2|\.tbz2|\.tar|\.gz|\.gzip|\.iso|\.zip|\.apk|\.jar|\.7z|\.rar))!(?:\/(.*))?$/i);
@@ -1373,7 +1415,13 @@
 			if (err.name !== "AbortError") {
 				const msg = String(err?.message || err || "");
 				const parsedArch = parseArchiveTarget(dir);
-				if (parsedArch && (msg.includes("PASSWORD_REQUIRED") || msg.includes("WRONG_PASSWORD"))) {
+				const netHostId = parseNetHostId(dir);
+				if (netHostId && msg.includes("AUTH_REQUIRED")) {
+					netUnlockValue = "";
+					netUnlockError = "";
+					netUnlockPrompt = { hostId: netHostId, targetDir: dir };
+					if (!hasCache) files = [];
+				} else if (parsedArch && (msg.includes("PASSWORD_REQUIRED") || msg.includes("WRONG_PASSWORD"))) {
 					archiveUnlockValue = "";
 					archiveUnlockError = msg.includes("WRONG_PASSWORD") ? "Incorrect password. Please try again." : "";
 					archiveUnlockPrompt = {
@@ -1800,7 +1848,8 @@
 				focusSearchBar();
 				return;
 			}
-			if (hit("openTerminal")) {
+			if (hit("openTerminal") || (e.key === "F4" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+				if (e.key === "F4" && !e.shiftKey) return;
 				e.preventDefault();
 				const isWin = typeof navigator !== "undefined" && /win/i.test(navigator.userAgent || "");
 				if (isWin && (isRemotePath(directory) || archiveDirectory)) return;
@@ -2439,6 +2488,58 @@
 		</Modal>
 	{/if}
 
+	{#if netUnlockPrompt}
+		<Modal
+			size="md"
+			z="z-130"
+			icon="lock"
+			title="Authentication required"
+			subtitle="Enter password for {netUnlockPrompt.hostId}"
+			footerClass="justify-end gap-2"
+			onClose={() => {
+				netUnlockPrompt = null;
+				netUnlockValue = "";
+				netUnlockError = "";
+			}}>
+			<form
+				id="net-unlock-form"
+				onsubmit={(e) => {
+					e.preventDefault();
+					runNetUnlock();
+				}}
+				class="px-6 pb-5 flex flex-col gap-3 text-xs select-none">
+				<label class="flex flex-col gap-1.5">
+					<span class="text-zinc-400">Password</span>
+					<input
+						type="password"
+						bind:value={netUnlockValue}
+						placeholder="Enter password"
+						class="w-full px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-zinc-100 placeholder:text-zinc-500 outline-none focus:bg-white/10 focus:border-white/20 transition-colors" />
+				</label>
+				{#if netUnlockError}
+					<div class="px-3.5 py-2 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-200">{netUnlockError}</div>
+				{/if}
+			</form>
+			{#snippet footer()}
+				<Button
+					variant="pill"
+					size="none"
+					disabled={netUnlockBusy}
+					onclick={() => {
+						netUnlockPrompt = null;
+						netUnlockValue = "";
+						netUnlockError = "";
+					}}
+					class="px-5 py-2 border border-white/10 text-xs font-medium text-zinc-200">
+					Cancel
+				</Button>
+				<Button variant="pill-primary" size="none" type="submit" form="net-unlock-form" disabled={netUnlockBusy} class="px-5 py-2 border border-white/15 text-xs">
+					{netUnlockBusy ? "Connecting…" : "Connect"}
+				</Button>
+			{/snippet}
+		</Modal>
+	{/if}
+
 	{#if archiveUnlockPrompt}
 		<Modal
 			size="md"
@@ -2756,6 +2857,10 @@
 				onSelect={(chosen) => (archiveDestination = chosen)}
 				onClose={() => (showExportPicker = false)} />
 		{/await}
+	{/if}
+
+	{#if terminalStore.dockOpen && (!canClosePanel || isFocused)}
+		<Terminal cwd={directory} onClose={() => (terminalStore.dockOpen = false)} />
 	{/if}
 
 	<div class="relative w-full h-fit text-xs p-2 px-4 bg-zinc-950/50 rounded-b-2xl rounded-t-sm flex items-center justify-between gap-3 text-zinc-400">

@@ -6,6 +6,7 @@ use crate::{
         list_archive_with_password, parse_archive_path,
     },
     mtp::{fetch_mtp_file, is_mtp_path, list_mtp_dir, stat_mtp, summarize_mtp},
+    network::{fetch_net_file, is_net_path, list_net_dir, parent_net, stat_net},
     state::{
         AppState, OpGate, hex_encode, is_audio_ext, is_image_ext, is_video_ext, mime_from_ext, now_ms,
         sha256_hex, system_time_iso, expand_tilde,
@@ -173,6 +174,9 @@ pub async fn files_list(state: State<'_, AppState>, dir: String) -> Result<Value
         }
         if is_vhd_path(&dir) {
             return Ok(Value::Array(list_vhd_dir(&app_st, &dir)?));
+        }
+        if is_net_path(&dir) {
+            return Ok(Value::Array(list_net_dir(&dir)?));
         }
 
         let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
@@ -591,6 +595,22 @@ pub async fn files_info(state: State<'_, AppState>, path: String, calc_size: Opt
             }));
         }
 
+        if is_net_path(&path) {
+            let (is_dir, is_file, size) = stat_net(&path)?.ok_or_else(|| format!("ENOENT: {path}"))?;
+            let loc = parent_net(&path).unwrap_or_default();
+            let ext = if is_dir {
+                String::new()
+            } else {
+                Path::new(&name).extension().and_then(|e| e.to_str()).map(|s| format!(".{}", s.to_ascii_lowercase())).unwrap_or_default()
+            };
+            return Ok(json!({
+                "name": name, "path": path, "location": loc,
+                "isDirectory": is_dir, "isFile": is_file, "isSymbolicLink": false,
+                "size": size, "extension": ext, "isHidden": name.starts_with('.'),
+                "trash": Value::Null,
+                "dirStats": Value::Null,
+            }));
+        }
         let target = PathBuf::from(&path);
         let lmeta = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
         let is_sym = lmeta.file_type().is_symlink();
@@ -904,6 +924,9 @@ pub async fn files_search(
     let show_hidden = hidden.unwrap_or(true);
 
     tokio::task::spawn_blocking(move || {
+        if is_net_path(&dir) || is_docker_path(&dir) || is_vhd_path(&dir) {
+            return Ok(json!({ "files": [] }));
+        }
         let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
         if !st.is_dir() {
             return Err("Search root is not a directory".to_string());
@@ -1167,7 +1190,13 @@ pub fn files_watch_start(
     id: String,
     dir: String,
 ) -> Result<(), String> {
-    if is_mtp_path(&dir) || is_adb_path(&dir) || parse_archive_path(&dir).is_some() {
+    if is_mtp_path(&dir)
+        || is_adb_path(&dir)
+        || is_net_path(&dir)
+        || is_docker_path(&dir)
+        || is_vhd_path(&dir)
+        || parse_archive_path(&dir).is_some()
+    {
         return Ok(());
     }
     let st = fs::metadata(&dir).map_err(|e| e.to_string())?;
@@ -1213,6 +1242,8 @@ pub async fn audio_meta(path: String) -> Result<Value, String> {
             fetch_mtp_file(&path, None, |_, _| {})?
         } else if is_adb_path(&path) {
             fetch_adb_file(&path, None, |_, _| {})?
+        } else if is_net_path(&path) {
+            fetch_net_file(&path, None, |_, _| {})?
         } else {
             PathBuf::from(&path)
         };
@@ -1345,6 +1376,8 @@ pub async fn file_metadata(path: String) -> Result<Value, String> {
             fetch_mtp_file(&path, None, |_, _| {})?
         } else if is_adb_path(&path) {
             fetch_adb_file(&path, None, |_, _| {})?
+        } else if is_net_path(&path) {
+            fetch_net_file(&path, None, |_, _| {})?
         } else {
             PathBuf::from(&path)
         };

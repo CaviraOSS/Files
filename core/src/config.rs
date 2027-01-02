@@ -61,7 +61,7 @@ pub fn defaults() -> Value {
         "editPath": "Ctrl+L", "focusPath": "F6", "refresh": "F5", "openItem": "Enter",
         "newTab": "Ctrl+T", "closeTab": "Ctrl+W", "selectAll": "Ctrl+A", "copy": "Ctrl+C",
         "cut": "Ctrl+X", "trash": "Delete", "deletePermanent": "Shift+Delete",
-        "openTerminal": "F4", "newFolder": "Ctrl+Shift+N", "rename": "F2", "undo": "Ctrl+Z", "redo": "Ctrl+Y", "toggleHidden": "Ctrl+H", "toggleSearch": "Ctrl+F",
+        "openTerminal": "Shift+F4", "toggleEmbeddedTerminal": "F4", "newFolder": "Ctrl+Shift+N", "rename": "F2", "undo": "Ctrl+Z", "redo": "Ctrl+Y", "toggleHidden": "Ctrl+H", "toggleSearch": "Ctrl+F",
         "toggleDetails": "Alt+Enter", "viewList": "Ctrl+1", "viewGrid": "Ctrl+2",
         "viewColumns": "Ctrl+3", "zoomIn": "Ctrl+=", "zoomOut": "Ctrl+-",
         "zoomReset": "Ctrl+0", "reloadApp": "Ctrl+R",

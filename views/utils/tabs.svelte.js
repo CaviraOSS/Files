@@ -5,6 +5,8 @@ const MODE_TITLES = {
 	analytics: "Analytics",
 	manage: "Manage storage",
 	drives: "Drives",
+	network: "Network",
+	terminal: "Terminal",
 	quickshare: "Quick Share",
 	settings: "Settings",
 };
@@ -59,8 +61,12 @@ function removeLeafNode(node, targetId) {
 function swapLeafContents(node, idA, leafA, idB, leafB) {
 	if (!node) return node;
 	if (node.type === "leaf") {
-		if (node.id === idA) return { ...node, path: leafB.path, filePath: leafB.filePath || null };
-		if (node.id === idB) return { ...node, path: leafA.path, filePath: leafA.filePath || null };
+		if (node.id === idA) {
+			return { ...leafB, id: idA };
+		}
+		if (node.id === idB) {
+			return { ...leafA, id: idB };
+		}
 		return node;
 	}
 	return {
@@ -204,6 +210,9 @@ class TabManager {
 
 	getTabTitle(tab) {
 		const targetPath = tab?.filePath || tab?.path;
+		if (tab?.mode === "terminal") {
+			return tab.ui?.termTitle || "Terminal";
+		}
 		if (tab?.mode && tab.mode !== "files") {
 			return MODE_TITLES[tab.mode] ?? tab.mode;
 		}
@@ -253,23 +262,153 @@ class TabManager {
 		if (!tab?.layout) return;
 		const leaves = listLeaves(tab.layout);
 		const targetId = panelId ?? tab.activePanelId ?? leaves[leaves.length - 1]?.id;
+		const removedLeaf = findLeaf(tab.layout, targetId);
 		const next = removeLeafNode(tab.layout, targetId);
 		if (!next || next.type === "leaf") {
 			const remain = next ?? leaves[0];
-			tab.path = remain.path;
-			tab.filePath = remain.filePath || null;
+			if (remain.kind === "terminal") {
+				tab.mode = "terminal";
+				tab.ui = { ...(tab.ui || {}), termId: remain.termId, termTitle: remain.termTitle || "Terminal" };
+				tab.path = remain.path || "/";
+				tab.filePath = null;
+			} else {
+				tab.path = remain.path;
+				tab.filePath = remain.filePath || null;
+			}
 			tab.layout = null;
 			tab.activePanelId = null;
-			return;
+			return removedLeaf;
 		}
 		tab.layout = next;
 		const remLeaves = listLeaves(next);
 		if (!findLeaf(next, tab.activePanelId)) {
 			const pick = remLeaves[remLeaves.length - 1];
 			tab.activePanelId = pick.id;
-			tab.path = pick.path;
-			tab.filePath = pick.filePath || null;
+			if (pick.kind !== "terminal") {
+				tab.path = pick.path;
+				tab.filePath = pick.filePath || null;
+			}
 		}
+		return removedLeaf;
+	}
+
+	insertTerminalPanel(targetId, zone, session) {
+		const tab = this.activeTab;
+		if (!tab || !session?.id) return;
+		const dir = zone === "left" || zone === "right" ? "h" : "v";
+		const insertBefore = zone === "left" || zone === "top";
+		if (!tab.layout) {
+			const firstLeaf = { type: "leaf", id: 1, path: tab.path || "/", filePath: tab.filePath || null };
+			const termLeaf = {
+				type: "leaf",
+				id: 2,
+				kind: "terminal",
+				termId: session.id,
+				termTitle: session.title || "Terminal",
+				path: session.cwd || "/",
+				filePath: null,
+			};
+			tab.layout = insertBefore
+				? { type: "split", dir, ratio: 0.5, a: termLeaf, b: firstLeaf }
+				: { type: "split", dir, ratio: 0.5, a: firstLeaf, b: termLeaf };
+			tab.activePanelId = termLeaf.id;
+			tab.mode = "files";
+			return;
+		}
+		const newId = nextLeafId(tab.layout);
+		const termLeaf = {
+			type: "leaf",
+			id: newId,
+			kind: "terminal",
+			termId: session.id,
+			termTitle: session.title || "Terminal",
+			path: session.cwd || "/",
+			filePath: null,
+		};
+		const anchorId = targetId ?? tab.activePanelId ?? listLeaves(tab.layout)[0]?.id;
+		tab.layout = insertSplit(tab.layout, anchorId, dir, termLeaf, insertBefore);
+		tab.activePanelId = newId;
+	}
+
+	mergeTabIntoActive(sourceTabId, targetLeafId, zone = "right") {
+		const active = this.activeTab;
+		if (!active || sourceTabId === active.id) return false;
+		const srcIdx = this.tabs.findIndex((t) => t.id === sourceTabId);
+		if (srcIdx < 0) return false;
+		const src = this.tabs[srcIdx];
+		if (src.mode !== "files" && src.mode !== "terminal") return false;
+		if (active.mode !== "files" && active.mode !== "terminal") return false;
+
+		const toLeaf = (tab, id) =>
+			tab.mode === "terminal"
+				? {
+						type: "leaf",
+						id,
+						kind: "terminal",
+						termId: tab.ui?.termId,
+						termTitle: tab.ui?.termTitle || "Terminal",
+						path: tab.path || "/",
+						filePath: null,
+					}
+				: { type: "leaf", id, path: tab.path || "/", filePath: tab.filePath || null };
+
+		const dir = zone === "left" || zone === "right" ? "h" : "v";
+		const insertBefore = zone === "left" || zone === "top";
+
+		if (!active.layout) {
+			const firstLeaf = toLeaf(active, 1);
+			const incomingLeaf = toLeaf(src, 2);
+			active.layout = insertBefore
+				? { type: "split", dir, ratio: 0.5, a: incomingLeaf, b: firstLeaf }
+				: { type: "split", dir, ratio: 0.5, a: firstLeaf, b: incomingLeaf };
+			active.activePanelId = incomingLeaf.id;
+			active.mode = "files";
+		} else {
+			let counter = nextLeafId(active.layout);
+			const cloneWithIds = (n) => {
+				if (n.type === "leaf") return { ...n, id: counter++ };
+				return { ...n, a: cloneWithIds(n.a), b: cloneWithIds(n.b) };
+			};
+			const incomingNode = src.layout?.type === "split" ? cloneWithIds(src.layout) : toLeaf(src, counter++);
+			const anchorId = targetLeafId ?? active.activePanelId ?? listLeaves(active.layout)[0]?.id;
+			active.layout = insertSplit(active.layout, anchorId, dir, incomingNode, insertBefore);
+			const addedLeaves = listLeaves(incomingNode);
+			if (addedLeaves.length) active.activePanelId = addedLeaves[0].id;
+		}
+
+		this.tabs = this.tabs.filter((t) => t.id !== sourceTabId);
+		return true;
+	}
+
+	extractPanelToTab(panelId) {
+		const tab = this.activeTab;
+		if (!tab?.layout) return false;
+		const removed = this.closePanel(panelId);
+		if (!removed) return false;
+		const newId = this.getNextId();
+		if (removed.kind === "terminal") {
+			this.tabs.push({
+				id: newId,
+				path: removed.path || "/",
+				filePath: null,
+				mode: "terminal",
+				ui: { termId: removed.termId, termTitle: removed.termTitle || "Terminal" },
+				layout: null,
+				activePanelId: null,
+			});
+		} else {
+			this.tabs.push({
+				id: newId,
+				path: removed.path || "/",
+				filePath: removed.filePath || null,
+				mode: "files",
+				ui: {},
+				layout: null,
+				activePanelId: null,
+			});
+		}
+		this.currentTabId = newId;
+		return true;
 	}
 
 	focusPanel(panelId) {
@@ -278,8 +417,10 @@ class TabManager {
 		const p = findLeaf(tab.layout, panelId);
 		if (!p) return;
 		tab.activePanelId = p.id;
-		tab.path = p.path;
-		tab.filePath = p.filePath || null;
+		if (p.kind !== "terminal") {
+			tab.path = p.path;
+			tab.filePath = p.filePath || null;
+		}
 	}
 
 	movePanelTo(fromId, toId, zone = "center") {
@@ -291,19 +432,23 @@ class TabManager {
 		if (zone === "center") {
 			tab.layout = swapLeafContents(tab.layout, fromId, { ...fromLeaf }, toId, { ...toLeaf });
 			tab.activePanelId = toId;
-			tab.path = fromLeaf.path;
-			tab.filePath = fromLeaf.filePath || null;
+			if (fromLeaf.kind !== "terminal") {
+				tab.path = fromLeaf.path;
+				tab.filePath = fromLeaf.filePath || null;
+			}
 			return;
 		}
-		const detached = { type: "leaf", id: fromLeaf.id, path: fromLeaf.path, filePath: fromLeaf.filePath || null };
+		const detached = { ...fromLeaf };
 		const without = removeLeafNode(tab.layout, fromId);
 		if (!without) return;
 		const dir = zone === "left" || zone === "right" ? "h" : "v";
 		const insertBefore = zone === "left" || zone === "top";
 		tab.layout = insertSplit(without, toId, dir, detached, insertBefore);
 		tab.activePanelId = fromId;
-		tab.path = fromLeaf.path;
-		tab.filePath = fromLeaf.filePath || null;
+		if (fromLeaf.kind !== "terminal") {
+			tab.path = fromLeaf.path;
+			tab.filePath = fromLeaf.filePath || null;
+		}
 	}
 
 	swapPanelWithNext() {
@@ -384,6 +529,21 @@ class TabManager {
 		} else {
 			this.changeMode(mode);
 		}
+	}
+
+	openTerminalTab(session) {
+		if (!session?.id) return;
+		const newId = this.getNextId();
+		this.tabs.push({
+			id: newId,
+			path: session.cwd || "/",
+			filePath: null,
+			mode: "terminal",
+			ui: { termId: session.id, termTitle: session.title || "Terminal" },
+			layout: null,
+			activePanelId: null,
+		});
+		this.currentTabId = newId;
 	}
 
 	openInNewTab(item, directory) {

@@ -126,6 +126,23 @@
 
 	const crumbs = $derived.by(() => {
 		const clean = normalizeDirPath(directory);
+		const netMatch = /^(sftp|ftps|ftp|scp):\/\/([^/]+)(\/.*)?$/i.exec(clean);
+		if (netMatch) {
+			const proto = netMatch[1].toLowerCase();
+			const hostId = netMatch[2];
+			const parts = (netMatch[3] || "/").split("/").filter(Boolean);
+			const root = `${proto}://${hostId}/`;
+			const list = [
+				{ label: `${proto}:`, path: root },
+				{ label: hostId, path: root },
+			];
+			let acc = `${proto}://${hostId}`;
+			for (const p of parts) {
+				acc += `/${p}`;
+				list.push({ label: p, path: acc });
+			}
+			return list;
+		}
 		if (isMtpPath(clean)) {
 			const parts = clean.slice("/mtp".length).split("/").filter(Boolean);
 			const list = [{ label: "mtp:", path: "/mtp" }];
@@ -166,6 +183,9 @@
 
 	function toDisplayPath(dir) {
 		const clean = normalizeDirPath(dir);
+		if (/^(sftp|ftps|ftp|scp):\/\//i.test(clean)) {
+			return clean.endsWith("/") ? clean : `${clean}/`;
+		}
 		if (isAdbPath(clean)) {
 			const parts = clean.slice("/adb".length).split("/").filter(Boolean);
 			if (!parts.length) return "adb:/";
@@ -387,7 +407,7 @@
 	<div onclick={() => showAsPills && openPathEditor()} class="relative grow min-w-0 bg-zinc-950/50 rounded-sm flex items-center justify-between gap-2 p-2 transition-colors border {showAsPills ? 'border-transparent cursor-text hover:bg-zinc-950/70' : 'border-white/10 rounded-t-xl bg-zinc-950/80'}">
 		{#if showAsPills}
 			<div bind:this={pillsEl} use:scrollHorizontal class="flex items-center gap-0.5 overflow-x-auto scrollbar-none scrollbar-thumb-transparent">
-				{#each crumbs as crumb, index (crumb.path)}
+				{#each crumbs as crumb, index (`${index}:${crumb.path}`)}
 					<Button
 						variant="raw"
 						size="none"

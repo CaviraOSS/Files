@@ -2,9 +2,9 @@ mod drag;
 
 use cavira_files_core::{
     app_usage, archive, batch, compare, compat, config, duplicates, files, indexer, media_stream,
-    ops, packages, places, quickshare, recent,
+    network, ops, packages, places, quickshare, recent,
     state::AppState,
-    stats, tags, themes, updater, virtual_fs,
+    stats, tags, terminal, themes, updater, virtual_fs,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -523,6 +523,65 @@ async fn archive_is_encrypted(file: String) -> Result<bool, String> {
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+fn network_hosts_list(state: tauri::State<'_, AppState>) -> Value {
+    network::hosts_list(state.inner())
+}
+#[tauri::command]
+fn network_hosts_save(state: tauri::State<'_, AppState>, host: Value) -> Result<Value, String> {
+    network::host_save(state.inner(), host)
+}
+#[tauri::command]
+fn network_hosts_delete(state: tauri::State<'_, AppState>, id: String) -> Result<Value, String> {
+    network::host_delete(state.inner(), id)
+}
+#[tauri::command]
+async fn network_hosts_test(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    password: Option<String>,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || network::host_test(&st, id, password))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn terminal_spawn(
+    app: tauri::AppHandle,
+    id: String,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+) -> Result<Value, String> {
+    let h = make_core_handle(&app);
+    tokio::task::spawn_blocking(move || terminal::spawn(h, id, cwd, cols, rows))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn terminal_write(id: String, data: String) -> Result<(), String> {
+    terminal::write(id, data)
+}
+#[tauri::command]
+fn terminal_resize(id: String, cols: u16, rows: u16) -> Result<(), String> {
+    terminal::resize(id, cols, rows)
+}
+#[tauri::command]
+fn terminal_kill(id: String) -> Result<(), String> {
+    terminal::kill(id)
+}
+#[tauri::command]
+async fn network_hosts_unlock(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || network::host_unlock(&st, id, password))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn archive_unlock(
     state: tauri::State<'_, AppState>,
     file: String,
@@ -799,6 +858,15 @@ pub fn run() {
             archive_extract_password,
             archive_is_encrypted,
             archive_unlock,
+            network_hosts_list,
+            network_hosts_save,
+            network_hosts_delete,
+            network_hosts_test,
+            network_hosts_unlock,
+            terminal_spawn,
+            terminal_write,
+            terminal_resize,
+            terminal_kill,
             themes_list,
             themes_set,
             themes_import,

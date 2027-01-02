@@ -8,6 +8,7 @@
 	import { operations, activeOperationCount, clearFinishedOperations, controlOperation, latestOperationId, startOperation, updateOperationProgress, finishOperation } from "#lib/utils/operations.js";
 	import { apiGetOperations, formatSize, canAcceptDrop, dropToPath, clearActiveDrag } from "#lib/utils/files.js";
 	import { tabManager } from "#lib/utils/tabs.svelte.js";
+	import { terminalStore } from "#lib/utils/terminalStore.svelte.js";
 	import { appConfig } from "#lib/utils/config.svelte.js";
 	import { updater } from "#lib/utils/updater.svelte.js";
 	import { showAlert } from "#lib/utils/alerts.svelte.js";
@@ -28,8 +29,10 @@
 	const loadHome = () => import("./Home.svelte");
 	const loadManage = () => import("./Manage.svelte");
 	const loadDrives = () => import("./Drives.svelte");
+	const loadNetwork = () => import("./Network.svelte");
 	const loadSettings = () => import("./Settings.svelte");
 	const loadQuickshare = () => import("./Quickshare.svelte");
+	const loadTerminal = () => import("#lib/components/Terminal.svelte");
 	const loadAside1 = () => import("#lib/includes/Aside_1.svelte");
 
 	applyTheme();
@@ -93,6 +96,36 @@
 	let ctrlHeld = $state(false);
 	let panelDragId = $state(null);
 	let panelDropTarget = $state(null);
+	let panelOverTabBar = $state(false);
+	let termDropTarget = $state(null);
+
+	function calcTermDropZone(e) {
+		const r = e.currentTarget.getBoundingClientRect();
+		const nx = (e.clientX - r.left) / Math.max(1, r.width);
+		const ny = (e.clientY - r.top) / Math.max(1, r.height);
+		const dl = nx;
+		const dr = 1 - nx;
+		const dt = ny;
+		const db = 1 - ny;
+		const m = Math.min(dl, dr, dt, db);
+		if (m === dl) return "left";
+		if (m === dr) return "right";
+		if (m === dt) return "top";
+		return "bottom";
+	}
+
+	function handleTermDropOnPanel(targetId, zone, termId) {
+		termDropTarget = null;
+		terminalStore.draggingId = null;
+		const promoted = terminalStore.promoteToTab(termId);
+		if (promoted) tabManager.insertTerminalPanel(targetId, zone, promoted);
+	}
+
+	$effect(() => {
+		if (!terminalStore.draggingId && !tabDragActive && termDropTarget) {
+			termDropTarget = null;
+		}
+	});
 	let resizingPanelId = $state(null);
 	let resizeHud = $state(null);
 	let suppressContextMenuUntil = 0;
@@ -179,9 +212,16 @@
 		e.stopPropagation();
 		panelDragId = panelId;
 		panelDropTarget = null;
+		panelOverTabBar = false;
 		document.body.style.cursor = "grabbing";
 		document.body.style.userSelect = "none";
 		const onMove = (ev) => {
+			if (tabStripEl && ev.clientY <= tabStripEl.getBoundingClientRect().bottom + 12) {
+				panelOverTabBar = true;
+				panelDropTarget = null;
+				return;
+			}
+			panelOverTabBar = false;
 			if (!panelContainerEl) return;
 			const nodes = [...panelContainerEl.querySelectorAll("[data-panel-id]")];
 			let found = null;
@@ -203,11 +243,14 @@
 			window.removeEventListener("pointercancel", onUp);
 			document.body.style.cursor = "";
 			document.body.style.userSelect = "";
-			if (panelDragId && panelDropTarget && panelDropTarget.id !== panelDragId) {
+			if (panelDragId && panelOverTabBar) {
+				tabManager.extractPanelToTab(panelDragId);
+			} else if (panelDragId && panelDropTarget && panelDropTarget.id !== panelDragId) {
 				tabManager.movePanelTo(panelDragId, panelDropTarget.id, panelDropTarget.zone);
 			}
 			panelDragId = null;
 			panelDropTarget = null;
+			panelOverTabBar = false;
 		};
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
@@ -316,12 +359,13 @@
 	function tabPointerDown(e, tabId) {
 		if (e.button !== 0 || e.target.closest("button")) return;
 		const startX = e.clientX;
+		const startY = e.clientY;
 		tabDragId = tabId;
 		tabDragActive = false;
 		tabReorderTarget = null;
 		const onMove = (ev) => {
 			if (!tabDragId) return;
-			if (!tabDragActive && Math.abs(ev.clientX - startX) > 6) {
+			if (!tabDragActive && (Math.abs(ev.clientX - startX) > 6 || Math.abs(ev.clientY - startY) > 6)) {
 				tabDragActive = true;
 				suppressTabClick = true;
 				hideTabPreview();
@@ -329,6 +373,44 @@
 				document.body.style.userSelect = "none";
 			}
 			if (!tabDragActive || !tabStripEl) return;
+
+			const stripRect = tabStripEl.getBoundingClientRect();
+			const srcTab = tabManager.tabs.find((t) => t.id === tabDragId);
+			const canMergeIntoViewport =
+				tabDragId !== tabManager.currentTabId &&
+				(srcTab?.mode === "files" || srcTab?.mode === "terminal") &&
+				(tabManager.currentMode === "files" || tabManager.currentMode === "terminal") &&
+				ev.clientY > stripRect.bottom + 14;
+
+			if (canMergeIntoViewport) {
+				tabReorderTarget = null;
+				const el = document.elementFromPoint(ev.clientX, ev.clientY);
+				const panelEl = el?.closest?.("[data-panel-id]");
+				if (panelEl) {
+					const r = panelEl.getBoundingClientRect();
+					const nx = (ev.clientX - r.left) / Math.max(1, r.width);
+					const ny = (ev.clientY - r.top) / Math.max(1, r.height);
+					const m = Math.min(nx, 1 - nx, ny, 1 - ny);
+					const zone = m === nx ? "left" : m === 1 - nx ? "right" : m === ny ? "top" : "bottom";
+					const pid = Number(panelEl.dataset.panelId) || panelEl.dataset.panelId;
+					termDropTarget = { id: pid, zone, label: `Merge tab ${zone}` };
+					return;
+				}
+				const vpEl = el?.closest?.("[data-single-viewport]");
+				if (vpEl) {
+					const r = vpEl.getBoundingClientRect();
+					const nx = (ev.clientX - r.left) / Math.max(1, r.width);
+					const ny = (ev.clientY - r.top) / Math.max(1, r.height);
+					const m = Math.min(nx, 1 - nx, ny, 1 - ny);
+					const zone = m === nx ? "left" : m === 1 - nx ? "right" : m === ny ? "top" : "bottom";
+					termDropTarget = { id: "single", zone, label: `Merge tab ${zone}` };
+					return;
+				}
+				termDropTarget = null;
+				return;
+			}
+
+			termDropTarget = null;
 			const nodes = [...tabStripEl.querySelectorAll("[data-tab]")];
 			let target = null;
 			for (const node of nodes) {
@@ -357,12 +439,16 @@
 			window.removeEventListener("pointercancel", onUp);
 			document.body.style.cursor = "";
 			document.body.style.userSelect = "";
-			if (tabDragActive && tabDragId && tabReorderTarget && tabReorderTarget.id !== tabDragId) {
+			if (tabDragActive && tabDragId && termDropTarget) {
+				const targetId = termDropTarget.id === "single" ? null : termDropTarget.id;
+				tabManager.mergeTabIntoActive(tabDragId, targetId, termDropTarget.zone);
+			} else if (tabDragActive && tabDragId && tabReorderTarget && tabReorderTarget.id !== tabDragId) {
 				tabManager.reorderTab(tabDragId, tabReorderTarget.id, tabReorderTarget.side);
 			}
 			tabDragId = null;
 			tabDragActive = false;
 			tabReorderTarget = null;
+			termDropTarget = null;
 			setTimeout(() => (suppressTabClick = false), 0);
 		};
 		window.addEventListener("pointermove", onMove);
@@ -856,13 +942,14 @@
 		analytics: "presentationChart",
 		manage: "starWand",
 		drives: "drive",
+		network: "wifi",
+		terminal: "terminal",
 		quickshare: "quickshare",
 		settings: "cog",
 	};
 	const miscList = [
 		{ id: "analytics", label: "Analytics" },
-		
-		
+		{ id: "network", label: "Network" },
 		{ id: "quickshare", label: "Quick Share" },
 		{ id: "settings", label: "Settings" },
 	];
@@ -888,6 +975,11 @@
 		const zoom = appConfig.values.appearance.zoom;
 
 		if (hit("reloadApp")) return e.preventDefault(), window.location.reload();
+		if (hit("toggleEmbeddedTerminal") || (e.key === "F4" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+			e.preventDefault();
+			terminalStore.dockOpen = !terminalStore.dockOpen;
+			return;
+		}
 		if (hit("zoomIn")) return e.preventDefault(), applyZoom(zoom + ZOOM_STEP);
 		if (hit("zoomOut")) return e.preventDefault(), applyZoom(zoom - ZOOM_STEP);
 		if (hit("zoomReset")) return e.preventDefault(), applyZoom(1);
@@ -897,7 +989,7 @@
 		if (hit("closeTab") && tabManager.tabs.length > 1) return e.preventDefault(), tabManager.removeTab(e, tabManager.currentTabId);
 	}
 
-	let tabStripEl;
+	let tabStripEl = $state(null);
 	let lockedTabWidth = $state(null);
 
 	function lockTabWidth() {
@@ -1161,7 +1253,25 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="flex items-center px-2 mt-2.5 gap-1.5 text-sm min-w-0 w-full" onmousedown={(e) => { if (isNativeApp && e.button === 0 && !e.target.closest("button, [data-tab], input")) window.__TAURI__.window.getCurrentWindow().startDragging().catch(console.error); }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div onmouseenter={lockTabWidth} onmouseleave={unlockTabWidth} class="flex items-center flex-1 min-w-0 gap-1">
+		<div
+			onmouseenter={lockTabWidth}
+			onmouseleave={unlockTabWidth}
+			ondragover={(e) => {
+				if (terminalStore.draggingId || e.dataTransfer?.types?.includes?.("application/x-cavira-terminal")) {
+					e.preventDefault();
+					if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+				}
+			}}
+			ondrop={(e) => {
+				const termId = e.dataTransfer?.getData("application/x-cavira-terminal") || terminalStore.draggingId;
+				if (!termId) return;
+				e.preventDefault();
+				e.stopPropagation();
+				terminalStore.draggingId = null;
+				const promoted = terminalStore.promoteToTab(termId);
+				if (promoted) tabManager.openTerminalTab(promoted);
+			}}
+			class="flex items-center flex-1 min-w-0 gap-1 {terminalStore.draggingId || panelOverTabBar ? 'rounded-xl ring-1 ring-white/25 bg-white/5 px-1 transition-all' : ''}">
 			<div bind:this={tabStripEl} use:hoverScroll onwheel={scrollHorizontal} class="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
 				{#each tabManager.tabs as tab (tab.id)}
 					{@const isActive = tab.id === tabManager.currentTabId}
@@ -1250,6 +1360,7 @@
 								aria-label="Close tab"
 								onclick={(e) => {
 									hideTabPreview();
+									if (tab.mode === "terminal" && tab.ui?.termId) terminalStore.kill(tab.ui.termId);
 									tabManager.removeTab(e, tab.id);
 								}}
 								class="p-0.5 rounded-md shrink-0 transition-opacity hover:bg-zinc-700 cursor-pointer {isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}">
@@ -1403,6 +1514,7 @@
 				{tabIcons} />
 		{/if}
 
+		<div class="grow min-w-0 min-h-0 flex flex-col">
 		{#if tabManager.currentMode === "home"}
 			{#await loadHome() then mod}
 				{@const Home = mod.default}
@@ -1424,7 +1536,7 @@
 			{#if tabManager.activeLayout && tabManager.activeTab}
 				<div bind:this={panelContainerEl} class="relative grow flex min-w-0 min-h-0 overflow-hidden">
 					<SplitNode
-						bind:node={tabManager.activeTab.layout}
+						bind:node={() => tabManager.activeTab?.layout, (v) => { if (tabManager.activeTab) tabManager.activeTab.layout = v; }}
 						activePanelId={tabManager.activeTab.activePanelId ?? tabManager.activePanels[0]?.id}
 						{ctrlHeld}
 						dragId={panelDragId}
@@ -1437,8 +1549,15 @@
 						onFocus={(id) => tabManager.focusPanel(id)}
 						onStartDrag={(e, id) => startPanelCtrlDrag(e, id)}
 						onStartResize={(e, id) => startPanelCtrlResize(e, id)}
-						onClosePanel={(id) => tabManager.closePanel(id)}
-						onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
+						onClosePanel={(id) => {
+							const removed = tabManager.closePanel(id);
+							if (removed?.kind === "terminal" && removed?.termId) terminalStore.kill(removed.termId);
+						}}
+						onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)}
+						termDragId={terminalStore.draggingId}
+						{termDropTarget}
+						onTermDragOver={(id, zone) => (termDropTarget = { id, zone })}
+						onTermDrop={(id, zone, termId) => handleTermDropOnPanel(id, zone, termId)} />
 					{#if ctrlHeld && !panelDragId && !resizingPanelId}
 						<div class="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-zinc-950/90 border border-white/10 text-xs text-zinc-300 shadow-xl backdrop-blur-md">
 							Ctrl + Left drag to move · Ctrl + Right drag to resize
@@ -1446,7 +1565,41 @@
 					{/if}
 				</div>
 			{:else if tabManager.activeTab}
-				<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} adbDevices={data.adb} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div
+					data-single-viewport
+					ondragover={(e) => {
+						if (!terminalStore.draggingId && !e.dataTransfer?.types?.includes?.("application/x-cavira-terminal")) return;
+						e.preventDefault();
+						if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+						termDropTarget = { id: "single", zone: calcTermDropZone(e), label: `Tile terminal ${calcTermDropZone(e)}` };
+					}}
+					ondragleave={(e) => {
+						if (!e.currentTarget?.contains?.(e.relatedTarget) && termDropTarget?.id === "single") {
+							termDropTarget = null;
+						}
+					}}
+					ondrop={(e) => {
+						const id = e.dataTransfer?.getData("application/x-cavira-terminal") || terminalStore.draggingId;
+						if (!id) return;
+						e.preventDefault();
+						e.stopPropagation();
+						handleTermDropOnPanel(null, calcTermDropZone(e), id);
+					}}
+					class="relative grow flex min-w-0 min-h-0 overflow-hidden">
+					<Files bind:directory={tabManager.activeTab.path} bind:filePath={tabManager.activeTab.filePath} mtpDevices={data.mtp} adbDevices={data.adb} onOpenInTab={(item, directory) => tabManager.openInNewTab(item, directory)} />
+					{#if termDropTarget?.id === "single"}
+						{@const z = termDropTarget.zone}
+						{@const pCls = z === "left" ? "inset-y-0 left-0 w-1/2" : z === "right" ? "inset-y-0 right-0 w-1/2" : z === "top" ? "inset-x-0 top-0 h-1/2" : "inset-x-0 bottom-0 h-1/2"}
+						<div class="pointer-events-none absolute z-40 rounded-xl bg-sky-400/10 border border-sky-400/60 transition-all duration-75 {pCls}">
+							<div class="w-full h-full flex items-center justify-center">
+								<span class="px-2.5 py-1 rounded-full bg-zinc-950/85 border border-white/10 text-xs text-zinc-200 backdrop-blur-md">
+									{termDropTarget.label || `Tile ${z}`}
+								</span>
+							</div>
+						</div>
+					{/if}
+				</div>
 			{/if}
 		{:else if tabManager.currentMode === "analytics"}
 			{#await loadAnalytics() then mod}
@@ -1473,12 +1626,35 @@
 				{@const Settings = mod.default}
 				<Settings />
 			{/await}
+		{:else if tabManager.currentMode === "network"}
+			{#await loadNetwork() then mod}
+				{@const Network = mod.default}
+				<Network onOpenHost={(p) => tabManager.openSidebarItem({}, { path: p }, data.user?.home || "/")} />
+			{/await}
+		{:else if tabManager.currentMode === "terminal"}
+			{#await loadTerminal() then mod}
+				{@const Terminal = mod.default}
+				<Terminal
+					fullMode
+					termId={tabManager.activeTab?.ui?.termId}
+					cwd={tabManager.activeTab?.path || data.user?.home || "/"} />
+			{/await}
 		{:else if tabManager.currentMode === "quickshare"}
 			{#await loadQuickshare() then mod}
 				{@const Quickshare = mod.default}
 				<Quickshare />
 			{/await}
 		{/if}
+		{#if terminalStore.dockOpen && tabManager.currentMode !== "files" && tabManager.currentMode !== "terminal"}
+			{#await loadTerminal() then mod}
+				{@const Terminal = mod.default}
+				<Terminal
+					cwd={data.user?.home || "/"}
+					onClose={() => (terminalStore.dockOpen = false)}
+					class="mr-2 mb-2" />
+			{/await}
+		{/if}
+		</div>
 	</main>
 </div>
 

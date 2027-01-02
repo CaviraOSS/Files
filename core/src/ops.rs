@@ -10,16 +10,23 @@ use crate::{
         mkdir_mtp, new_file_mtp, rename_mtp, send_mtp_file, stat_mtp, trash_mtp_device,
         unique_mtp_name,
     },
+    network::{
+        copy_net_same_host, delete_net, fetch_net_file, is_net_path, is_ssh_net_path, list_net_dir,
+        measure_net, mkdir_net, move_net_same_host, new_file_net, open_ssh_remote_app, parent_net,
+        rename_net, send_net_file, ssh_remote_open_apps, stat_net, unique_net_name,
+    },
     state::{AppState, OpGate, home_dir, now_ms, run_cmd_timeout},
     trash::{move_to_host_trash_with_meta, move_to_trash_with_mode, restore_from_trash},
 };
 
 fn is_remote(val: &str) -> bool {
-    is_mtp_path(val) || is_adb_path(val)
+    is_mtp_path(val) || is_adb_path(val) || is_net_path(val)
 }
 
 fn cached_remote(val: &str, size: u64) -> Option<PathBuf> {
-    if is_adb_path(val) {
+    if is_net_path(val) {
+        None
+    } else if is_adb_path(val) {
         get_cached_adb_file(val, &AdbStat { is_dir: false, is_file: true, size })
     } else {
         get_cached_mtp_file(val, &crate::mtp::MtpStat { is_dir: false, is_file: true, size })
@@ -30,7 +37,9 @@ fn fetch_remote<F>(val: &str, gate: Option<&OpGate>, on_progress: F) -> Result<P
 where
     F: FnMut(u64, u64),
 {
-    if is_adb_path(val) {
+    if is_net_path(val) {
+        fetch_net_file(val, gate, on_progress)
+    } else if is_adb_path(val) {
         fetch_adb_file(val, gate, on_progress)
     } else {
         fetch_mtp_file(val, gate, on_progress)
@@ -41,7 +50,9 @@ fn send_remote<F>(local: &Path, dst: &str, gate: Option<&OpGate>, on_progress: F
 where
     F: FnMut(u64, u64),
 {
-    if is_adb_path(dst) {
+    if is_net_path(dst) {
+        send_net_file(local, dst, gate, on_progress)
+    } else if is_adb_path(dst) {
         send_adb_file(local, dst, gate, on_progress)
     } else {
         send_mtp_file(local, dst, gate, on_progress)
@@ -49,27 +60,37 @@ where
 }
 
 fn mkdir_remote(parent: &str, name: &str) -> Result<(), String> {
-    if is_adb_path(parent) { mkdir_adb(parent, name) } else { mkdir_mtp(parent, name) }
+    if is_net_path(parent) { mkdir_net(parent, name) } else if is_adb_path(parent) { mkdir_adb(parent, name) } else { mkdir_mtp(parent, name) }
 }
 
 fn new_file_remote(parent: &str, name: &str) -> Result<(), String> {
-    if is_adb_path(parent) { new_file_adb(parent, name) } else { new_file_mtp(parent, name) }
+    if is_net_path(parent) { new_file_net(parent, name) } else if is_adb_path(parent) { new_file_adb(parent, name) } else { new_file_mtp(parent, name) }
 }
 
 fn rename_remote(target: &str, name: &str) -> Result<(), String> {
-    if is_adb_path(target) { rename_adb(target, name) } else { rename_mtp(target, name) }
+    if is_net_path(target) { rename_net(target, name) } else if is_adb_path(target) { rename_adb(target, name) } else { rename_mtp(target, name) }
 }
 
 fn delete_remote(target: &str) -> Result<(), String> {
-    if is_adb_path(target) { delete_adb(target) } else { delete_mtp(target) }
+    if is_net_path(target) { delete_net(target) } else if is_adb_path(target) { delete_adb(target) } else { delete_mtp(target) }
 }
 
 fn list_remote(dir: &str) -> Result<Vec<Value>, String> {
-    if is_adb_path(dir) { list_adb_dir(dir) } else { list_mtp_dir(dir) }
+    if is_net_path(dir) { list_net_dir(dir) } else if is_adb_path(dir) { list_adb_dir(dir) } else { list_mtp_dir(dir) }
 }
 
 fn unique_remote_name(dir: &str, name: &str, is_dir: bool) -> Result<String, String> {
-    if is_adb_path(dir) { unique_adb_name(dir, name, is_dir) } else { unique_mtp_name(dir, name, is_dir) }
+    if is_net_path(dir) { unique_net_name(dir, name, is_dir) } else if is_adb_path(dir) { unique_adb_name(dir, name, is_dir) } else { unique_mtp_name(dir, name, is_dir) }
+}
+
+fn parent_any(val: &str) -> String {
+    if is_net_path(val) {
+        return parent_net(val).unwrap_or_else(|| val.to_string());
+    }
+    Path::new(val)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| if is_adb_path(val) { "/adb".to_string() } else if is_mtp_path(val) { "/mtp".to_string() } else { "/".to_string() })
 }
 use serde_json::{Value, json};
 use std::{
@@ -208,6 +229,9 @@ fn join_any(dir: &str, name: &str) -> String {
 }
 
 fn stat_any(target: &str) -> Result<Option<(bool, bool, u64)>, String> {
+    if is_net_path(target) {
+        return stat_net(target);
+    }
     if is_mtp_path(target) {
         return Ok(stat_mtp(target)?.map(|s| (s.is_dir, s.is_file, s.size)));
     }
@@ -266,7 +290,9 @@ fn measure_local(src: &Path, total_bytes: &mut u64, total_items: &mut u64) -> Re
 }
 
 fn measure_any(src: &str, total_bytes: &mut u64, total_items: &mut u64) -> Result<(), String> {
-    if is_mtp_path(src) {
+    if is_net_path(src) {
+        measure_net(src, total_bytes, total_items)
+    } else if is_mtp_path(src) {
         measure_mtp(src, total_bytes, total_items)
     } else if is_adb_path(src) {
         measure_adb(src, total_bytes, total_items)
@@ -356,10 +382,9 @@ where
         }
         if dst_rem {
             if stat_any(dst)?.is_none() {
-                let p = Path::new(dst);
-                let par = p.parent().and_then(|x| x.to_str()).unwrap_or(if is_adb_path(dst) { "/adb" } else { "/mtp" });
-                let nm = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
-                mkdir_remote(par, nm)?;
+                let par = parent_any(dst);
+                let nm = Path::new(dst.trim_end_matches('/')).file_name().and_then(|x| x.to_str()).unwrap_or("");
+                mkdir_remote(&par, nm)?;
             }
         } else {
             fs::create_dir_all(dst).map_err(|e| e.to_string())?;
@@ -440,6 +465,8 @@ where
             delete_remote(dst)?;
         }
         send_remote(Path::new(src), dst, gate, |sent, _| report(base_bytes + sent, *items, false))?;
+        *bytes = base_bytes + size;
+    } else if is_net_path(src) && is_net_path(dst) && copy_net_same_host(src, dst)? {
         *bytes = base_bytes + size;
     } else {
         let cached = cached_remote(src, size);
@@ -906,6 +933,11 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     if action == "copy" {
                         copy_any(p, &dst, false, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
                     } else if action == "move" {
+                        if is_net_path(p) && is_net_path(&dest) && move_net_same_host(p, &dst)? {
+                            items += 1;
+                            report(bytes, items, false);
+                            continue;
+                        }
                         let cross = is_remote(p) || is_remote(&dest);
                         if cross {
                             copy_any(p, &dst, false, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
@@ -969,6 +1001,8 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                             } else {
                                 trash_adb_device(p)?;
                             }
+                        } else if is_net_path(p) {
+                            return Err("Network hosts do not support Trash. Use Delete permanently (Shift+Del).".to_string());
                         } else {
                             let dmode = mode_key("trashModeDrives");
                             move_to_trash_with_mode(p, &dmode)?;
@@ -977,11 +1011,12 @@ pub async fn fs_action(app: AppHandle, state: State<'_, AppState>, body: Value) 
                     "restore" => { restore_from_trash(p)?; }
                     "delete-permanent" => { rm_any(p)?; }
                     "duplicate" => {
-                        let pp = Path::new(p);
-                        let par = pp.parent().unwrap_or_else(|| Path::new("/")).to_string_lossy().into_owned();
+                        let par = parent_any(p);
+                        let is_d = stat_any(p)?.map(|(d, _, _)| d).unwrap_or(false);
+                        let pp = Path::new(p.trim_end_matches('/'));
                         let stem = pp.file_stem().and_then(|n| n.to_str()).unwrap_or("item");
-                        let ext = pp.extension().and_then(|n| n.to_str()).map(|s| format!(".{s}")).unwrap_or_default();
-                        let copy_dst = avail_any(&par, &format!("{stem} (copy){ext}"), pp.is_dir())?;
+                        let ext = if is_d { String::new() } else { pp.extension().and_then(|n| n.to_str()).map(|s| format!(".{s}")).unwrap_or_default() };
+                        let copy_dst = avail_any(&par, &format!("{stem} (copy){ext}"), is_d)?;
                         copy_any(p, &copy_dst, true, gate.as_deref(), &mut bytes, &mut items, &mut report)?;
                     }
                     _ => return Err(format!("Unknown action: {action}")),
@@ -1167,12 +1202,18 @@ pub async fn open_with_list(path: String) -> Result<Value, String> {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default()
         };
+        let mut apps = if is_ssh_net_path(&path) {
+            ssh_remote_open_apps(&path)
+        } else {
+            Vec::new()
+        };
         let dirs = vec![
             PathBuf::from("/usr/share/applications"),
             home_dir().join(".local/share/applications"),
         ];
-        let filter = if mime.is_empty() || mime == "application/octet-stream" { None } else { Some(mime.as_str()) };
-        Ok(json!({ "apps": desktop_apps(&dirs, filter) }))
+        let filter = if mime.is_empty() || mime == "application/octet-stream" || is_ssh_net_path(&path) { None } else { Some(mime.as_str()) };
+        apps.extend(desktop_apps(&dirs, filter));
+        Ok(json!({ "apps": apps }))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1391,6 +1432,16 @@ fn spawn_reaped(mut cmd: Command) -> Result<(), String> {
 }
 
 pub fn open_item(state: State<'_, AppState>, path: String, app: Option<Value>) -> Result<Value, String> {
+    if is_ssh_net_path(&path) {
+        if let Some(app_id) = app.as_ref().and_then(|v| v.get("id")).and_then(|v| v.as_str()) {
+            if app_id.starts_with("ssh-remote:") {
+                let term = resolve_terminal(&state, None);
+                if open_ssh_remote_app(&path, app_id, term.as_deref())? {
+                    return Ok(json!({ "ok": true }));
+                }
+            }
+        }
+    }
     let mut target = path.clone();
     if let Some(arch) = parse_archive_path(&path) {
         if arch.entry_path.is_empty() {

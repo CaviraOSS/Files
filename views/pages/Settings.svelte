@@ -1635,7 +1635,7 @@
 							<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 rounded-2xl overflow-hidden">
 								{#each themesState.themes as th (th.id)}
 									{@const isAct = themesState.active === th.id}
-									<div class="px-4 py-3 rounded-sm flex items-center justify-between gap-3 transition-colors {isAct ? 'bg-white/12 text-white' : 'bg-white/3 hover:bg-white/10 text-zinc-300'}">
+									<div class="px-4 py-3 flex items-center justify-between gap-3 transition-colors {isAct ? 'bg-white/12 text-white rounded-full' : 'rounded-sm bg-white/3 hover:bg-white/10 text-zinc-300'}">
 										<Button variant="raw" size="none" onclick={() => selectTheme(th)} class="grow min-w-0 text-left flex items-center gap-3 cursor-pointer">
 											<span class="size-7 rounded-lg bg-white/5 flex items-center justify-center shrink-0">
 												{@html icons.get("picture", "size-4 text-zinc-300")}

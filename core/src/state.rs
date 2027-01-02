@@ -37,6 +37,7 @@ impl AppState {
         fs::create_dir_all(cache_dir.join("dirsize"))?;
         fs::create_dir_all(cache_dir.join("meta"))?;
         let db = JsonDb::load(db_dir)?;
+        crate::network::init(&db.dir);
         Ok(Self {
             cache_dir,
             db: Arc::new(db),
